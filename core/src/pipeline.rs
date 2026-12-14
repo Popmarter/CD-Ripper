@@ -2,6 +2,7 @@
 //! AccurateRip, FLAC per track, cue-sheet en log.
 
 use crate::accuraterip::{self, DiscIds, TrackCrc, TrackCrcCalc, TrackVerdict};
+use crate::ctdb::{self, CtdbCalc};
 use crate::drive::CdDrive;
 use crate::offsets;
 use crate::rip::{rip_to_raw, RawLayout, RipOptions, RipReport};
@@ -151,6 +152,8 @@ pub struct TrackResult {
     pub ar_v1: String,
     pub ar_v2: String,
     pub ar: TrackVerdict,
+    pub ctdb_crc: String,
+    pub ctdb: ctdb::TrackVerdict,
     /// Verdachte sectoren in deze track.
     pub suspicious: usize,
     pub peak: f32,
@@ -164,9 +167,13 @@ pub struct RipResult {
     /// "gevonden", "niet in database" of een foutmelding.
     pub ar_status: String,
     pub ar_found: bool,
+    /// CTDB: "gevonden", "niet in de database" of een foutmelding.
+    pub ctdb_status: String,
+    pub ctdb_found: bool,
+    pub ctdb_crc: String,
     pub suspicious: usize,
     pub corrected: usize,
-    /// Geen leesfouten en elke track bevestigd door AccurateRip.
+    /// Geen leesfouten en elke track bevestigd door AccurateRip of CTDB.
     pub accurate: bool,
     pub seconds: u64,
     pub log: String,
@@ -179,6 +186,7 @@ struct Tee<'a, R: Read> {
     track_crc: crc32fast::Hasher,
     disc_crc: &'a mut crc32fast::Hasher,
     ar: Option<TrackCrcCalc>,
+    ctdb: Option<&'a mut CtdbCalc>,
     peak: u16,
     rest: Vec<u8>,
 }
@@ -195,6 +203,9 @@ impl<R: Read> Read for Tee<'_, R> {
         let whole = joined.len() / 4 * 4;
         if let Some(ar) = &mut self.ar {
             ar.update(&joined[..whole]);
+        }
+        if let Some(c) = &mut self.ctdb {
+            c.update(&joined[..whole]);
         }
         for s in joined[..whole].as_chunks::<2>().0 {
             self.peak = self.peak.max(i16::from_le_bytes(*s).unsigned_abs());
@@ -235,8 +246,9 @@ fn rip_inner(
     opts.read_offset = info.offset;
     let (layout, report) = rip_to_raw(drive, &info.toc, &opts, raw_path, progress)?;
 
-    progress("AccurateRip opvragen", 0, 1);
+    progress("AccurateRip en CTDB opvragen", 0, 1);
     let ar_lookup = accuraterip::fetch(&info.ids);
+    let ctdb_lookup = ctdb::fetch(&info.toc);
 
     let mut raw = BufReader::with_capacity(1 << 20, File::open(raw_path)?);
     let mut disc_crc = crc32fast::Hasher::new();
@@ -252,7 +264,7 @@ fn rip_inner(
     if htoa_samples > 0 {
         let bytes = (htoa_samples * 4) as u64;
         seek(&mut raw, &layout, 0)?;
-        let mut tee = tee(&mut raw, bytes, &mut disc_crc, None);
+        let mut tee = tee(&mut raw, bytes, &mut disc_crc, None, None);
         let flac = crate::flac::encode(&mut tee, bytes)?;
         if tee.peak > 0 {
             let name = "00 - Verborgen track.flac".to_string();
@@ -262,6 +274,7 @@ fn rip_inner(
     }
 
     let n = info.tracks.len();
+    let mut ctdb_calc = CtdbCalc::new((total_samples - htoa_samples) as u64);
     let mut crcs = Vec::new();
     let mut partial = Vec::new();
     for (i, t) in info.tracks.iter().enumerate() {
@@ -272,11 +285,13 @@ fn rip_inner(
         let bytes = ((s1 - s0) * 4) as u64;
         seek(&mut raw, &layout, s0)?;
         let calc = TrackCrcCalc::new((s1 - s0) as u32, i == 0, i + 1 == n);
-        let mut tee = tee(&mut raw, bytes, &mut disc_crc, Some(calc));
+        let mut tee = tee(&mut raw, bytes, &mut disc_crc, Some(calc), Some(&mut ctdb_calc));
         let flac = crate::flac::encode(&mut tee, bytes)?;
         let crc = tee.track_crc.clone().finalize();
         let ar = tee.ar.as_ref().map(TrackCrcCalc::finish).unwrap_or_default();
         let peak = f32::from(tee.peak) / 32768.0;
+        drop(tee);
+        ctdb_calc.end_track();
         // Controle: het FLAC-bestand moet exact dezelfde audio bevatten.
         let (check, samples) = crate::flac::decode_crc(&flac)?;
         anyhow::ensure!(
@@ -304,21 +319,33 @@ fn rip_inner(
         Ok(_) => ("niet in de database".to_string(), false, vec![TrackVerdict::default(); n]),
         Err(e) => (format!("{e:#}"), false, vec![TrackVerdict::default(); n]),
     };
+    let (ctdb_disc, ctdb_tracks) = ctdb_calc.finish();
+    let toc_str = ctdb::toc_string(&info.toc);
+    let (ctdb_status, ctdb_found, ctdb_verdicts) = match &ctdb_lookup {
+        Ok(e) if e.iter().any(|e| e.toc == toc_str) => {
+            ("gevonden".to_string(), true, ctdb::verify(e, &toc_str, ctdb_disc, &ctdb_tracks))
+        }
+        Ok(_) => ("niet in de database".to_string(), false, vec![ctdb::TrackVerdict::default(); n]),
+        Err(e) => (format!("{e:#}"), false, vec![ctdb::TrackVerdict::default(); n]),
+    };
     let tracks: Vec<TrackResult> = partial
         .into_iter()
         .zip(verdicts)
-        .map(|((number, file, crc, ar, suspicious, peak), v)| TrackResult {
+        .zip(ctdb_tracks.iter().zip(ctdb_verdicts))
+        .map(|(((number, file, crc, ar, suspicious, peak), v), (cc, cv))| TrackResult {
             number,
             file,
             crc: format!("{crc:08X}"),
             ar_v1: format!("{:08X}", ar.v1),
             ar_v2: format!("{:08X}", ar.v2),
             ar: v,
+            ctdb_crc: format!("{cc:08X}"),
+            ctdb: cv,
             suspicious,
             peak,
         })
         .collect();
-    let accurate = report.is_clean() && ar_found && tracks.iter().all(|t| t.ar.accurate());
+    let accurate = report.is_clean() && tracks.iter().all(|t| t.ar.accurate() || t.ctdb.accurate());
 
     let cue = cue_sheet(info, &files, htoa_file.as_deref());
     std::fs::write(dir.join("cd.cue"), &cue)?;
@@ -328,6 +355,9 @@ fn rip_inner(
         disc_crc: format!("{:08X}", disc_crc.finalize()),
         ar_status,
         ar_found,
+        ctdb_status,
+        ctdb_found,
+        ctdb_crc: format!("{ctdb_disc:08X}"),
         suspicious: report.suspicious_sectors.len(),
         corrected: report.corrected_sectors.len(),
         accurate,
@@ -355,8 +385,9 @@ fn tee<'a, R: Read>(
     bytes: u64,
     disc_crc: &'a mut crc32fast::Hasher,
     ar: Option<TrackCrcCalc>,
+    ctdb: Option<&'a mut CtdbCalc>,
 ) -> Tee<'a, std::io::Take<R>> {
-    Tee { inner: raw.take(bytes), track_crc: crc32fast::Hasher::new(), disc_crc, ar, peak: 0, rest: Vec::new() }
+    Tee { inner: raw.take(bytes), track_crc: crc32fast::Hasher::new(), disc_crc, ar, ctdb, peak: 0, rest: Vec::new() }
 }
 
 /// Cue-sheet zoals EAC hem maakt bij losse tracks met de pauzes aan het
@@ -463,6 +494,14 @@ fn log_text(info: &DiscInfo, report: &RipReport, res: &RipResult, crcs: &[TrackC
             format!("NIET accuraat (database: {} inzendingen)", t.ar.total)
         };
         s.push_str(&format!("     AccurateRip    {ar}  [v1 {:08X}, v2 {:08X}]\n", c.v1, c.v2));
+        let ct = if !res.ctdb_found {
+            "niet gecontroleerd".to_string()
+        } else if t.ctdb.accurate() {
+            format!("accuraat (betrouwbaarheid {}/{})", t.ctdb.confidence, t.ctdb.total)
+        } else {
+            format!("NIET accuraat (database: {} inzendingen)", t.ctdb.total)
+        };
+        s.push_str(&format!("     CTDB           {ct}  [{}]\n", t.ctdb_crc));
         s.push_str(&format!(
             "     Leesfouten     {}\n\n",
             if t.suspicious == 0 { "geen".to_string() } else { format!("{} verdachte sector(en)", t.suspicious) }
@@ -470,6 +509,7 @@ fn log_text(info: &DiscInfo, report: &RipReport, res: &RipResult, crcs: &[TrackC
     }
     s.push_str(&format!("CRC hele cd       : {}\n", res.disc_crc));
     s.push_str(&format!("AccurateRip       : {}\n", res.ar_status));
+    s.push_str(&format!("CTDB              : {} [CRC {}]\n", res.ctdb_status, res.ctdb_crc));
     s.push_str(&format!(
         "Gecorrigeerd      : {} sector(en) na herlezen stabiel\n",
         report.corrected_sectors.len()
@@ -483,7 +523,7 @@ fn log_text(info: &DiscInfo, report: &RipReport, res: &RipResult, crcs: &[TrackC
     s.push_str(if res.accurate {
         "Conclusie: alle tracks accuraat geript, geen leesfouten.\n"
     } else if report.is_clean() {
-        "Conclusie: geen leesfouten, maar niet elke track is door AccurateRip bevestigd.\n"
+        "Conclusie: geen leesfouten, maar niet elke track is door AccurateRip of CTDB bevestigd.\n"
     } else {
         "Conclusie: er zijn leesfouten; deze rip is mogelijk niet exact.\n"
     });
@@ -522,6 +562,15 @@ mod tests {
             h.update(&r.to_le_bytes());
         }
         assert_eq!(res.disc_crc, format!("{:08X}", h.finalize()));
+        // CTDB: zonder de eerste 5880 en de laatste 5880 + (N mod 5880) samples.
+        let tail = 5880 + total % 5880;
+        let mut c = crc32fast::Hasher::new();
+        for i in 5880..total - tail {
+            let [l, r] = if i + 6 >= total { [0, 0] } else { reference.true_sample(i) };
+            c.update(&l.to_le_bytes());
+            c.update(&r.to_le_bytes());
+        }
+        assert_eq!(res.ctdb_crc, format!("{:08X}", c.finalize()));
         let cue = std::fs::read_to_string(dir.path().join("cd.cue")).unwrap();
         assert!(cue.contains("CATALOG 5099746339029"));
         assert!(cue.contains("ISRC NLA109000001"));

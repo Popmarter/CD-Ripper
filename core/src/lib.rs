@@ -2,6 +2,7 @@
 //! read-offset-correctie, AccurateRip-controle en FLAC per track.
 
 pub mod accuraterip;
+pub mod ctdb;
 pub mod drive;
 pub mod flac;
 pub mod offsets;

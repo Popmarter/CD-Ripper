@@ -145,7 +145,7 @@ function renderResult(r) {
     badge.textContent = "Niet bevestigd";
     badge.className = "badge warn";
     notice.className = "notice warn";
-    notice.innerHTML = `<strong>Geen leesfouten.</strong> AccurateRip: ${esc(r.ar_status)}.`;
+    notice.innerHTML = `<strong>Geen leesfouten.</strong> AccurateRip: ${esc(r.ar_status)}. CTDB: ${esc(r.ctdb_status)}.`;
   }
   const min = Math.floor(r.seconds / 60);
   $("result-stats").innerHTML =
@@ -158,8 +158,12 @@ function renderResult(r) {
       if (!r.ar_found) ar = `<span class="badge">–</span>`;
       else if (t.ar.confidence > 0) ar = `<span class="badge ok">Accuraat (${t.ar.confidence})</span>`;
       else ar = `<span class="badge err">Niet accuraat</span>`;
+      let ct;
+      if (!r.ctdb_found) ct = `<span class="badge">–</span>`;
+      else if (t.ctdb.confidence > 0) ct = `<span class="badge ok">Accuraat (${t.ctdb.confidence})</span>`;
+      else ct = `<span class="badge err">Niet accuraat</span>`;
       const err = t.suspicious ? `<span class="badge err">${t.suspicious}</span>` : `<span class="muted">0</span>`;
-      return `<tr><td class="num">${t.number}</td><td class="mono">${t.crc}</td><td>${ar}</td><td>${err}</td></tr>`;
+      return `<tr><td class="num">${t.number}</td><td class="mono">${t.crc}</td><td>${ar}</td><td>${ct}</td><td>${err}</td></tr>`;
     })
     .join("");
   $("result-log").textContent = r.log;
