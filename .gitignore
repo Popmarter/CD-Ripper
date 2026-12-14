@@ -1,0 +1,5 @@
+/target
+app/src-tauri/gen
+*.wav
+*.flac
+*.raw

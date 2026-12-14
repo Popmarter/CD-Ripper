@@ -1,0 +1,535 @@
+//! De hele rip van één cd: inlezen (TOC, offset, subkanaal), secure rip,
+//! AccurateRip, FLAC per track, cue-sheet en log.
+
+use crate::accuraterip::{self, DiscIds, TrackCrc, TrackCrcCalc, TrackVerdict};
+use crate::drive::CdDrive;
+use crate::offsets;
+use crate::rip::{rip_to_raw, RawLayout, RipOptions, RipReport};
+use crate::toc::{msf, Toc, SAMPLES_PER_SECTOR};
+use serde::Serialize;
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// Wat we vóór het rippen van de cd weten.
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscInfo {
+    pub drive: String,
+    pub offset: i64,
+    pub offset_source: String,
+    pub ids: DiscIds,
+    pub tracks: Vec<TrackInfo>,
+    /// Totale speelduur in sectoren (rip-bereik).
+    pub sectors: i64,
+    pub mcn: Option<String>,
+    /// `false` als het station geen subkanaal kon leveren.
+    pub subchannel_ok: bool,
+    #[serde(skip)]
+    pub toc: Toc,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TrackInfo {
+    pub number: u8,
+    pub start_lba: i32,
+    /// Lengte in sectoren (tot de volgende track, pauze inbegrepen).
+    pub sectors: i64,
+    /// Sectoren pauze (index 00) vóór deze track.
+    pub pregap: i64,
+    pub isrc: Option<String>,
+    pub pre_emphasis: bool,
+    pub copy_permitted: bool,
+}
+
+/// Bepaalt de offset: uit de AccurateRip-stationslijst.
+pub fn drive_offset(drive: &dyn CdDrive) -> anyhow::Result<(i64, String)> {
+    if let Some(o) = drive.known_offset() {
+        return Ok((o, "gesimuleerd station".into()));
+    }
+    let model = drive
+        .model()
+        .ok_or_else(|| anyhow::anyhow!("het station meldt geen merk/model, dus de offset is niet op te zoeken"))?;
+    let list = offsets::load(false)?;
+    match offsets::find_offset(&list, &model) {
+        Some(e) => Ok((
+            e.offset,
+            format!(
+                "AccurateRip-stationslijst ({}{})",
+                e.name.split_whitespace().collect::<Vec<_>>().join(" "),
+                e.submissions.map(|n| format!(", {n} inzendingen")).unwrap_or_default()
+            ),
+        )),
+        None => anyhow::bail!(
+            "station \"{model}\" staat niet in de AccurateRip-stationslijst; de offset kan niet betrouwbaar bepaald worden"
+        ),
+    }
+}
+
+/// Leest TOC en subkanaal (MCN, ISRC's, pauzes).
+pub fn inspect(drive: &mut dyn CdDrive, offset: (i64, String)) -> anyhow::Result<DiscInfo> {
+    let toc = drive.read_toc()?;
+    let range = toc.rip_range()?;
+    let mcn = drive.read_mcn().unwrap_or(None);
+    let audio: Vec<_> = toc.audio_tracks().cloned().collect();
+    let mut tracks = Vec::new();
+    let mut subchannel_ok = true;
+    for (i, t) in audio.iter().enumerate() {
+        let idx = toc.tracks.iter().position(|x| x.number == t.number).unwrap_or(0);
+        let end = toc.track_end(idx, &range);
+        let pregap = if i == 0 {
+            i64::from(t.start_lba - range.start_lba)
+        } else {
+            match find_pregap(drive, audio[i - 1].start_lba, t.start_lba, t.number) {
+                Some(p) => i64::from(t.start_lba - p),
+                None => {
+                    subchannel_ok = false;
+                    0
+                }
+            }
+        };
+        tracks.push(TrackInfo {
+            number: t.number,
+            start_lba: t.start_lba,
+            sectors: i64::from(end - t.start_lba),
+            pregap,
+            isrc: drive.read_isrc(t.number).unwrap_or(None),
+            pre_emphasis: t.pre_emphasis,
+            copy_permitted: t.copy_permitted,
+        });
+    }
+    Ok(DiscInfo {
+        drive: drive.description(),
+        offset: offset.0,
+        offset_source: offset.1,
+        ids: accuraterip::disc_ids(&toc),
+        tracks,
+        sectors: range.sectors(),
+        mcn,
+        subchannel_ok,
+        toc,
+    })
+}
+
+/// Q-subkanaal rond `lba`: probeert ook de buursectoren, want sommige
+/// frames bevatten geen positie (ADR 2/3) of hebben een CRC-fout.
+fn q_track(drive: &mut dyn CdDrive, lba: i32) -> Option<(u8, u8)> {
+    for d in [0, 1, -1, 2, -2] {
+        if let Ok(Some(q)) = drive.read_q(lba + d) {
+            return Some((q.track, q.index));
+        }
+    }
+    None
+}
+
+/// Zoekt de eerste sector van de pauze (index 00) vóór `start`. Geeft
+/// `start` terug als er geen pauze is, `None` als het subkanaal onleesbaar is.
+fn find_pregap(drive: &mut dyn CdDrive, prev_start: i32, start: i32, number: u8) -> Option<i32> {
+    let (track, index) = q_track(drive, start - 1)?;
+    if track != number || index != 0 {
+        return Some(start);
+    }
+    // Binair zoeken naar de eerste sector die al bij `number` hoort.
+    let (mut lo, mut hi) = (prev_start + 1, start - 1);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let (t, _) = q_track(drive, mid)?;
+        if t == number {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Some(hi)
+}
+
+/// Uitslag van één track.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrackResult {
+    pub number: u8,
+    pub file: String,
+    pub crc: String,
+    pub ar_v1: String,
+    pub ar_v2: String,
+    pub ar: TrackVerdict,
+    /// Verdachte sectoren in deze track.
+    pub suspicious: usize,
+    pub peak: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RipResult {
+    pub dir: PathBuf,
+    pub tracks: Vec<TrackResult>,
+    pub disc_crc: String,
+    /// "gevonden", "niet in database" of een foutmelding.
+    pub ar_status: String,
+    pub ar_found: bool,
+    pub suspicious: usize,
+    pub corrected: usize,
+    /// Geen leesfouten en elke track bevestigd door AccurateRip.
+    pub accurate: bool,
+    pub seconds: u64,
+    pub log: String,
+}
+
+/// Lezer over een stuk van het tussenbestand die meteen CRC32, de
+/// AccurateRip-checksums en het piekniveau bijhoudt.
+struct Tee<'a, R: Read> {
+    inner: R,
+    track_crc: crc32fast::Hasher,
+    disc_crc: &'a mut crc32fast::Hasher,
+    ar: Option<TrackCrcCalc>,
+    peak: u16,
+    rest: Vec<u8>,
+}
+
+impl<R: Read> Read for Tee<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        let data = &buf[..n];
+        self.track_crc.update(data);
+        self.disc_crc.update(data);
+        // AR en piek werken per sample (4 bytes); bewaar een eventuele rest.
+        let mut joined = std::mem::take(&mut self.rest);
+        joined.extend_from_slice(data);
+        let whole = joined.len() / 4 * 4;
+        if let Some(ar) = &mut self.ar {
+            ar.update(&joined[..whole]);
+        }
+        for s in joined[..whole].chunks_exact(2) {
+            self.peak = self.peak.max(i16::from_le_bytes([s[0], s[1]]).unsigned_abs());
+        }
+        self.rest = joined[whole..].to_vec();
+        Ok(n)
+    }
+}
+
+pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
+
+/// Ript de cd naar `dir` (FLAC per track + cue + log).
+pub fn rip(
+    drive: &mut dyn CdDrive,
+    info: &DiscInfo,
+    dir: &Path,
+    opts: &RipOptions,
+    progress: ProgressFn,
+) -> anyhow::Result<RipResult> {
+    let started = std::time::Instant::now();
+    std::fs::create_dir_all(dir)?;
+    let raw_path = dir.join(".cd-ripper.raw");
+    let result = rip_inner(drive, info, dir, &raw_path, opts, progress, started);
+    let _ = std::fs::remove_file(&raw_path);
+    result
+}
+
+fn rip_inner(
+    drive: &mut dyn CdDrive,
+    info: &DiscInfo,
+    dir: &Path,
+    raw_path: &Path,
+    opts: &RipOptions,
+    progress: ProgressFn,
+    started: std::time::Instant,
+) -> anyhow::Result<RipResult> {
+    let mut opts = opts.clone();
+    opts.read_offset = info.offset;
+    let (layout, report) = rip_to_raw(drive, &info.toc, &opts, raw_path, progress)?;
+
+    progress("AccurateRip opvragen", 0, 1);
+    let ar_lookup = accuraterip::fetch(&info.ids);
+
+    let mut raw = BufReader::with_capacity(1 << 20, File::open(raw_path)?);
+    let mut disc_crc = crc32fast::Hasher::new();
+    let range = layout.range;
+    let sample_of = |lba: i32| i64::from(lba - range.start_lba) * SAMPLES_PER_SECTOR;
+    let total_samples = range.samples();
+    let mut files = Vec::new();
+
+    // Verborgen track vóór track 1 (alleen bewaren als er geluid in zit).
+    let first = &info.tracks[0];
+    let htoa_samples = sample_of(first.start_lba);
+    let mut htoa_file = None;
+    if htoa_samples > 0 {
+        let bytes = (htoa_samples * 4) as u64;
+        seek(&mut raw, &layout, 0)?;
+        let mut tee = tee(&mut raw, bytes, &mut disc_crc, None);
+        let flac = crate::flac::encode(&mut tee, bytes)?;
+        if tee.peak > 0 {
+            let name = "00 - Verborgen track.flac".to_string();
+            std::fs::write(dir.join(&name), flac)?;
+            htoa_file = Some(name);
+        }
+    }
+
+    let n = info.tracks.len();
+    let mut crcs = Vec::new();
+    let mut partial = Vec::new();
+    for (i, t) in info.tracks.iter().enumerate() {
+        opts_cancel(&opts)?;
+        progress("FLAC schrijven", i as u64, n as u64);
+        let s0 = sample_of(t.start_lba);
+        let s1 = if i + 1 < n { sample_of(info.tracks[i + 1].start_lba) } else { total_samples };
+        let bytes = ((s1 - s0) * 4) as u64;
+        seek(&mut raw, &layout, s0)?;
+        let calc = TrackCrcCalc::new((s1 - s0) as u32, i == 0, i + 1 == n);
+        let mut tee = tee(&mut raw, bytes, &mut disc_crc, Some(calc));
+        let flac = crate::flac::encode(&mut tee, bytes)?;
+        let crc = tee.track_crc.clone().finalize();
+        let ar = tee.ar.as_ref().map(TrackCrcCalc::finish).unwrap_or_default();
+        let peak = f32::from(tee.peak) / 32768.0;
+        // Controle: het FLAC-bestand moet exact dezelfde audio bevatten.
+        let (check, samples) = crate::flac::decode_crc(&flac)?;
+        anyhow::ensure!(
+            check == crc && samples as i64 == s1 - s0,
+            "controle van het FLAC-bestand van track {} mislukt",
+            t.number
+        );
+        let name = format!("{:02} - Track {:02}.flac", t.number, t.number);
+        let tags = vec![
+            ("TRACKNUMBER".to_string(), t.number.to_string()),
+            ("TRACKTOTAL".to_string(), n.to_string()),
+            ("ISRC".to_string(), t.isrc.clone().unwrap_or_default()),
+        ];
+        std::fs::write(dir.join(&name), crate::flac::with_tags(&flac, &tags, None)?)?;
+        let lba_end = t.start_lba + (s1 - s0) as i32 / SAMPLES_PER_SECTOR as i32;
+        let suspicious = report.suspicious_sectors.iter().filter(|&&s| s >= t.start_lba && s < lba_end).count();
+        crcs.push(ar);
+        partial.push((t.number, name.clone(), crc, ar, suspicious, peak));
+        files.push(name);
+    }
+    progress("FLAC schrijven", n as u64, n as u64);
+
+    let (ar_status, ar_found, verdicts) = match &ar_lookup {
+        Ok(Some(p)) if !p.is_empty() => ("gevonden".to_string(), true, accuraterip::verify(p, &crcs)),
+        Ok(_) => ("niet in de database".to_string(), false, vec![TrackVerdict::default(); n]),
+        Err(e) => (format!("{e:#}"), false, vec![TrackVerdict::default(); n]),
+    };
+    let tracks: Vec<TrackResult> = partial
+        .into_iter()
+        .zip(verdicts)
+        .map(|((number, file, crc, ar, suspicious, peak), v)| TrackResult {
+            number,
+            file,
+            crc: format!("{crc:08X}"),
+            ar_v1: format!("{:08X}", ar.v1),
+            ar_v2: format!("{:08X}", ar.v2),
+            ar: v,
+            suspicious,
+            peak,
+        })
+        .collect();
+    let accurate = report.is_clean() && ar_found && tracks.iter().all(|t| t.ar.accurate());
+
+    let cue = cue_sheet(info, &files, htoa_file.as_deref());
+    std::fs::write(dir.join("cd.cue"), &cue)?;
+    let mut res = RipResult {
+        dir: dir.to_path_buf(),
+        tracks,
+        disc_crc: format!("{:08X}", disc_crc.finalize()),
+        ar_status,
+        ar_found,
+        suspicious: report.suspicious_sectors.len(),
+        corrected: report.corrected_sectors.len(),
+        accurate,
+        seconds: started.elapsed().as_secs(),
+        log: String::new(),
+    };
+    res.log = log_text(info, &report, &res, &crcs);
+    std::fs::write(dir.join("cd.log"), &res.log)?;
+    Ok(res)
+}
+
+fn opts_cancel(opts: &RipOptions) -> anyhow::Result<()> {
+    if opts.cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+        anyhow::bail!(crate::rip::Cancelled);
+    }
+    Ok(())
+}
+
+fn seek(raw: &mut BufReader<File>, layout: &RawLayout, sample: i64) -> std::io::Result<()> {
+    raw.seek(SeekFrom::Start(layout.audio_byte_offset + sample as u64 * 4)).map(|_| ())
+}
+
+fn tee<'a, R: Read>(
+    raw: R,
+    bytes: u64,
+    disc_crc: &'a mut crc32fast::Hasher,
+    ar: Option<TrackCrcCalc>,
+) -> Tee<'a, std::io::Take<R>> {
+    Tee { inner: raw.take(bytes), track_crc: crc32fast::Hasher::new(), disc_crc, ar, peak: 0, rest: Vec::new() }
+}
+
+/// Cue-sheet zoals EAC hem maakt bij losse tracks met de pauzes aan het
+/// eind van de vorige track.
+pub fn cue_sheet(info: &DiscInfo, files: &[String], htoa: Option<&str>) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("REM DISCID {:08X}\n", info.ids.cddb));
+    s.push_str(&format!("REM COMMENT \"CD-Ripper {}\"\n", env!("CARGO_PKG_VERSION")));
+    if let Some(m) = &info.mcn {
+        s.push_str(&format!("CATALOG {m}\n"));
+    }
+    for (i, t) in info.tracks.iter().enumerate() {
+        if i == 0 {
+            if let Some(h) = htoa {
+                s.push_str(&format!("FILE \"{h}\" WAVE\n"));
+            }
+        }
+        if i > 0 && t.pregap > 0 {
+            // Pauze zit aan het eind van het vorige bestand.
+            s.push_str(&format!("  TRACK {:02} AUDIO\n", t.number));
+            track_meta(&mut s, t);
+            let prev = &info.tracks[i - 1];
+            s.push_str(&format!("    INDEX 00 {}\n", msf(i64::from(t.start_lba - prev.start_lba) - t.pregap)));
+            s.push_str(&format!("FILE \"{}\" WAVE\n", files[i]));
+        } else {
+            if !(i == 0 && htoa.is_some()) {
+                s.push_str(&format!("FILE \"{}\" WAVE\n", files[i]));
+            }
+            s.push_str(&format!("  TRACK {:02} AUDIO\n", t.number));
+            track_meta(&mut s, t);
+            if i == 0 && t.pregap > 0 {
+                if htoa.is_some() {
+                    s.push_str("    INDEX 00 00:00:00\n");
+                    s.push_str(&format!("FILE \"{}\" WAVE\n", files[i]));
+                } else {
+                    s.push_str(&format!("    PREGAP {}\n", msf(t.pregap)));
+                }
+            }
+        }
+        s.push_str("    INDEX 01 00:00:00\n");
+    }
+    s
+}
+
+fn track_meta(s: &mut String, t: &TrackInfo) {
+    let mut flags = Vec::new();
+    if t.copy_permitted {
+        flags.push("DCP");
+    }
+    if t.pre_emphasis {
+        flags.push("PRE");
+    }
+    if !flags.is_empty() {
+        s.push_str(&format!("    FLAGS {}\n", flags.join(" ")));
+    }
+    if let Some(isrc) = &t.isrc {
+        s.push_str(&format!("    ISRC {isrc}\n"));
+    }
+}
+
+fn log_text(info: &DiscInfo, report: &RipReport, res: &RipResult, crcs: &[TrackCrc]) -> String {
+    let mut s = String::new();
+    let now = chrono::Local::now().format("%d-%m-%Y %H:%M");
+    s.push_str(&format!("CD-Ripper {} – logboek van {now}\n\n", env!("CARGO_PKG_VERSION")));
+    s.push_str(&format!("Station           : {}\n", info.drive));
+    s.push_str("Leesmodus         : secure (2 volledige lezingen, afwijkingen opnieuw gelezen met cache-flush)\n");
+    s.push_str(&format!("Read-offset       : {:+} ({})\n", info.offset, info.offset_source));
+    s.push_str("Overread          : nee (buiten de cd = stilte)\n");
+    s.push_str(&format!("AccurateRip-ID    : {}\n", info.ids.short()));
+    s.push_str(&format!("MCN (barcode)     : {}\n", info.mcn.as_deref().unwrap_or("geen")));
+    s.push_str(&format!(
+        "Subkanaal         : {}\n\n",
+        if info.subchannel_ok { "gelezen (pauzes, ISRC)" } else { "NIET volledig leesbaar: pauzes mogelijk onbekend" }
+    ));
+    s.push_str("TOC\n  Track |   Start  |  Lengte  | Pauze    | ISRC         | Vlaggen\n");
+    for t in &info.tracks {
+        let mut flags = Vec::new();
+        if t.pre_emphasis {
+            flags.push("pre-emphasis");
+        }
+        if t.copy_permitted {
+            flags.push("kopie toegestaan");
+        }
+        s.push_str(&format!(
+            "  {:5} | {} | {} | {} | {:12} | {}\n",
+            t.number,
+            msf(i64::from(t.start_lba)),
+            msf(t.sectors),
+            msf(t.pregap),
+            t.isrc.as_deref().unwrap_or("-"),
+            flags.join(", ")
+        ));
+    }
+    s.push('\n');
+    for (t, c) in res.tracks.iter().zip(crcs) {
+        s.push_str(&format!("Track {:2}  {}\n", t.number, t.file));
+        s.push_str(&format!("     Piekniveau     {:.1} %\n", t.peak * 100.0));
+        s.push_str(&format!("     Copy CRC       {}\n", t.crc));
+        let ar = if !res.ar_found {
+            "niet gecontroleerd".to_string()
+        } else if t.ar.accurate() {
+            format!("accuraat (betrouwbaarheid {}/{}, {})", t.ar.confidence, t.ar.total, t.ar.matched)
+        } else {
+            format!("NIET accuraat (database: {} inzendingen)", t.ar.total)
+        };
+        s.push_str(&format!("     AccurateRip    {ar}  [v1 {:08X}, v2 {:08X}]\n", c.v1, c.v2));
+        s.push_str(&format!(
+            "     Leesfouten     {}\n\n",
+            if t.suspicious == 0 { "geen".to_string() } else { format!("{} verdachte sector(en)", t.suspicious) }
+        ));
+    }
+    s.push_str(&format!("CRC hele cd       : {}\n", res.disc_crc));
+    s.push_str(&format!("AccurateRip       : {}\n", res.ar_status));
+    s.push_str(&format!(
+        "Gecorrigeerd      : {} sector(en) na herlezen stabiel\n",
+        report.corrected_sectors.len()
+    ));
+    if !report.suspicious_sectors.is_empty() {
+        let list: Vec<String> = report.suspicious_sectors.iter().map(|l| format!("{} ({})", l, msf(i64::from(*l)))).collect();
+        s.push_str(&format!("Verdachte sectoren: {}\n", list.join(", ")));
+    }
+    s.push_str(&format!("Extra lezingen    : {}\n", report.extra_reads));
+    s.push_str(&format!("Duur              : {} s\n\n", res.seconds));
+    s.push_str(if res.accurate {
+        "Conclusie: alle tracks accuraat geript, geen leesfouten.\n"
+    } else if report.is_clean() {
+        "Conclusie: geen leesfouten, maar niet elke track is door AccurateRip bevestigd.\n"
+    } else {
+        "Conclusie: er zijn leesfouten; deze rip is mogelijk niet exact.\n"
+    });
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drive::sim::SimDrive;
+
+    #[test]
+    fn demo_disc_end_to_end() {
+        let mut d = SimDrive::demo();
+        d.delay = std::time::Duration::ZERO;
+        d.isrcs.insert(2, "NLA109000001".into());
+        let off = drive_offset(&d).unwrap();
+        let info = inspect(&mut d, off).unwrap();
+        assert_eq!(info.mcn.as_deref(), Some("5099746339029"));
+        assert_eq!(info.tracks[2].pregap, 150);
+        assert_eq!(info.tracks[1].pregap, 0);
+        assert!(info.subchannel_ok);
+        let dir = tempfile::tempdir().unwrap();
+        let opts = RipOptions { cache_flush_sectors: 20, ..Default::default() };
+        let res = rip(&mut d, &info, dir.path(), &opts, &mut |_, _, _| {}).unwrap();
+        assert_eq!(res.tracks.len(), 3);
+        assert_eq!(res.suspicious, 0);
+        // Verwachte audio: de "echte" samples, met stilte waar het station
+        // buiten de cd zou moeten lezen.
+        let reference = SimDrive::new(info.toc.clone(), 0);
+        let total = 4200 * SAMPLES_PER_SECTOR;
+        let mut h = crc32fast::Hasher::new();
+        for i in 0..total {
+            let [l, r] = if i + 6 >= total { [0, 0] } else { reference.true_sample(i) };
+            h.update(&l.to_le_bytes());
+            h.update(&r.to_le_bytes());
+        }
+        assert_eq!(res.disc_crc, format!("{:08X}", h.finalize()));
+        let cue = std::fs::read_to_string(dir.path().join("cd.cue")).unwrap();
+        assert!(cue.contains("CATALOG 5099746339029"));
+        assert!(cue.contains("ISRC NLA109000001"));
+        // Track 3: pauze van 2 s aan het eind van het bestand van track 2.
+        assert!(cue.contains("  TRACK 03 AUDIO\n    INDEX 00 00:14:00\nFILE \"03 - Track 03.flac\" WAVE\n    INDEX 01 00:00:00"), "{cue}");
+        assert!(dir.path().join("01 - Track 01.flac").exists());
+        assert!(!dir.path().join(".cd-ripper.raw").exists());
+        let log = std::fs::read_to_string(dir.path().join("cd.log")).unwrap();
+        assert!(log.contains("Read-offset       : +6"));
+    }
+}

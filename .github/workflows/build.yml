@@ -1,0 +1,32 @@
+name: build
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests rip-kern
+        run: cargo test -p cdrip
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Installer bouwen
+        working-directory: app/src-tauri
+        run: npx --yes @tauri-apps/cli@2.13.1 build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cd-ripper-installer
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
