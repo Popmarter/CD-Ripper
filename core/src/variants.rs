@@ -38,9 +38,16 @@ pub fn norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// Spaties en leestekens tellen niet mee. Een deel is genoeg: "463390"
+/// vindt "EPC 463390 2". Meerdere woorden ("DADC 463390") vinden ook
+/// "DADC AUSTRIA 463390-2 01": elk woord moet er dan in staan.
 fn contains(hay: &str, needle: &str) -> bool {
     let n = norm(needle);
-    n.is_empty() || norm(hay).contains(&n)
+    if n.is_empty() {
+        return true;
+    }
+    let h = norm(hay);
+    h.contains(&n) || needle.split_whitespace().map(norm).filter(|w| !w.is_empty()).all(|w| h.contains(&w))
 }
 
 /// `Some(true/false)` als het te beslissen is, `None` als de volledige
@@ -72,7 +79,11 @@ pub fn matches(c: &Candidate, f: &Filter) -> Option<bool> {
             .filter(|i| i.kind == "Barcode")
             .any(|i| contains(&i.value, &f.barcode) || contains(&f.barcode, &i.value) && norm(&i.value).len() >= 8);
     let matrix_ok = f.matrix.trim().is_empty()
-        || d.identifiers.iter().filter(|i| i.kind.starts_with("Matrix")).any(|i| contains(&i.value, &f.matrix));
+        || {
+            let all: Vec<&str> =
+                d.identifiers.iter().filter(|i| i.kind.starts_with("Matrix")).map(|i| i.value.as_str()).collect();
+            all.iter().any(|v| contains(v, &f.matrix)) || contains(&all.join(" "), &f.matrix)
+        };
     Some(barcode_ok && matrix_ok)
 }
 
@@ -156,6 +167,15 @@ pub fn sort(c: &mut [Candidate]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn loose_text() {
+        assert!(super::contains("DADC AUSTRIA 463390-2 01", "dadc 463390"));
+        assert!(super::contains("DADC AUSTRIA 463390-2 01", "4633902"));
+        assert!(super::contains("EPC 463390 2", "EPC4633902"));
+        assert!(super::contains("5 099746 339029", "5099746339029"));
+        assert!(super::contains("8712686022819", "8 712686 022819"));
+        assert!(!super::contains("DADC AUSTRIA 463390-2 01", "sony 463390"));
+    }
     use super::*;
     use crate::discogs::Identifier;
 

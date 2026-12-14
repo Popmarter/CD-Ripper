@@ -505,7 +505,13 @@ async fn variant_text_search(
             barcode_search(&c, &mut search, &barcode, "", &mut notes);
         }
         if !catno.is_empty() {
+            // Cat.nr. zoals ingevuld; niets gevonden, dan als vrije zoekterm
+            // (Discogs schrijft spaties soms anders).
+            let before = search.candidates.len();
             text_search(&c, &mut search, &[("catno", catno)], &mut notes);
+            if search.candidates.len() == before {
+                text_search(&c, &mut search, &[("q", catno)], &mut notes);
+            }
         }
         let mut params = Vec::new();
         if !artist.is_empty() {
