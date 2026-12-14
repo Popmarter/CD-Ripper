@@ -9,6 +9,10 @@
 <body>
   <header class="navbar">
     <div class="wordmark"><span class="disc"></span>CD-Ripper</div>
+    <nav class="tabs">
+      <button class="nav-item active" data-page="page-rip">Rippen</button>
+      <button class="nav-item" data-page="page-overview">Overzicht</button>
+    </nav>
     <div class="spacer"></div>
     <select id="drive" title="Station"></select>
     <button id="btn-settings" class="btn-ghost btn-icon" title="Instellingen">
@@ -17,6 +21,7 @@
   </header>
 
   <main>
+    <div id="page-rip" class="page">
     <!-- Instellingen -->
     <section id="settings" class="card hidden">
       <div class="card-head"><h3>Instellingen</h3></div>
@@ -34,6 +39,24 @@
           <button class="btn-ghost" data-pick="tracks-dir">Kiezen</button>
         </div>
       </div>
+      <div class="field" style="margin-top:16px">
+        <span class="label">Discogs-token</span>
+        <div class="row">
+          <input id="discogs-token" type="text" spellcheck="false" autocomplete="off">
+          <button id="btn-folders" class="btn-ghost">Mappen ophalen</button>
+        </div>
+      </div>
+      <div class="grid-2" style="margin-top:16px">
+        <div class="field">
+          <span class="label">Collectiemap: uitgave gevonden</span>
+          <select id="folder-found"></select>
+        </div>
+        <div class="field">
+          <span class="label">Collectiemap: niet gevonden</span>
+          <select id="folder-unsure"></select>
+        </div>
+      </div>
+      <div id="settings-error" class="notice err hidden" style="margin-top:16px"></div>
       <div class="card-foot">
         <button id="btn-settings-close" class="btn-ghost">Annuleren</button>
         <button id="btn-settings-save" class="btn-primary">Opslaan</button>
@@ -113,10 +136,78 @@
         <button id="btn-log" class="btn-ghost">Logboek</button>
         <button id="btn-image-folder" class="btn-ghost">Image-map</button>
         <button id="btn-tracks-folder" class="btn-ghost">Tracks-map</button>
-        <button id="btn-next" class="btn-primary">Volgende cd</button>
       </div>
       <pre id="result-log" class="mono hidden" style="white-space:pre-wrap;background:var(--muted);border-radius:8px;padding:12px;margin:16px 0 0;font-size:12px"></pre>
     </section>
+    <!-- Discogs: juiste uitgave kiezen -->
+    <section id="view-discogs" class="card hidden">
+      <div class="card-head">
+        <h3>Welke uitgave is jouw cd?</h3>
+        <div class="spacer"></div>
+        <span id="variant-count" class="badge"></span>
+      </div>
+      <div id="discogs-busy" class="row muted hidden"><div class="spinner"></div><span id="discogs-busy-text">Zoeken op Discogs…</span></div>
+      <div id="discogs-error" class="notice err hidden"></div>
+      <div id="discogs-body">
+        <div class="filters">
+          <label class="field"><span class="label">Barcode</span><input data-filter="barcode" type="text"></label>
+          <label class="field"><span class="label">Cat.nr.</span><input data-filter="catno" type="text"></label>
+          <label class="field"><span class="label">Matrix / binnenring</span><input data-filter="matrix" type="text"></label>
+          <label class="field"><span class="label">Land</span><input data-filter="country" type="text"></label>
+          <label class="field"><span class="label">Jaar</span><input data-filter="year" type="text"></label>
+          <label class="field"><span class="label">Label</span><input data-filter="label" type="text"></label>
+        </div>
+        <div id="text-search" class="row" style="margin-top:12px">
+          <input id="ts-artist" type="text" placeholder="Artiest">
+          <input id="ts-title" type="text" placeholder="Album">
+          <button id="btn-text-search" class="btn-ghost">Zoeken</button>
+        </div>
+        <div class="table-wrap" style="margin-top:16px">
+          <table>
+            <thead><tr><th>Land</th><th>Jaar</th><th>Label</th><th>Cat.nr.</th><th>Formaat</th><th></th></tr></thead>
+            <tbody id="variants"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card-foot">
+        <button id="btn-not-found" class="btn-ghost">Niet gevonden</button>
+      </div>
+    </section>
+
+    <!-- Klaar -->
+    <section id="view-saved" class="card hidden">
+      <div class="card-head">
+        <h3 id="saved-title"></h3>
+        <div class="spacer"></div>
+        <span id="saved-badge" class="badge ok">Opgeslagen</span>
+      </div>
+      <div id="saved-discogs" class="notice"></div>
+      <div class="card-foot">
+        <button id="btn-saved-image" class="btn-ghost">Image-map</button>
+        <button id="btn-saved-tracks" class="btn-ghost">Tracks-map</button>
+        <button id="btn-next" class="btn-primary">Volgende cd</button>
+      </div>
+    </section>
+    </div>
+
+    <!-- Overzicht -->
+    <div id="page-overview" class="page hidden">
+      <div class="stats" id="ov-stats"></div>
+      <section class="card">
+        <div class="card-head">
+          <h3>Geripte cd's</h3>
+          <div class="spacer"></div>
+          <input id="ov-search" type="text" placeholder="Zoeken" style="width:220px">
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Datum</th><th>Album</th><th>Cat.nr.</th><th>Rip</th><th>Discogs</th><th></th></tr></thead>
+            <tbody id="ov-rows"></tbody>
+          </table>
+        </div>
+        <div id="ov-empty" class="empty hidden"><span class="muted">Nog geen cd's geript.</span></div>
+      </section>
+    </div>
   </main>
 
   <script src="app.js"></script>
