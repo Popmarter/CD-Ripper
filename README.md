@@ -17,7 +17,7 @@ volledig automatisch met de lade en dubbel-cd's.
 ## Opbouw
 
 - `core/` – rip-kern (Rust-crate `cdrip`).
-- `app/` – Tauri 2-app (`src-tauri/`) met de schermen in `ui/` (HTML/CSS/JS, Acadlo-stijl).
+- `app/` – Tauri 2-app (`src-tauri/`) met de schermen in `ui/` (HTML/CSS/JS, klassiek Windows-uiterlijk met menubalk).
 
 ## Testen zonder cd-station
 
@@ -28,4 +28,3 @@ volledig automatisch met de lade en dubbel-cd's.
 De GitHub Actions-workflow bouwt bij elke push de Windows-installer
 (artefact `cd-ripper-installer`).
 
-Lettertypen: Bricolage Grotesque en JetBrains Mono (SIL Open Font License, zie `app/ui/fonts/`).

@@ -562,6 +562,34 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
+        .setup(|app| {
+            use tauri::menu::{MenuBuilder, SubmenuBuilder};
+            let h = app.handle();
+            let file = SubmenuBuilder::new(h, "&Bestand")
+                .text("read", "Cd &inlezen")
+                .text("rip", "&Rippen")
+                .text("eject", "&Lade openen")
+                .separator()
+                .text("quit", "&Afsluiten")
+                .build()?;
+            let view = SubmenuBuilder::new(h, "Bee&ld")
+                .text("view-rip", "&Rippen")
+                .text("view-overview", "&Overzicht")
+                .build()?;
+            let opts = SubmenuBuilder::new(h, "&Opties").text("settings", "&Instellingen...").build()?;
+            let help = SubmenuBuilder::new(h, "&Help").text("about", "&Over CD-Ripper").build()?;
+            let menu = MenuBuilder::new(h).items(&[&file, &view, &opts, &help]).build()?;
+            app.set_menu(menu)?;
+            app.on_menu_event(|app, event| {
+                let id = event.id().0.as_str();
+                if id == "quit" {
+                    app.exit(0);
+                } else {
+                    let _ = app.emit("menu", id);
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,

@@ -3,16 +3,14 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
-const views = ["view-empty", "view-reading", "view-disc", "view-ripping", "view-result", "view-discogs", "view-saved"];
 let settings = { image_dir: "", tracks_dir: "", drive: "", discogs_token: "", folder_found: 0, folder_unsure: 0 };
-let lastResult = null;
-let lastSaved = null;
+let disc = null; // ingelezen cd
+let lastResult = null; // laatste rip
+let saved = null; // na koppelen aan Discogs
+let ripping = false;
+let linkable = false; // rip wacht op een Discogs-keuze
 let variantList = null;
-let openVariant = null;
-
-function show(...visible) {
-  for (const v of views) $(v).classList.toggle("hidden", !visible.includes(v));
-}
+let selectedVariant = null;
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -24,22 +22,49 @@ function dur(sectors) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-function stat(label, value, mono = false) {
-  return `<div class="stat"><span class="label">${esc(label)}</span><span class="value${mono ? " mono" : ""}">${esc(value)}</span></div>`;
+function log(msg) {
+  const t = new Date().toLocaleTimeString("nl-NL");
+  const el = $("log");
+  el.value += `[${t}] ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
 }
 
-function setError(id, msg) {
-  $(id).textContent = msg || "";
-  $(id).classList.toggle("hidden", !msg);
+function status(msg) {
+  $("status-main").textContent = msg;
 }
 
-// --- Navigatie ---
-for (const tab of document.querySelectorAll(".nav-item")) {
-  tab.onclick = () => {
-    for (const t of document.querySelectorAll(".nav-item")) t.classList.toggle("active", t === tab);
-    for (const p of document.querySelectorAll(".page")) p.classList.toggle("hidden", p.id !== tab.dataset.page);
-    if (tab.dataset.page === "page-overview") loadOverview();
-  };
+function updateButtons() {
+  $("btn-read").disabled = ripping;
+  $("btn-rip").disabled = ripping || !disc;
+  $("btn-cancel").disabled = !ripping;
+  $("btn-eject").disabled = ripping;
+  $("drive").disabled = ripping;
+  $("btn-ripLog").disabled = !lastResult;
+  $("btn-image-folder").disabled = !lastResult;
+  $("btn-tracks-folder").disabled = !lastResult;
+  $("btn-text-search").disabled = !linkable;
+  $("btn-choose").disabled = !linkable || !selectedVariant;
+  $("btn-not-found").disabled = !linkable || !(variantList && variantList.has_master);
+  $("btn-discogs-page").disabled = !selectedVariant;
+  for (const i of document.querySelectorAll("[data-filter], #ts-artist, #ts-title")) i.disabled = !linkable;
+}
+
+// --- Menu (native menubalk) ---
+listen("menu", (e) => {
+  switch (e.payload) {
+    case "read": if (!$("btn-read").disabled) readDisc(); break;
+    case "rip": if (!$("btn-rip").disabled) startRip(); break;
+    case "eject": if (!$("btn-eject").disabled) eject(); break;
+    case "view-rip": showPage("page-rip"); break;
+    case "view-overview": showPage("page-overview"); break;
+    case "settings": openSettings(); break;
+    case "about": log("CD-Ripper – bitperfect rippen met AccurateRip, CTDB en Discogs."); break;
+  }
+});
+
+function showPage(id) {
+  for (const p of document.querySelectorAll(".page")) p.classList.toggle("hidden", p.id !== id);
+  if (id === "page-overview") loadOverview();
 }
 
 // --- Instellingen ---
@@ -48,45 +73,32 @@ async function loadSettings() {
   const drives = await invoke("drives");
   $("drive").innerHTML = drives.length
     ? drives.map((d) => `<option ${d === settings.drive ? "selected" : ""}>${esc(d)}</option>`).join("")
-    : `<option value="">Geen station</option>`;
-  fillSettings();
+    : `<option value="">(geen station)</option>`;
 }
 
 function folderOptions(folders, selected) {
-  const opts = [`<option value="0">– kies een map –</option>`];
+  const opts = [`<option value="0">(geen)</option>`];
   for (const f of folders) {
     if (f.id === 0) continue; // "All" kan niet gekozen worden
     opts.push(`<option value="${f.id}" ${f.id === selected ? "selected" : ""}>${esc(f.name)} (${f.count})</option>`);
   }
-  if (selected && !folders.some((f) => f.id === selected)) {
-    opts.push(`<option value="${selected}" selected>Map ${selected}</option>`);
-  }
+  if (selected && !folders.some((f) => f.id === selected)) opts.push(`<option value="${selected}" selected>Map ${selected}</option>`);
   return opts.join("");
 }
 
-function fillSettings(folders = []) {
+function openSettings() {
   $("image-dir").value = settings.image_dir;
   $("tracks-dir").value = settings.tracks_dir;
   $("discogs-token").value = settings.discogs_token;
-  $("folder-found").innerHTML = folderOptions(folders, settings.folder_found);
-  $("folder-unsure").innerHTML = folderOptions(folders, settings.folder_unsure);
+  $("folder-found").innerHTML = folderOptions([], settings.folder_found);
+  $("folder-unsure").innerHTML = folderOptions([], settings.folder_unsure);
+  $("settings-error").classList.add("hidden");
+  $("settings").classList.remove("hidden");
+  if (settings.discogs_token) fetchFolders();
 }
 
-$("btn-settings").onclick = () => $("settings").classList.toggle("hidden");
-$("btn-settings-close").onclick = () => {
-  fillSettings();
-  setError("settings-error", "");
-  $("settings").classList.add("hidden");
-};
-for (const btn of document.querySelectorAll("[data-pick]")) {
-  btn.onclick = async () => {
-    const input = $(btn.dataset.pick);
-    const dir = await window.__TAURI__.dialog.open({ directory: true, defaultPath: input.value || undefined });
-    if (dir) input.value = dir;
-  };
-}
-$("btn-folders").onclick = async () => {
-  setError("settings-error", "");
+async function fetchFolders() {
+  $("settings-error").classList.add("hidden");
   $("btn-folders").disabled = true;
   try {
     const folders = await invoke("discogs_folders", { token: $("discogs-token").value.trim() });
@@ -94,10 +106,21 @@ $("btn-folders").onclick = async () => {
     $("folder-found").innerHTML = folderOptions(folders, keep.found);
     $("folder-unsure").innerHTML = folderOptions(folders, keep.unsure);
   } catch (e) {
-    setError("settings-error", String(e));
+    $("settings-error").textContent = String(e);
+    $("settings-error").classList.remove("hidden");
   }
   $("btn-folders").disabled = false;
-};
+}
+
+$("btn-folders").onclick = fetchFolders;
+$("btn-settings-close").onclick = () => $("settings").classList.add("hidden");
+for (const btn of document.querySelectorAll("[data-pick]")) {
+  btn.onclick = async () => {
+    const input = $(btn.dataset.pick);
+    const dir = await window.__TAURI__.dialog.open({ directory: true, defaultPath: input.value || undefined });
+    if (dir) input.value = dir;
+  };
+}
 $("btn-settings-save").onclick = async () => {
   settings.image_dir = $("image-dir").value.trim();
   settings.tracks_dir = $("tracks-dir").value.trim();
@@ -114,125 +137,157 @@ $("drive").onchange = async () => {
 };
 
 // --- Inlezen ---
-async function readDisc() {
-  setError("empty-error", "");
-  show("view-reading");
-  try {
-    const info = await invoke("read_disc", { driveLetter: $("drive").value });
-    renderDisc(info);
-    show("view-disc");
-  } catch (e) {
-    showFailure(String(e));
-  }
+function clearDisc() {
+  disc = null;
+  for (const id of ["d-offset", "d-length", "d-tracks", "d-mcn", "d-arid"]) $(id).textContent = "–";
+  $("tracks").innerHTML = "";
 }
 
-function renderDisc(info) {
-  const n = info.tracks.length;
-  $("disc-title").textContent = `${n} ${n === 1 ? "track" : "tracks"}`;
-  const badge = $("disc-badge");
-  badge.textContent = info.subchannel_ok ? "Klaar om te rippen" : "Pauzes niet leesbaar";
-  badge.className = "badge " + (info.subchannel_ok ? "ok" : "warn");
-  $("disc-stats").innerHTML =
-    stat("Speelduur", dur(info.sectors)) +
-    stat("Offset", (info.offset > 0 ? "+" : "") + info.offset) +
-    stat("Barcode", info.mcn || "–", true) +
-    stat("AccurateRip-ID", info.ids.id1.toString(16).padStart(8, "0"), true);
-  $("disc-tracks").innerHTML = info.tracks
-    .map((t) => {
-      const flags = t.pre_emphasis ? `<span class="badge warn">Pre-emphasis</span>` : "";
-      return `<tr><td class="num">${t.number}</td><td>${dur(t.sectors)}</td><td>${t.pregap ? dur(t.pregap) : "–"}</td><td class="mono">${esc(t.isrc || "–")}</td><td>${flags}</td></tr>`;
-    })
+async function readDisc() {
+  clearDisc();
+  status("Cd inlezen…");
+  log(`Cd inlezen in station ${$("drive").value}…`);
+  updateButtons();
+  try {
+    disc = await invoke("read_disc", { driveLetter: $("drive").value });
+    renderDisc();
+    log(`Cd ingelezen: ${disc.tracks.length} tracks, ${dur(disc.sectors)}, offset ${fmtOffset(disc.offset)} (${disc.offset_source}).`);
+    if (!disc.subchannel_ok) log("Let op: het subkanaal was niet volledig leesbaar; pauzes zijn mogelijk onbekend.");
+    status("Gereed om te rippen");
+  } catch (e) {
+    log(`Fout: ${e}`);
+    status("Inlezen mislukt");
+  }
+  updateButtons();
+}
+
+function fmtOffset(o) {
+  return (o > 0 ? "+" : "") + o;
+}
+
+function renderDisc() {
+  $("d-offset").textContent = fmtOffset(disc.offset);
+  $("d-length").textContent = dur(disc.sectors);
+  $("d-tracks").textContent = disc.tracks.length;
+  $("d-mcn").textContent = disc.mcn || "–";
+  $("d-arid").textContent = disc.ids.id1.toString(16).padStart(8, "0");
+  $("tracks").innerHTML = disc.tracks
+    .map(
+      (t) => `<tr><td class="num">${t.number}</td><td>${dur(t.sectors)}</td><td>${t.pregap ? dur(t.pregap) : ""}</td>
+      <td class="mono">${esc(t.isrc || "")}</td><td></td><td></td><td></td><td>${t.pre_emphasis ? "pre-emphasis" : ""}</td></tr>`,
+    )
     .join("");
+}
+
+async function eject() {
+  try {
+    await invoke("eject", { driveLetter: $("drive").value });
+    log("Lade geopend.");
+  } catch (e) {
+    log(`Lade openen mislukt: ${e}`);
+  }
+  clearDisc();
+  updateButtons();
 }
 
 $("btn-read").onclick = readDisc;
-$("btn-reread").onclick = readDisc;
-$("btn-eject").onclick = async () => {
-  try {
-    await invoke("eject", { driveLetter: $("drive").value });
-  } catch (_) {}
-  show("view-empty");
-};
+$("btn-eject").onclick = eject;
 
 // --- Rippen ---
-$("btn-rip").onclick = async () => {
+async function startRip() {
+  if (linkable) log("Let op: de vorige rip is niet aan Discogs gekoppeld; hij staat als 'nog niet gekoppeld' in het overzicht.");
+  linkable = false;
+  lastResult = null;
+  saved = null;
+  clearVariants();
+  ripping = true;
+  updateButtons();
   setProgress({ stage: "Starten", done: 0, total: 1 });
-  show("view-ripping");
+  log("Rippen gestart (secure: twee volledige lezingen).");
   try {
     await invoke("start_rip", { driveLetter: $("drive").value });
   } catch (e) {
-    showFailure(String(e));
+    ripFailed(String(e));
   }
-};
-$("btn-cancel").onclick = () => invoke("cancel_rip");
+}
 
+$("btn-rip").onclick = startRip;
+$("btn-cancel").onclick = () => {
+  invoke("cancel_rip");
+  log("Stoppen…");
+};
+
+let lastStage = "";
 function setProgress(p) {
   const pct = p.total ? (100 * p.done) / p.total : 0;
   $("progress-bar").style.width = `${pct.toFixed(1)}%`;
-  $("progress-stage").textContent = p.stage;
-  $("progress-pct").textContent = `${pct.toFixed(0)}%`;
-}
-
-function showFailure(msg) {
-  setError("empty-error", msg);
-  show("view-empty");
-}
-
-function verdictBadge(found, v) {
-  if (!found) return `<span class="badge">–</span>`;
-  if (v.confidence > 0) return `<span class="badge ok">Accuraat (${v.confidence})</span>`;
-  return `<span class="badge err">Niet accuraat</span>`;
-}
-
-function renderResult(r) {
-  lastResult = r;
-  const badge = $("result-badge");
-  const notice = $("result-notice");
-  if (r.accurate) {
-    badge.textContent = "Accuraat";
-    badge.className = "badge ok";
-    notice.className = "notice ok";
-    notice.innerHTML = `<strong>Alle tracks accuraat geript.</strong>`;
-  } else if (r.suspicious > 0) {
-    badge.textContent = "Leesfouten";
-    badge.className = "badge err";
-    notice.className = "notice err";
-    notice.innerHTML = `<strong>${r.suspicious} verdachte sector(en).</strong>`;
-  } else {
-    badge.textContent = "Niet bevestigd";
-    badge.className = "badge warn";
-    notice.className = "notice warn";
-    notice.innerHTML = `<strong>Geen leesfouten.</strong> AccurateRip: ${esc(r.ar_status)}. CTDB: ${esc(r.ctdb_status)}.`;
+  $("progress-text").textContent = `${p.stage} ${pct.toFixed(0)}%`;
+  status(`${p.stage}…`);
+  if (p.stage !== lastStage) {
+    lastStage = p.stage;
+    log(`${p.stage}…`);
   }
+}
+
+function ripFailed(msg) {
+  ripping = false;
+  lastStage = "";
+  log(msg === "Rip gestopt." ? msg : `Fout: ${msg}`);
+  status(msg);
+  $("progress-bar").style.width = "0";
+  $("progress-text").textContent = "Gereed";
+  updateButtons();
+}
+
+function verdict(found, v) {
+  if (!found) return "–";
+  return v.confidence > 0 ? `<span class="ok">Accuraat (${v.confidence})</span>` : `<span class="err">Niet accuraat</span>`;
+}
+
+function ripDone(r) {
+  ripping = false;
+  lastStage = "";
+  lastResult = r;
+  $("progress-bar").style.width = "100%";
+  $("progress-text").textContent = "Klaar";
+  const rows = r.tracks.map((t, i) => {
+    const d = disc && disc.tracks[i];
+    return `<tr><td class="num">${t.number}</td><td>${d ? dur(d.sectors) : ""}</td><td>${d && d.pregap ? dur(d.pregap) : ""}</td>
+      <td class="mono">${esc((d && d.isrc) || "")}</td><td class="mono">${t.crc}</td>
+      <td>${verdict(r.ar_found, t.ar)}</td><td>${verdict(r.ctdb_found, t.ctdb)}</td>
+      <td>${t.suspicious ? `<span class="err">${t.suspicious}</span>` : "0"}</td></tr>`;
+  });
+  $("tracks").innerHTML = rows.join("");
   const min = Math.floor(r.seconds / 60);
-  $("result-stats").innerHTML =
-    stat("CRC hele cd", r.disc_crc, true) +
-    stat("Duur", `${min}:${String(r.seconds % 60).padStart(2, "0")}`) +
-    stat("Herlezen", `${r.corrected} sector(en)`);
-  $("result-tracks").innerHTML = r.tracks
-    .map((t) => {
-      const err = t.suspicious ? `<span class="badge err">${t.suspicious}</span>` : `<span class="muted">0</span>`;
-      return `<tr><td class="num">${t.number}</td><td class="mono">${t.crc}</td><td>${verdictBadge(r.ar_found, t.ar)}</td><td>${verdictBadge(r.ctdb_found, t.ctdb)}</td><td>${err}</td></tr>`;
-    })
-    .join("");
-  $("result-log").textContent = r.log;
-  $("result-log").classList.add("hidden");
-  show("view-result", "view-discogs");
+  log(`Rip klaar in ${min}:${String(r.seconds % 60).padStart(2, "0")}. CRC hele cd: ${r.disc_crc}.`);
+  log(`AccurateRip: ${r.ar_status}. CTDB: ${r.ctdb_status}.`);
+  if (r.accurate) log("Uitslag: alle tracks accuraat geript.");
+  else if (r.suspicious) log(`Uitslag: ${r.suspicious} verdachte sector(en); rip mogelijk niet exact.`);
+  else log("Uitslag: geen leesfouten, maar niet elke track is bevestigd.");
+  log(`Image, cue en logboek: ${r.image_dir}`);
+  log(`Losse tracks: ${r.tracks_dir}`);
+  status(r.accurate ? "Accuraat geript" : "Geript, niet volledig bevestigd");
+  linkable = true;
+  updateButtons();
   startDiscogs();
 }
 
-$("btn-log").onclick = () => $("result-log").classList.toggle("hidden");
-$("btn-image-folder").onclick = () => lastResult && invoke("open_folder", { path: lastResult.image_dir });
-$("btn-tracks-folder").onclick = () => lastResult && invoke("open_folder", { path: lastResult.tracks_dir });
+$("btn-ripLog").onclick = () => {
+  if (!lastResult) return;
+  $("log").value += "\n" + lastResult.log + "\n";
+  $("log").scrollTop = $("log").scrollHeight;
+};
+$("btn-image-folder").onclick = () => invoke("open_folder", { path: (saved || lastResult).image_dir });
+$("btn-tracks-folder").onclick = () => invoke("open_folder", { path: (saved || lastResult).tracks_dir });
 
 // --- Discogs ---
-function discogsBusy(text) {
-  $("discogs-busy").classList.toggle("hidden", !text);
-  $("discogs-busy-text").textContent = text || "";
-}
-
-function clearFilters() {
-  for (const i of document.querySelectorAll("[data-filter]")) i.value = "";
+function clearVariants() {
+  variantList = null;
+  selectedVariant = null;
+  $("variants").innerHTML = "";
+  $("variant-detail").value = "";
+  $("variant-count").textContent = "";
+  for (const i of document.querySelectorAll("[data-filter], #ts-artist, #ts-title")) i.value = "";
 }
 
 function currentFilter() {
@@ -242,19 +297,20 @@ function currentFilter() {
 }
 
 async function startDiscogs() {
-  clearFilters();
-  openVariant = null;
-  variantList = null;
-  setError("discogs-error", "");
-  $("variants").innerHTML = "";
-  $("variant-count").textContent = "";
-  discogsBusy("Zoeken op Discogs…");
+  clearVariants();
+  log("Discogs doorzoeken (MusicBrainz-disc-ID en barcode van de cd)…");
+  status("Zoeken op Discogs…");
   try {
-    renderVariants(await invoke("variant_search"));
+    const list = await invoke("variant_search");
+    renderVariants(list);
+    log(list.variants.length
+      ? `${list.variants.length} cd-varianten gevonden. Vul gegevens van je eigen cd in om te filteren.`
+      : "Geen varianten gevonden. Zoek op artiest en album.");
   } catch (e) {
-    setError("discogs-error", String(e));
+    log(`Discogs: ${e}`);
   }
-  discogsBusy("");
+  status("Kies de juiste uitgave");
+  updateButtons();
 }
 
 let filterTimer = null;
@@ -268,158 +324,110 @@ for (const input of document.querySelectorAll("[data-filter]")) {
 async function applyFilter() {
   if (!variantList) return;
   const f = currentFilter();
-  discogsBusy("Gegevens ophalen…");
   try {
     let list = await invoke("variant_filter", { filter: f });
     renderVariants(list);
-    // Barcode/matrix: blijf ophalen tot alles beoordeeld is.
     while (list.pending > 0 && JSON.stringify(f) === JSON.stringify(currentFilter())) {
-      discogsBusy(`Gegevens ophalen… (nog ${list.pending})`);
+      status(`Gegevens ophalen van Discogs… (nog ${list.pending})`);
       list = await invoke("variant_filter", { filter: f });
       renderVariants(list);
     }
+    status("Kies de juiste uitgave");
   } catch (e) {
-    setError("discogs-error", String(e));
+    log(`Discogs: ${e}`);
   }
-  discogsBusy("");
 }
 
 $("btn-text-search").onclick = async () => {
-  setError("discogs-error", "");
-  discogsBusy("Zoeken op Discogs…");
+  status("Zoeken op Discogs…");
   try {
     renderVariants(await invoke("variant_text_search", { artist: $("ts-artist").value, title: $("ts-title").value }));
+    log(`Gezocht op "${$("ts-artist").value} ${$("ts-title").value}": ${variantList.variants.length} varianten.`);
     if (Object.values(currentFilter()).some((v) => v)) await applyFilter();
   } catch (e) {
-    setError("discogs-error", String(e));
+    log(`Discogs: ${e}`);
   }
-  discogsBusy("");
+  status("Kies de juiste uitgave");
+  updateButtons();
 };
 
 function renderVariants(list) {
   variantList = list;
   const shown = list.variants.filter((v) => v.matches !== false);
-  const sure = shown.filter((v) => v.matches === true).length;
-  $("variant-count").textContent = list.variants.length
-    ? `${sure} van ${list.variants.length} varianten`
-    : "Geen varianten gevonden";
-  $("variant-count").className = "badge" + (sure === 1 ? " ok" : "");
-  $("btn-not-found").disabled = !list.has_master;
-  const cdTracks = lastResult ? lastResult.tracks.length : 0;
+  if (selectedVariant && !shown.some((v) => v.id === selectedVariant)) {
+    selectedVariant = null;
+    $("variant-detail").value = "";
+  }
+  $("variant-count").textContent = list.variants.length ? `${shown.length} van ${list.variants.length} varianten passen` : "";
   $("variants").innerHTML = shown
     .map((v) => {
-      const open = v.id === openVariant;
-      const hint = v.hint ? `<span class="badge ok">${esc(v.hint)}</span>` : "";
-      const unknown = v.matches === null ? `<span class="badge">?</span>` : "";
-      let row = `<tr class="variant${open ? " open" : ""}${v.matches === null ? " unknown" : ""}" data-id="${v.id}">
-        <td>${esc(v.country || "–")}</td><td>${esc(v.released || "–")}</td><td>${esc(v.label)}</td>
-        <td class="mono">${esc(v.catno)}</td><td>${esc(v.format)}</td><td>${hint}${unknown}</td></tr>`;
-      if (open) row += `<tr class="detail"><td colspan="6" id="detail-${v.id}">${detailHtml(v, null, cdTracks)}</td></tr>`;
-      return row;
+      const note = [v.hint, v.matches === null ? "nog te controleren" : ""].filter(Boolean).join(", ");
+      return `<tr data-id="${v.id}" class="${v.id === selectedVariant ? "sel" : ""}${v.matches === null ? " dim" : ""}">
+        <td>${esc(v.country)}</td><td>${esc(v.released)}</td><td>${esc(v.label)}</td>
+        <td class="mono">${esc(v.catno)}</td><td>${esc(v.format)}</td><td>${esc(note)}</td></tr>`;
     })
     .join("");
-  for (const tr of document.querySelectorAll("tr.variant")) tr.onclick = () => toggleVariant(Number(tr.dataset.id));
-  bindDetailButtons();
-}
-
-function detailHtml(v, rel, cdTracks) {
-  const barcodes = rel ? rel.identifiers.filter((i) => i.kind === "Barcode").map((i) => i.value) : v.barcodes;
-  const matrix = rel
-    ? rel.identifiers.filter((i) => i.kind.startsWith("Matrix")).map((i) => i.value + (i.description ? ` (${i.description})` : ""))
-    : v.matrix;
-  const tracks = rel ? rel.tracks.length : v.tracks;
-  const trackBadge = tracks
-    ? tracks === cdTracks
-      ? `${tracks}`
-      : `${tracks} <span class="badge warn">jouw cd: ${cdTracks}</span>`
-    : "…";
-  const others = rel ? rel.identifiers.filter((i) => i.kind !== "Barcode" && !i.kind.startsWith("Matrix")) : [];
-  return `<div class="detail-grid">
-      <span class="k">Barcode</span><span class="mono">${barcodes.length ? barcodes.map(esc).join("<br>") : "–"}</span>
-      <span class="k">Matrix / binnenring</span><span class="mono">${matrix.length ? matrix.map(esc).join("<br>") : "–"}</span>
-      ${others.map((i) => `<span class="k">${esc(i.kind)}</span><span class="mono">${esc(i.value)}${i.description ? ` (${esc(i.description)})` : ""}</span>`).join("")}
-      <span class="k">Tracks</span><span>${trackBadge}</span>
-      <span class="k">Discogs</span><span><a class="link" data-url="https://www.discogs.com/release/${v.id}">Bekijk uitgave ${v.id}</a></span>
-    </div>
-    <div class="detail-foot"><button class="btn-primary" data-choose="${v.id}">Dit is mijn cd</button></div>`;
-}
-
-function bindDetailButtons() {
-  for (const a of document.querySelectorAll("[data-url]")) {
-    a.onclick = (e) => {
-      e.stopPropagation();
-      invoke("open_url", { url: a.dataset.url });
-    };
+  for (const tr of document.querySelectorAll("#variants tr")) {
+    tr.onclick = () => selectVariant(Number(tr.dataset.id));
+    tr.ondblclick = () => selectVariant(Number(tr.dataset.id));
   }
-  for (const b of document.querySelectorAll("[data-choose]")) {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      choose(Number(b.dataset.choose));
-    };
-  }
+  updateButtons();
 }
 
-async function toggleVariant(id) {
-  openVariant = openVariant === id ? null : id;
-  renderVariants(variantList);
-  if (openVariant === null) return;
+async function selectVariant(id) {
+  selectedVariant = id;
+  for (const tr of document.querySelectorAll("#variants tr")) tr.classList.toggle("sel", Number(tr.dataset.id) === id);
+  updateButtons();
+  $("variant-detail").value = "Gegevens ophalen…";
   try {
-    const rel = await invoke("variant_detail", { id });
-    const v = variantList.variants.find((x) => x.id === id);
-    const cell = $(`detail-${id}`);
-    if (v && cell && openVariant === id) {
-      cell.innerHTML = detailHtml(v, rel, lastResult ? lastResult.tracks.length : 0);
-      bindDetailButtons();
-    }
+    const r = await invoke("variant_detail", { id });
+    if (selectedVariant !== id) return;
+    const lines = [`${r.artist} – ${r.title}`, `${r.country} ${r.released || r.year}`];
+    for (const [label, catno] of r.labels) lines.push(`${label} – ${catno}`);
+    lines.push(r.formats.join(" + "), "");
+    for (const i of r.identifiers) lines.push(`${i.kind}: ${i.value}${i.description ? ` (${i.description})` : ""}`);
+    const cd = lastResult ? lastResult.tracks.length : 0;
+    lines.push("", `Tracks: ${r.tracks.length}${cd && r.tracks.length !== cd ? `  (jouw cd: ${cd}!)` : ""}`);
+    $("variant-detail").value = lines.join("\n");
   } catch (e) {
-    setError("discogs-error", String(e));
+    $("variant-detail").value = String(e);
   }
 }
 
-let notFoundArmed = false;
-$("btn-not-found").onclick = () => {
-  if (!notFoundArmed) {
-    notFoundArmed = true;
-    $("btn-not-found").textContent = "Zeker? Klik nogmaals";
-    setTimeout(() => {
-      notFoundArmed = false;
-      $("btn-not-found").textContent = "Niet gevonden";
-    }, 4000);
-    return;
-  }
-  notFoundArmed = false;
-  $("btn-not-found").textContent = "Niet gevonden";
-  choose(null);
+$("btn-discogs-page").onclick = () =>
+  selectedVariant && invoke("open_url", { url: `https://www.discogs.com/release/${selectedVariant}` });
+$("btn-choose").onclick = () => selectedVariant && choose(selectedVariant);
+$("btn-not-found").onclick = async () => {
+  const ok = await window.__TAURI__.dialog.ask(
+    "De juiste uitgave staat er niet tussen?\n\nDe hoofduitgave van het album komt dan in je collectiemap voor niet gevonden cd's, en de tracks krijgen alleen de algemene gegevens.",
+    { title: "Niet gevonden", kind: "warning", okLabel: "Ja", cancelLabel: "Nee" },
+  );
+  if (ok) choose(null);
 };
 
 async function choose(id) {
-  setError("discogs-error", "");
-  discogsBusy("Taggen, opslaan en toevoegen aan Discogs…");
-  for (const b of document.querySelectorAll("#view-discogs button")) b.disabled = true;
+  linkable = false;
+  updateButtons();
+  status("Taggen, opslaan en toevoegen aan Discogs…");
+  log(id ? `Gekozen: Discogs-uitgave ${id}. Taggen en opslaan…` : "Niet gevonden: hoofduitgave van het album gebruiken…");
   try {
-    const r = await invoke("choose_variant", { id });
-    lastSaved = r;
-    $("saved-title").textContent = `${r.artist} – ${r.album}`;
-    $("saved-badge").textContent = id ? "Uitgave gevonden" : "Niet gevonden";
-    $("saved-badge").className = "badge " + (id ? "ok" : "warn");
-    $("saved-discogs").textContent = r.discogs;
-    $("saved-discogs").className =
-      "notice " + (r.discogs.includes("mislukt") || r.discogs.includes("Niet aan") ? "warn" : "ok");
-    show("view-result", "view-saved");
+    saved = await invoke("choose_variant", { id });
+    log(`Opgeslagen als ${saved.artist} – ${saved.album}.`);
+    log(`Image: ${saved.image_dir}`);
+    log(`Tracks: ${saved.tracks_dir}`);
+    log(saved.discogs);
+    status("Klaar. Plaats de volgende cd.");
   } catch (e) {
-    setError("discogs-error", String(e));
+    linkable = true;
+    log(`Fout: ${e}`);
+    status("Koppelen mislukt");
   }
-  for (const b of document.querySelectorAll("#view-discogs button")) b.disabled = false;
-  if (variantList) $("btn-not-found").disabled = !variantList.has_master;
-  discogsBusy("");
+  updateButtons();
 }
-
-$("btn-saved-image").onclick = () => lastSaved && invoke("open_folder", { path: lastSaved.image_dir });
-$("btn-saved-tracks").onclick = () => lastSaved && invoke("open_folder", { path: lastSaved.tracks_dir });
-$("btn-next").onclick = () => show("view-empty");
 
 // --- Overzicht ---
 let overview = [];
+let ovSelected = null;
 
 async function loadOverview() {
   overview = await invoke("rips");
@@ -433,45 +441,60 @@ function renderOverview() {
   const accurate = overview.filter((e) => e.accurate).length;
   const found = overview.filter((e) => e.discogs_status === "gevonden").length;
   const notFound = overview.filter((e) => e.discogs_status === "niet gevonden").length;
-  $("ov-stats").innerHTML =
-    stat("Geripte cd's", total) +
-    stat("Accuraat", accurate) +
-    stat("Niet accuraat", total - accurate) +
-    stat("Discogs: gevonden", found) +
-    stat("Discogs: niet gevonden", notFound) +
-    stat("Nog niet gekoppeld", total - found - notFound);
-  $("ov-empty").classList.toggle("hidden", total > 0);
+  $("status-count").textContent = `${total} cd's · ${accurate} accuraat · ${total - accurate} niet accuraat · Discogs: ${found} gevonden, ${notFound} niet gevonden, ${total - found - notFound} niet gekoppeld`;
   $("ov-rows").innerHTML = rows
     .map((e) => {
-      const title = e.artist
-        ? `<strong>${esc(e.artist)}</strong> – ${esc(e.album)}${e.year ? ` <span class="muted">(${e.year})</span>` : ""}`
-        : esc(e.album);
-      const rip = e.accurate
-        ? `<span class="badge ok" title="${esc(e.verification)}">Accuraat</span>`
-        : e.suspicious
-          ? `<span class="badge err" title="${esc(e.verification)}">Leesfouten</span>`
-          : `<span class="badge warn" title="${esc(e.verification)}">Niet bevestigd</span>`;
-      let dc;
-      if (e.discogs_status === "gevonden") dc = `<span class="badge ok">${esc(e.discogs_folder || "Gevonden")}</span>`;
-      else if (e.discogs_status === "niet gevonden") dc = `<span class="badge warn">${esc(e.discogs_folder || "Niet gevonden")}</span>`;
-      else dc = `<span class="badge">Nog niet gekoppeld</span>`;
-      const link = e.discogs_release
-        ? ` <a class="link" data-url="https://www.discogs.com/release/${e.discogs_release}">↗</a>`
-        : "";
-      return `<tr><td class="muted">${esc(e.date)}</td><td>${title}</td><td class="mono">${esc(e.catno || "–")}</td><td>${rip}</td><td>${dc}${link}</td>
-        <td><button class="btn-ghost icon-btn" title="Image-map openen" data-open="${esc(e.image_dir)}">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-        </button></td></tr>`;
+      const rip = e.accurate ? `<span class="ok">Accuraat</span>` : e.suspicious ? `<span class="err">Leesfouten</span>` : `<span class="warn">Niet bevestigd</span>`;
+      const dc = e.discogs_status === "gevonden" ? "Gevonden" : e.discogs_status === "niet gevonden" ? `<span class="warn">Niet gevonden</span>` : `<span class="err">Niet gekoppeld</span>`;
+      return `<tr data-id="${esc(e.id)}" class="${e.id === ovSelected ? "sel" : ""}"><td>${esc(e.date)}</td><td>${esc(e.artist)}</td><td>${esc(e.album)}</td>
+        <td>${e.year || ""}</td><td class="mono">${esc(e.catno)}</td><td>${rip}</td><td>${esc(e.verification)}</td><td>${dc}</td><td>${esc(e.discogs_folder)}</td></tr>`;
     })
     .join("");
-  for (const b of document.querySelectorAll("[data-open]")) b.onclick = () => invoke("open_folder", { path: b.dataset.open });
-  bindDetailButtons();
+  for (const tr of document.querySelectorAll("#ov-rows tr")) {
+    tr.onclick = () => {
+      ovSelected = tr.dataset.id;
+      renderOverview();
+    };
+    tr.ondblclick = () => {
+      const e = overview.find((x) => x.id === tr.dataset.id);
+      if (e) invoke("open_folder", { path: e.image_dir });
+    };
+  }
+  const sel = overview.find((x) => x.id === ovSelected);
+  $("ov-open").disabled = !sel;
+  $("ov-open-tracks").disabled = !sel;
+  $("ov-discogs").disabled = !sel || !sel.discogs_release;
+  $("ov-remove").disabled = !sel;
 }
 
+function ovSel() {
+  return overview.find((x) => x.id === ovSelected);
+}
 $("ov-search").oninput = renderOverview;
+$("ov-open").onclick = () => ovSel() && invoke("open_folder", { path: ovSel().image_dir });
+$("ov-open-tracks").onclick = () => ovSel() && invoke("open_folder", { path: ovSel().tracks_dir });
+$("ov-discogs").onclick = () => ovSel() && invoke("open_url", { url: `https://www.discogs.com/release/${ovSel().discogs_release}` });
+$("ov-remove").onclick = async () => {
+  const e = ovSel();
+  if (!e) return;
+  const ok = await window.__TAURI__.dialog.ask(`"${e.artist} – ${e.album}" uit het overzicht halen?\nDe bestanden blijven staan.`, {
+    title: "Uit lijst",
+    kind: "warning",
+    okLabel: "Ja",
+    cancelLabel: "Nee",
+  });
+  if (!ok) return;
+  await invoke("remove_rip", { id: e.id });
+  ovSelected = null;
+  loadOverview();
+};
 
 listen("rip-progress", (e) => setProgress(e.payload));
-listen("rip-done", (e) => renderResult(e.payload));
-listen("rip-failed", (e) => showFailure(e.payload));
+listen("rip-done", (e) => ripDone(e.payload));
+listen("rip-failed", (e) => ripFailed(e.payload));
 
-loadSettings();
+loadSettings().then(() => {
+  log("CD-Ripper gestart. Plaats een cd en kies Inlezen.");
+  if (!settings.discogs_token) log("Tip: vul je Discogs-token in via Opties > Instellingen.");
+  updateButtons();
+});

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "CD-Ripper",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "nl.popmarter.cd-ripper",
   "build": {
     "frontendDist": "../ui"
@@ -11,10 +11,10 @@
     "windows": [
       {
         "title": "CD-Ripper",
-        "width": 980,
-        "height": 740,
-        "minWidth": 720,
-        "minHeight": 540
+        "width": 1000,
+        "height": 860,
+        "minWidth": 860,
+        "minHeight": 700
       }
     ],
     "security": {
