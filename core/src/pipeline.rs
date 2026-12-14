@@ -196,8 +196,8 @@ impl<R: Read> Read for Tee<'_, R> {
         if let Some(ar) = &mut self.ar {
             ar.update(&joined[..whole]);
         }
-        for s in joined[..whole].chunks_exact(2) {
-            self.peak = self.peak.max(i16::from_le_bytes([s[0], s[1]]).unsigned_abs());
+        for s in joined[..whole].as_chunks::<2>().0 {
+            self.peak = self.peak.max(i16::from_le_bytes(*s).unsigned_abs());
         }
         self.rest = joined[whole..].to_vec();
         Ok(n)

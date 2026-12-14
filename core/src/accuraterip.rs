@@ -127,11 +127,11 @@ impl TrackCrcCalc {
 
     /// Voeg little-endian 16-bit stereo PCM toe (lengte veelvoud van 4).
     pub fn update(&mut self, pcm: &[u8]) {
-        for s in pcm.chunks_exact(4) {
+        for s in pcm.as_chunks::<4>().0 {
             self.pos += 1;
             let mult = self.pos;
             if mult >= self.first_mult && mult <= self.last_mult {
-                let sample = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+                let sample = u32::from_le_bytes(*s);
                 self.v1 = self.v1.wrapping_add(sample.wrapping_mul(mult));
                 let prod = u64::from(sample) * u64::from(mult);
                 self.v2 = self.v2.wrapping_add((prod >> 32) as u32).wrapping_add(prod as u32);

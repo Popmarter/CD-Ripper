@@ -445,7 +445,6 @@ dependencies = [
  "crc32fast",
  "flacenc",
  "serde",
- "serde_json",
  "tempfile",
  "ureq",
 ]
