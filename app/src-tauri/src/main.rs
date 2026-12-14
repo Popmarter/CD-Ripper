@@ -232,6 +232,15 @@ fn eject(drive_letter: String) -> Res<()> {
     d.eject().map_err(err)
 }
 
+/// `true` als er een cd in het station ligt (voor het automatisch inlezen).
+#[tauri::command]
+async fn disc_present(state: State<'_, AppState>, drive_letter: String) -> Res<bool> {
+    if state.busy.load(Ordering::SeqCst) || drive_letter.is_empty() {
+        return Ok(true);
+    }
+    blocking(move || Ok(drive::open(&drive_letter).map(|mut d| d.media_present()).unwrap_or(false))).await
+}
+
 #[tauri::command]
 fn open_folder(app: AppHandle, path: String) -> Res<()> {
     use tauri_plugin_opener::OpenerExt;
@@ -598,6 +607,7 @@ fn main() {
             start_rip,
             cancel_rip,
             eject,
+            disc_present,
             open_folder,
             open_url,
             discogs_folders,

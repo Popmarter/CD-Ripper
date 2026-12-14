@@ -132,6 +132,7 @@ $("btn-settings-save").onclick = async () => {
   $("settings").classList.add("hidden");
 };
 $("drive").onchange = async () => {
+  present = false;
   settings.drive = $("drive").value;
   await invoke("save_settings", { settings });
 };
@@ -143,8 +144,26 @@ function clearDisc() {
   $("tracks").innerHTML = "";
 }
 
-async function readDisc() {
+/** Lade open: alle velden leeg. */
+function clearAll() {
+  if (linkable) log("De rip is niet aan Discogs gekoppeld; hij staat als 'niet gekoppeld' in het overzicht.");
   clearDisc();
+  clearVariants();
+  lastResult = null;
+  saved = null;
+  linkable = false;
+  $("progress-bar").style.width = "0";
+  $("progress-text").textContent = "Gereed";
+  $("log").value = "";
+  status("Lade open. Plaats een cd.");
+  updateButtons();
+}
+
+let reading = false;
+async function readDisc() {
+  if (reading || ripping) return;
+  reading = true;
+  clearAll();
   status("Cd inlezen…");
   log(`Cd inlezen in station ${$("drive").value}…`);
   updateButtons();
@@ -158,6 +177,7 @@ async function readDisc() {
     log(`Fout: ${e}`);
     status("Inlezen mislukt");
   }
+  reading = false;
   updateButtons();
 }
 
@@ -182,12 +202,30 @@ function renderDisc() {
 async function eject() {
   try {
     await invoke("eject", { driveLetter: $("drive").value });
+    clearAll();
+    present = false;
     log("Lade geopend.");
   } catch (e) {
     log(`Lade openen mislukt: ${e}`);
   }
-  clearDisc();
-  updateButtons();
+}
+
+// --- Lade bewaken: cd erin = meteen inlezen, cd eruit = alles leeg ---
+// Begint op false: ligt er bij het starten al een cd in, dan wordt die ingelezen.
+let present = false;
+async function watchDrive() {
+  if (!ripping && !reading && $("drive").value) {
+    try {
+      const now = await invoke("disc_present", { driveLetter: $("drive").value });
+      if (present === true && !now) clearAll();
+      if (present === false && now) {
+        log("Cd geplaatst.");
+        readDisc();
+      }
+      present = now;
+    } catch (_) {}
+  }
+  setTimeout(watchDrive, 2000);
 }
 
 $("btn-read").onclick = readDisc;
@@ -363,7 +401,7 @@ function renderVariants(list) {
     .map((v) => {
       const note = [v.hint, v.matches === null ? "nog te controleren" : ""].filter(Boolean).join(", ");
       return `<tr data-id="${v.id}" class="${v.id === selectedVariant ? "sel" : ""}${v.matches === null ? " dim" : ""}">
-        <td>${esc(v.country)}</td><td>${esc(v.released)}</td><td>${esc(v.label)}</td>
+        <td>${esc(v.country)}</td><td>${v.released && v.released !== "0" ? esc(v.released) : ""}</td><td>${esc(v.label)}</td>
         <td class="mono">${esc(v.catno)}</td><td>${esc(v.format)}</td><td>${esc(note)}</td></tr>`;
     })
     .join("");
@@ -497,4 +535,5 @@ loadSettings().then(() => {
   log("CD-Ripper gestart. Plaats een cd en kies Inlezen.");
   if (!settings.discogs_token) log("Tip: vul je Discogs-token in via Opties > Instellingen.");
   updateButtons();
+  watchDrive();
 });
