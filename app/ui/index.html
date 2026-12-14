@@ -27,12 +27,17 @@
           <button id="btn-cancel" disabled>Stoppen</button>
           <button id="btn-eject">Lade open</button>
         </div>
+        <div class="btn-col">
+          <button id="btn-ripLog" disabled>Logboek</button>
+          <button id="btn-image-folder" disabled>Image-map</button>
+          <button id="btn-tracks-folder" disabled>Tracks-map</button>
+        </div>
       </div>
     </fieldset>
 
     <fieldset>
       <legend>Tracks</legend>
-      <div class="list" style="height:170px">
+      <div class="list" style="height:120px">
         <table>
           <thead><tr><th class="num">#</th><th>Lengte</th><th>Pauze</th><th>ISRC</th><th>Copy CRC</th><th>AccurateRip</th><th>CTDB</th><th>Leesfouten</th></tr></thead>
           <tbody id="tracks"></tbody>
@@ -44,10 +49,10 @@
       </div>
     </fieldset>
 
-    <fieldset id="discogs-box">
+    <fieldset id="discogs-box" style="flex:1;display:flex;flex-direction:column;min-height:260px">
       <legend>Discogs-uitgave</legend>
-      <div class="row" style="align-items:flex-start">
-        <div class="grow col">
+      <div class="row" style="align-items:stretch;flex:1;min-height:0">
+        <div class="grow col" style="min-height:0">
           <div class="form-3">
             <label>Barcode:</label><input data-filter="barcode" type="text">
             <label>Cat.nr.:</label><input data-filter="catno" type="text">
@@ -59,14 +64,14 @@
             <label>Album:</label><input id="ts-title" type="text">
             <span></span><span id="variant-count" class="muted"></span>
           </div>
-          <div class="split">
-            <div class="list grow" style="height:150px">
+          <div class="split" style="flex:1">
+            <div class="list grow">
               <table>
                 <thead><tr><th>Land</th><th>Jaar</th><th>Label</th><th>Cat.nr.</th><th>Formaat</th><th>Opmerking</th></tr></thead>
                 <tbody id="variants"></tbody>
               </table>
             </div>
-            <textarea id="variant-detail" readonly style="width:260px;height:150px"></textarea>
+            <textarea id="variant-detail" readonly style="width:280px"></textarea>
           </div>
         </div>
         <div class="btn-col">
@@ -78,17 +83,7 @@
       </div>
     </fieldset>
 
-    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:120px">
-      <legend>Verloop</legend>
-      <div class="row" style="flex:1;align-items:stretch;min-height:0">
-        <textarea id="log" class="grow" readonly></textarea>
-        <div class="btn-col">
-          <button id="btn-ripLog" disabled>Logboek</button>
-          <button id="btn-image-folder" disabled>Image-map</button>
-          <button id="btn-tracks-folder" disabled>Tracks-map</button>
-        </div>
-      </div>
-    </fieldset>
+    <textarea id="log" class="hidden" readonly></textarea>
   </div>
 
   <!-- ============ Overzicht ============ -->
