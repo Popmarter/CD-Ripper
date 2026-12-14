@@ -341,13 +341,20 @@ async function startDiscogs() {
   try {
     const list = await invoke("variant_search");
     renderVariants(list);
-    log(list.variants.length
-      ? `${list.variants.length} cd-varianten gevonden. Vul gegevens van je eigen cd in om te filteren.`
-      : "Geen varianten gevonden. Zoek op artiest en album.");
+    if (list.artist && !$("ts-artist").value) $("ts-artist").value = list.artist;
+    if (list.album && !$("ts-title").value) $("ts-title").value = list.album;
+    for (const n of list.notes) log(n);
+    if (list.variants.length) {
+      log(`${list.variants.length} cd-varianten gevonden. Vul gegevens van je eigen cd in om te filteren.`);
+      status(`${list.variants.length} varianten gevonden. Kies de juiste uitgave.`);
+    } else {
+      log("Geen varianten gevonden. Zoek op artiest en album.");
+      status("Niets gevonden" + (list.notes.length ? ` (${list.notes[0]})` : "") + ". Vul artiest/album of barcode in en druk op Enter.");
+    }
   } catch (e) {
     log(`Discogs: ${e}`);
+    status(`Discogs: ${e}`);
   }
-  status("Kies de juiste uitgave");
   updateButtons();
 }
 
@@ -376,18 +383,42 @@ async function applyFilter() {
   }
 }
 
-$("btn-text-search").onclick = async () => {
+async function textSearch() {
+  if (!linkable) return;
+  const f = currentFilter();
+  if (!$("ts-artist").value.trim() && !$("ts-title").value.trim() && !f.barcode && !f.catno) {
+    await applyFilter();
+    return;
+  }
   status("Zoeken op Discogs…");
   try {
-    renderVariants(await invoke("variant_text_search", { artist: $("ts-artist").value, title: $("ts-title").value }));
-    log(`Gezocht op "${$("ts-artist").value} ${$("ts-title").value}": ${variantList.variants.length} varianten.`);
+    const list = await invoke("variant_text_search", {
+      artist: $("ts-artist").value, title: $("ts-title").value,
+      barcode: f.barcode || "", catno: f.catno || "",
+    });
+    renderVariants(list);
+    for (const n of list.notes) log(n);
+    log(`Gezocht: ${variantList.variants.length} varianten.`);
+    status(`${variantList.variants.length} varianten` + (list.notes.length ? ` (${list.notes[0]})` : ""));
     if (Object.values(currentFilter()).some((v) => v)) await applyFilter();
   } catch (e) {
     log(`Discogs: ${e}`);
+    status(`Discogs: ${e}`);
   }
-  status("Kies de juiste uitgave");
   updateButtons();
-};
+}
+
+// Enter in een zoekveld: meteen zoeken (Discogs + filter).
+for (const input of document.querySelectorAll("[data-filter], #ts-artist, #ts-title")) {
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    ev.preventDefault();
+    clearTimeout(filterTimer);
+    textSearch();
+  });
+}
+
+$("btn-text-search").onclick = () => textSearch();
 
 function renderVariants(list) {
   variantList = list;

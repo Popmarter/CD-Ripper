@@ -39,19 +39,62 @@ fn base64_mb(data: &[u8]) -> String {
     out
 }
 
-/// Haalt de Discogs-release-ID's op die MusicBrainz bij deze disc-ID kent.
-pub fn discogs_releases(disc_id: &str) -> anyhow::Result<Vec<u64>> {
-    let url = format!("https://musicbrainz.org/ws/2/discid/{disc_id}?inc=url-rels&fmt=json");
-    let resp = ureq::get(&url)
-        .set("User-Agent", concat!("CD-Ripper/", env!("CARGO_PKG_VERSION"), " ( https://github.com/Popmarter/CD-Ripper )"))
-        .timeout(std::time::Duration::from_secs(20))
-        .call();
-    let text = match resp {
-        Ok(r) => r.into_string()?,
-        Err(ureq::Error::Status(404, _)) => return Ok(Vec::new()),
+const UA: &str = concat!("CD-Ripper/", env!("CARGO_PKG_VERSION"), " ( https://github.com/Popmarter/CD-Ripper )");
+
+fn get(url: &str) -> anyhow::Result<Option<serde_json::Value>> {
+    let resp = ureq::get(url).set("User-Agent", UA).timeout(std::time::Duration::from_secs(20)).call();
+    match resp {
+        Ok(r) => Ok(Some(serde_json::from_str(&r.into_string()?)?)),
+        Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(e) => anyhow::bail!("MusicBrainz: {e}"),
-    };
-    Ok(parse_discogs_links(&serde_json::from_str(&text)?))
+    }
+}
+
+/// Wat MusicBrainz over deze cd weet.
+#[derive(Debug, Default, Clone)]
+pub struct Found {
+    /// Discogs-release-ID's die aan de MB-uitgaven gekoppeld zijn.
+    pub discogs: Vec<u64>,
+    /// (artiest, album) van de MB-uitgaven.
+    pub names: Vec<(String, String)>,
+}
+
+/// Zoekt de uitgaven met deze disc-ID.
+pub fn lookup_disc(disc_id: &str) -> anyhow::Result<Found> {
+    let url = format!("https://musicbrainz.org/ws/2/discid/{disc_id}?inc=url-rels+artist-credits&fmt=json");
+    Ok(get(&url)?.map(|v| parse_found(&v)).unwrap_or_default())
+}
+
+/// Zoekt uitgaven met deze barcode (alleen namen, geen Discogs-links).
+pub fn lookup_barcode(barcode: &str) -> anyhow::Result<Found> {
+    let digits: String = barcode.chars().filter(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return Ok(Found::default());
+    }
+    let url = format!("https://musicbrainz.org/ws/2/release?query=barcode:{digits}&fmt=json&limit=10");
+    Ok(get(&url)?.map(|v| parse_found(&v)).unwrap_or_default())
+}
+
+/// Alleen de Discogs-ID's (voor bestaande code).
+pub fn discogs_releases(disc_id: &str) -> anyhow::Result<Vec<u64>> {
+    Ok(lookup_disc(disc_id)?.discogs)
+}
+
+pub fn parse_found(v: &serde_json::Value) -> Found {
+    let mut f = Found { discogs: parse_discogs_links(v), names: Vec::new() };
+    for rel in v["releases"].as_array().into_iter().flatten() {
+        let title = rel["title"].as_str().unwrap_or("").trim().to_string();
+        let mut artist = String::new();
+        for c in rel["artist-credit"].as_array().into_iter().flatten() {
+            artist.push_str(c["name"].as_str().unwrap_or(""));
+            artist.push_str(c["joinphrase"].as_str().unwrap_or(""));
+        }
+        let pair = (artist.trim().to_string(), title);
+        if !pair.1.is_empty() && !f.names.contains(&pair) {
+            f.names.push(pair);
+        }
+    }
+    f
 }
 
 pub fn parse_discogs_links(v: &serde_json::Value) -> Vec<u64> {
@@ -74,6 +117,13 @@ pub fn parse_discogs_links(v: &serde_json::Value) -> Vec<u64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names() {
+        let v: serde_json::Value = serde_json::from_str(r#"{"releases":[{"title":"Live Europe 83","artist-credit":[{"name":"Joan Baez","joinphrase":" & "},{"name":"X","joinphrase":""}],"relations":[{"type":"discogs","url":{"resource":"https://www.discogs.com/release/3955589"}}]}]}"#).unwrap();
+        let f = parse_found(&v);
+        assert_eq!(f.discogs, vec![3955589]);
+        assert_eq!(f.names, vec![("Joan Baez & X".to_string(), "Live Europe 83".to_string())]);
+    }
     use super::*;
     use crate::toc::TocTrack;
 

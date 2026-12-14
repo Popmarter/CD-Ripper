@@ -3,6 +3,7 @@
 
 use cdrip::album::{self, AlbumData};
 use cdrip::discogs::{self, Client, Release};
+use cdrip::ctdb;
 use cdrip::drive;
 use cdrip::history;
 use cdrip::musicbrainz;
@@ -306,6 +307,11 @@ struct VariantList {
     /// Aantal varianten waarvan de gegevens nog opgehaald moeten worden.
     pending: usize,
     has_master: bool,
+    /// Wat er geprobeerd is en wat misging (voor de statusregel).
+    notes: Vec<String>,
+    /// Artiest en album die gevonden zijn (om de zoekvelden te vullen).
+    artist: String,
+    album: String,
 }
 
 fn view(search: &Search, filter: &Filter) -> VariantList {
@@ -339,11 +345,74 @@ fn view(search: &Search, filter: &Filter) -> VariantList {
             }
         })
         .collect();
-    VariantList { variants, pending, has_master: !search.masters.is_empty() }
+    VariantList { variants, pending, has_master: !search.masters.is_empty(), notes: Vec::new(), artist: String::new(), album: String::new() }
 }
 
-/// Zoekt de varianten van de zojuist geripte cd (via MusicBrainz en de
-/// barcode op de cd).
+/// Zoekt op artiest/titel en/of barcode/cat.nr. en voegt de gevonden
+/// uitgaven (met alle cd-versies van hun masters) toe.
+fn text_search(c: &discogs::Client, search: &mut Search, params: &[(&str, &str)], notes: &mut Vec<String>) {
+    let results = match c.search(params) {
+        Ok(r) => r,
+        Err(e) => {
+            notes.push(format!("Discogs: {e}"));
+            return;
+        }
+    };
+    let mut masters: Vec<u64> = Vec::new();
+    for (id, master) in results {
+        if master != 0 {
+            if !masters.contains(&master) && masters.len() < 5 {
+                masters.push(master);
+            }
+        } else if search.candidates.len() < 200 {
+            if let Err(e) = search.add_seed(c, id, "") {
+                notes.push(format!("Discogs {id}: {e}"));
+            }
+        }
+    }
+    for m in masters {
+        if let Err(e) = search.add_master(c, m) {
+            notes.push(format!("Discogs master {m}: {e}"));
+        }
+    }
+}
+
+/// Zoekt met een barcode op Discogs (cijfers, met spaties als op het
+/// doosje, en tot slot als vrije zoekterm).
+fn barcode_search(c: &discogs::Client, search: &mut Search, barcode: &str, hint: &str, notes: &mut Vec<String>) {
+    let digits: String = barcode.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() < 8 {
+        return;
+    }
+    let mut tries = vec![("barcode", digits.clone())];
+    if digits.len() == 13 {
+        tries.push(("barcode", format!("{} {} {}", &digits[..1], &digits[1..7], &digits[7..])));
+    }
+    if digits.len() == 12 {
+        tries.push(("barcode", format!("{} {} {} {}", &digits[..1], &digits[1..6], &digits[6..11], &digits[11..])));
+    }
+    tries.push(("q", digits.clone()));
+    for (k, v) in tries {
+        match c.search(&[(k, v.as_str())]) {
+            Ok(ids) if !ids.is_empty() => {
+                for (id, _) in ids.into_iter().take(20) {
+                    if let Err(e) = search.add_seed(c, id, hint) {
+                        notes.push(format!("Discogs {id}: {e}"));
+                    }
+                }
+                return;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                notes.push(format!("Discogs: {e}"));
+                return;
+            }
+        }
+    }
+}
+
+/// Zoekt de varianten van de zojuist geripte cd: MusicBrainz (disc-ID),
+/// CTDB, de barcode op de cd, en als dat niets oplevert op artiest/album.
 #[tauri::command]
 async fn variant_search(app: AppHandle) -> Res<VariantList> {
     let c = client(&app)?;
@@ -354,53 +423,103 @@ async fn variant_search(app: AppHandle) -> Res<VariantList> {
     };
     blocking(move || {
         let mut search = Search::default();
+        let mut notes = Vec::new();
+        let mut names: Vec<(String, String)> = Vec::new();
         let mbid = musicbrainz::disc_id(&info.toc);
-        for id in musicbrainz::discogs_releases(&mbid).unwrap_or_default() {
-            search.add_seed(&c, id, "MusicBrainz")?;
+        match musicbrainz::lookup_disc(&mbid) {
+            Ok(f) => {
+                for id in f.discogs {
+                    if let Err(e) = search.add_seed(&c, id, "MusicBrainz") {
+                        notes.push(format!("Discogs {id}: {e}"));
+                    }
+                }
+                names.extend(f.names);
+            }
+            Err(e) => notes.push(e.to_string()),
+        }
+        match ctdb::fetch_meta(&info.toc) {
+            Ok(meta) => {
+                for m in meta {
+                    if let Some(id) = m.discogs_id() {
+                        if let Err(e) = search.add_seed(&c, id, "CTDB") {
+                            notes.push(format!("Discogs {id}: {e}"));
+                        }
+                    }
+                    let pair = (m.artist.clone(), m.album.clone());
+                    if !pair.1.is_empty() && !names.contains(&pair) {
+                        names.push(pair);
+                    }
+                }
+            }
+            Err(e) => notes.push(e.to_string()),
         }
         if let Some(mcn) = &info.mcn {
-            for (id, _) in c.search(&[("barcode", mcn)])? {
-                search.add_seed(&c, id, "barcode van de cd")?;
+            barcode_search(&c, &mut search, mcn, "barcode van de cd", &mut notes);
+            if names.is_empty() {
+                if let Ok(f) = musicbrainz::lookup_barcode(mcn) {
+                    names.extend(f.names);
+                }
+            }
+        }
+        if search.candidates.is_empty() {
+            if let Some((artist, album)) = names.first() {
+                let mut params = vec![("release_title", album.as_str())];
+                if !artist.is_empty() {
+                    params.push(("artist", artist.as_str()));
+                }
+                text_search(&c, &mut search, &params, &mut notes);
             }
         }
         search.sort();
-        let list = view(&search, &Filter::default());
+        let mut list = view(&search, &Filter::default());
+        list.notes = notes;
+        if let Some((artist, album)) = names.into_iter().next() {
+            list.artist = artist;
+            list.album = album;
+        }
         *app.state::<AppState>().search.lock().unwrap() = search;
         Ok(list)
     })
     .await
 }
 
-/// Zoekt op artiest en titel (als de cd zelf niets oplevert).
+/// Zoekt met wat Bas heeft ingevuld: artiest/titel, barcode en cat.nr.
 #[tauri::command]
-async fn variant_text_search(app: AppHandle, artist: String, title: String) -> Res<VariantList> {
+async fn variant_text_search(
+    app: AppHandle,
+    artist: String,
+    title: String,
+    barcode: String,
+    catno: String,
+) -> Res<VariantList> {
     let c = client(&app)?;
     blocking(move || {
-        let mut params = Vec::new();
-        if !artist.trim().is_empty() {
-            params.push(("artist", artist.trim()));
-        }
-        if !title.trim().is_empty() {
-            params.push(("release_title", title.trim()));
-        }
-        anyhow::ensure!(!params.is_empty(), "vul een artiest of titel in");
-        let results = c.search(&params)?;
         let mut search = app.state::<AppState>().search.lock().unwrap().clone();
-        let mut masters: Vec<u64> = Vec::new();
-        for (id, master) in results {
-            if master != 0 {
-                if !masters.contains(&master) && masters.len() < 5 {
-                    masters.push(master);
-                }
-            } else if search.candidates.len() < 200 {
-                search.add_seed(&c, id, "")?;
-            }
+        let mut notes = Vec::new();
+        let (artist, title, catno) = (artist.trim(), title.trim(), catno.trim());
+        anyhow::ensure!(
+            !(artist.is_empty() && title.is_empty() && barcode.trim().is_empty() && catno.is_empty()),
+            "vul een artiest, album, barcode of cat.nr. in"
+        );
+        if !barcode.trim().is_empty() {
+            barcode_search(&c, &mut search, &barcode, "", &mut notes);
         }
-        for m in masters {
-            search.add_master(&c, m)?;
+        if !catno.is_empty() {
+            text_search(&c, &mut search, &[("catno", catno)], &mut notes);
+        }
+        let mut params = Vec::new();
+        if !artist.is_empty() {
+            params.push(("artist", artist));
+        }
+        if !title.is_empty() {
+            params.push(("release_title", title));
+        }
+        if !params.is_empty() {
+            text_search(&c, &mut search, &params, &mut notes);
         }
         search.sort();
-        let list = view(&search, &Filter::default());
+        let mut list = view(&search, &Filter::default());
+        list.notes = notes;
         *app.state::<AppState>().search.lock().unwrap() = search;
         Ok(list)
     })
