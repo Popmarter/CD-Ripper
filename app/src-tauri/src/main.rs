@@ -13,8 +13,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Settings {
-    /// Hoofdmap voor de muziek.
-    music_dir: String,
+    /// Map voor de images (FLAC van de hele cd + cue + logboek).
+    image_dir: String,
+    /// Map voor de losse tracks.
+    tracks_dir: String,
     /// Stationsletter, bijvoorbeeld "G:".
     drive: String,
 }
@@ -31,11 +33,11 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("settings.json"))
 }
 
-fn default_music_dir(app: &AppHandle) -> String {
+fn default_dir(app: &AppHandle, sub: &str) -> String {
     app.path()
         .audio_dir()
         .or_else(|_| app.path().home_dir())
-        .map(|p| p.display().to_string())
+        .map(|p| p.join("CD-Ripper").join(sub).display().to_string())
         .unwrap_or_default()
 }
 
@@ -45,8 +47,11 @@ fn load_settings(app: &AppHandle) -> Settings {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    if s.music_dir.is_empty() {
-        s.music_dir = default_music_dir(app);
+    if s.image_dir.is_empty() {
+        s.image_dir = default_dir(app, "Images");
+    }
+    if s.tracks_dir.is_empty() {
+        s.tracks_dir = default_dir(app, "Tracks");
     }
     let drives = drive::list();
     if s.drive.is_empty() || !drives.contains(&s.drive) {
@@ -100,17 +105,18 @@ struct Progress {
     total: u64,
 }
 
-/// Map voor een nieuwe rip (stap 1: nog zonder albumgegevens).
-fn new_rip_dir(music_dir: &str, info: &DiscInfo) -> PathBuf {
+/// Mapnaam voor een nieuwe rip (nog zonder albumgegevens), die in geen
+/// van beide hoofdmappen al bestaat.
+fn new_rip_dirs(settings: &Settings, info: &DiscInfo) -> (PathBuf, PathBuf) {
     let stamp = chrono::Local::now().format("%Y-%m-%d %H.%M");
-    let base = PathBuf::from(music_dir).join("CD-Ripper");
-    let mut dir = base.join(format!("{stamp} - {:08X}", info.ids.cddb));
+    let (img, trk) = (PathBuf::from(&settings.image_dir), PathBuf::from(&settings.tracks_dir));
+    let mut name = format!("{stamp} - {:08X}", info.ids.cddb);
     let mut n = 2;
-    while dir.exists() {
-        dir = base.join(format!("{stamp} - {:08X} ({n})", info.ids.cddb));
+    while img.join(&name).exists() || trk.join(&name).exists() {
+        name = format!("{stamp} - {:08X} ({n})", info.ids.cddb);
         n += 1;
     }
-    dir
+    (img.join(&name), trk.join(&name))
 }
 
 /// Start de rip op de achtergrond; voortgang via events.
@@ -124,7 +130,7 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
     let cancel = state.cancel.clone();
     let settings = load_settings(&app);
     std::thread::spawn(move || {
-        let dir = new_rip_dir(&settings.music_dir, &info);
+        let (image_dir, tracks_dir) = new_rip_dirs(&settings, &info);
         let result = (|| -> anyhow::Result<RipResult> {
             let mut d = drive::open(&drive_letter)?;
             let opts = RipOptions { cancel: Some(cancel), ..Default::default() };
@@ -137,7 +143,7 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
                     let _ = app.emit("rip-progress", Progress { stage: stage.into(), done, total });
                 }
             };
-            pipeline::rip(d.as_mut(), &info, &dir, &opts, &mut progress)
+            pipeline::rip(d.as_mut(), &info, &image_dir, &tracks_dir, &opts, &mut progress)
         })();
         let state = app.state::<AppState>();
         state.busy.store(false, Ordering::SeqCst);
@@ -148,7 +154,8 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
             Err(e) => {
                 let cancelled = e.downcast_ref::<Cancelled>().is_some();
                 if cancelled {
-                    let _ = std::fs::remove_dir_all(&dir);
+                    let _ = std::fs::remove_dir_all(&image_dir);
+                    let _ = std::fs::remove_dir_all(&tracks_dir);
                 }
                 let msg = if cancelled { "Rip gestopt.".to_string() } else { format!("{e:#}") };
                 let _ = app.emit("rip-failed", msg);

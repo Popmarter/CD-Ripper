@@ -21,10 +21,17 @@
     <section id="settings" class="card hidden">
       <div class="card-head"><h3>Instellingen</h3></div>
       <div class="field">
-        <span class="label">Muziekmap</span>
+        <span class="label">Map voor images (cd-image, cue en logboek)</span>
         <div class="row">
-          <input id="music-dir" type="text" spellcheck="false">
-          <button id="btn-pick" class="btn-ghost">Kiezen</button>
+          <input id="image-dir" type="text" spellcheck="false">
+          <button class="btn-ghost" data-pick="image-dir">Kiezen</button>
+        </div>
+      </div>
+      <div class="field" style="margin-top:16px">
+        <span class="label">Map voor losse tracks</span>
+        <div class="row">
+          <input id="tracks-dir" type="text" spellcheck="false">
+          <button class="btn-ghost" data-pick="tracks-dir">Kiezen</button>
         </div>
       </div>
       <div class="card-foot">
@@ -104,7 +111,8 @@
       </div>
       <div class="card-foot">
         <button id="btn-log" class="btn-ghost">Logboek</button>
-        <button id="btn-folder" class="btn-ghost">Map openen</button>
+        <button id="btn-image-folder" class="btn-ghost">Image-map</button>
+        <button id="btn-tracks-folder" class="btn-ghost">Tracks-map</button>
         <button id="btn-next" class="btn-primary">Volgende cd</button>
       </div>
       <pre id="result-log" class="mono hidden" style="white-space:pre-wrap;background:var(--muted);border-radius:8px;padding:12px;margin:16px 0 0;font-size:12px"></pre>

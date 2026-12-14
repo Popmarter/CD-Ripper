@@ -161,7 +161,10 @@ pub struct TrackResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RipResult {
-    pub dir: PathBuf,
+    /// Map met de image (FLAC), de cue-sheet en het logboek.
+    pub image_dir: PathBuf,
+    /// Map met de losse tracks.
+    pub tracks_dir: PathBuf,
     pub tracks: Vec<TrackResult>,
     pub disc_crc: String,
     /// "gevonden", "niet in database" of een foutmelding.
@@ -217,26 +220,36 @@ impl<R: Read> Read for Tee<'_, R> {
 
 pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
 
-/// Ript de cd naar `dir` (FLAC per track + cue + log).
+/// Bestandsnamen van de image, de cue-sheet en het logboek.
+pub const IMAGE_FLAC: &str = "cd.flac";
+pub const IMAGE_CUE: &str = "cd.cue";
+pub const IMAGE_LOG: &str = "cd.log";
+
+/// Ript de cd: eerst de image (één FLAC van de hele cd) met cue-sheet en
+/// logboek in `image_dir`, daarna de losse tracks in `tracks_dir`.
 pub fn rip(
     drive: &mut dyn CdDrive,
     info: &DiscInfo,
-    dir: &Path,
+    image_dir: &Path,
+    tracks_dir: &Path,
     opts: &RipOptions,
     progress: ProgressFn,
 ) -> anyhow::Result<RipResult> {
     let started = std::time::Instant::now();
-    std::fs::create_dir_all(dir)?;
-    let raw_path = dir.join(".cd-ripper.raw");
-    let result = rip_inner(drive, info, dir, &raw_path, opts, progress, started);
+    std::fs::create_dir_all(image_dir)?;
+    std::fs::create_dir_all(tracks_dir)?;
+    let raw_path = image_dir.join(".cd-ripper.raw");
+    let result = rip_inner(drive, info, image_dir, tracks_dir, &raw_path, opts, progress, started);
     let _ = std::fs::remove_file(&raw_path);
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rip_inner(
     drive: &mut dyn CdDrive,
     info: &DiscInfo,
-    dir: &Path,
+    image_dir: &Path,
+    tracks_dir: &Path,
     raw_path: &Path,
     opts: &RipOptions,
     progress: ProgressFn,
@@ -255,37 +268,41 @@ fn rip_inner(
     let range = layout.range;
     let sample_of = |lba: i32| i64::from(lba - range.start_lba) * SAMPLES_PER_SECTOR;
     let total_samples = range.samples();
-    let mut files = Vec::new();
 
-    // Verborgen track vóór track 1 (alleen bewaren als er geluid in zit).
-    let first = &info.tracks[0];
-    let htoa_samples = sample_of(first.start_lba);
-    let mut htoa_file = None;
-    if htoa_samples > 0 {
-        let bytes = (htoa_samples * 4) as u64;
-        seek(&mut raw, &layout, 0)?;
-        let mut tee = tee(&mut raw, bytes, &mut disc_crc, None, None);
-        let flac = crate::flac::encode(&mut tee, bytes)?;
-        if tee.peak > 0 {
-            let name = "00 - Verborgen track.flac".to_string();
-            std::fs::write(dir.join(&name), flac)?;
-            htoa_file = Some(name);
-        }
-    }
+    // 1. De image: de hele cd (ook een eventuele verborgen track vóór
+    //    track 1) als één FLAC, gecontroleerd door terug te decoderen.
+    progress("Image schrijven", 0, 1);
+    opts_cancel(&opts)?;
+    seek(&mut raw, &layout, 0)?;
+    let image_bytes = (total_samples * 4) as u64;
+    let mut tee_img = tee(&mut raw, image_bytes, &mut disc_crc, None, None);
+    let image = crate::flac::encode(&mut tee_img, image_bytes)?;
+    drop(tee_img);
+    let disc_crc = disc_crc.finalize();
+    let (check, samples) = crate::flac::decode_crc(&image)?;
+    anyhow::ensure!(
+        check == disc_crc && samples as i64 == total_samples,
+        "controle van de image mislukt"
+    );
+    std::fs::write(image_dir.join(IMAGE_FLAC), &image)?;
+    drop(image);
 
+    // 2. De losse tracks.
+    let htoa_samples = sample_of(info.tracks[0].start_lba);
+    let mut unused = crc32fast::Hasher::new();
     let n = info.tracks.len();
     let mut ctdb_calc = CtdbCalc::new((total_samples - htoa_samples) as u64);
     let mut crcs = Vec::new();
     let mut partial = Vec::new();
     for (i, t) in info.tracks.iter().enumerate() {
         opts_cancel(&opts)?;
-        progress("FLAC schrijven", i as u64, n as u64);
+        progress("Tracks schrijven", i as u64, n as u64);
         let s0 = sample_of(t.start_lba);
         let s1 = if i + 1 < n { sample_of(info.tracks[i + 1].start_lba) } else { total_samples };
         let bytes = ((s1 - s0) * 4) as u64;
         seek(&mut raw, &layout, s0)?;
         let calc = TrackCrcCalc::new((s1 - s0) as u32, i == 0, i + 1 == n);
-        let mut tee = tee(&mut raw, bytes, &mut disc_crc, Some(calc), Some(&mut ctdb_calc));
+        let mut tee = tee(&mut raw, bytes, &mut unused, Some(calc), Some(&mut ctdb_calc));
         let flac = crate::flac::encode(&mut tee, bytes)?;
         let crc = tee.track_crc.clone().finalize();
         let ar = tee.ar.as_ref().map(TrackCrcCalc::finish).unwrap_or_default();
@@ -305,14 +322,13 @@ fn rip_inner(
             ("TRACKTOTAL".to_string(), n.to_string()),
             ("ISRC".to_string(), t.isrc.clone().unwrap_or_default()),
         ];
-        std::fs::write(dir.join(&name), crate::flac::with_tags(&flac, &tags, None)?)?;
+        std::fs::write(tracks_dir.join(&name), crate::flac::with_tags(&flac, &tags, None)?)?;
         let lba_end = t.start_lba + (s1 - s0) as i32 / SAMPLES_PER_SECTOR as i32;
         let suspicious = report.suspicious_sectors.iter().filter(|&&s| s >= t.start_lba && s < lba_end).count();
         crcs.push(ar);
-        partial.push((t.number, name.clone(), crc, ar, suspicious, peak));
-        files.push(name);
+        partial.push((t.number, name, crc, ar, suspicious, peak));
     }
-    progress("FLAC schrijven", n as u64, n as u64);
+    progress("Tracks schrijven", n as u64, n as u64);
 
     let (ar_status, ar_found, verdicts) = match &ar_lookup {
         Ok(Some(p)) if !p.is_empty() => ("gevonden".to_string(), true, accuraterip::verify(p, &crcs)),
@@ -347,12 +363,12 @@ fn rip_inner(
         .collect();
     let accurate = report.is_clean() && tracks.iter().all(|t| t.ar.accurate() || t.ctdb.accurate());
 
-    let cue = cue_sheet(info, &files, htoa_file.as_deref());
-    std::fs::write(dir.join("cd.cue"), &cue)?;
+    std::fs::write(image_dir.join(IMAGE_CUE), image_cue(info, IMAGE_FLAC))?;
     let mut res = RipResult {
-        dir: dir.to_path_buf(),
+        image_dir: image_dir.to_path_buf(),
+        tracks_dir: tracks_dir.to_path_buf(),
         tracks,
-        disc_crc: format!("{:08X}", disc_crc.finalize()),
+        disc_crc: format!("{disc_crc:08X}"),
         ar_status,
         ar_found,
         ctdb_status,
@@ -365,7 +381,7 @@ fn rip_inner(
         log: String::new(),
     };
     res.log = log_text(info, &report, &res, &crcs);
-    std::fs::write(dir.join("cd.log"), &res.log)?;
+    std::fs::write(image_dir.join(IMAGE_LOG), &res.log)?;
     Ok(res)
 }
 
@@ -390,44 +406,25 @@ fn tee<'a, R: Read>(
     Tee { inner: raw.take(bytes), track_crc: crc32fast::Hasher::new(), disc_crc, ar, ctdb, peak: 0, rest: Vec::new() }
 }
 
-/// Cue-sheet zoals EAC hem maakt bij losse tracks met de pauzes aan het
-/// eind van de vorige track.
-pub fn cue_sheet(info: &DiscInfo, files: &[String], htoa: Option<&str>) -> String {
+/// Cue-sheet voor de image: één bestand, posities vanaf het begin van de
+/// cd, pauzes als INDEX 00.
+pub fn image_cue(info: &DiscInfo, image_file: &str) -> String {
+    let base = info.toc.rip_range().map(|r| r.start_lba).unwrap_or(0);
     let mut s = String::new();
     s.push_str(&format!("REM DISCID {:08X}\n", info.ids.cddb));
     s.push_str(&format!("REM COMMENT \"CD-Ripper {}\"\n", env!("CARGO_PKG_VERSION")));
     if let Some(m) = &info.mcn {
         s.push_str(&format!("CATALOG {m}\n"));
     }
-    for (i, t) in info.tracks.iter().enumerate() {
-        if i == 0 {
-            if let Some(h) = htoa {
-                s.push_str(&format!("FILE \"{h}\" WAVE\n"));
-            }
+    s.push_str(&format!("FILE \"{image_file}\" WAVE\n"));
+    for t in &info.tracks {
+        let start = i64::from(t.start_lba - base);
+        s.push_str(&format!("  TRACK {:02} AUDIO\n", t.number));
+        track_meta(&mut s, t);
+        if t.pregap > 0 {
+            s.push_str(&format!("    INDEX 00 {}\n", msf(start - t.pregap)));
         }
-        if i > 0 && t.pregap > 0 {
-            // Pauze zit aan het eind van het vorige bestand.
-            s.push_str(&format!("  TRACK {:02} AUDIO\n", t.number));
-            track_meta(&mut s, t);
-            let prev = &info.tracks[i - 1];
-            s.push_str(&format!("    INDEX 00 {}\n", msf(i64::from(t.start_lba - prev.start_lba) - t.pregap)));
-            s.push_str(&format!("FILE \"{}\" WAVE\n", files[i]));
-        } else {
-            if !(i == 0 && htoa.is_some()) {
-                s.push_str(&format!("FILE \"{}\" WAVE\n", files[i]));
-            }
-            s.push_str(&format!("  TRACK {:02} AUDIO\n", t.number));
-            track_meta(&mut s, t);
-            if i == 0 && t.pregap > 0 {
-                if htoa.is_some() {
-                    s.push_str("    INDEX 00 00:00:00\n");
-                    s.push_str(&format!("FILE \"{}\" WAVE\n", files[i]));
-                } else {
-                    s.push_str(&format!("    PREGAP {}\n", msf(t.pregap)));
-                }
-            }
-        }
-        s.push_str("    INDEX 01 00:00:00\n");
+        s.push_str(&format!("    INDEX 01 {}\n", msf(start)));
     }
     s
 }
@@ -548,7 +545,8 @@ mod tests {
         assert!(info.subchannel_ok);
         let dir = tempfile::tempdir().unwrap();
         let opts = RipOptions { cache_flush_sectors: 20, ..Default::default() };
-        let res = rip(&mut d, &info, dir.path(), &opts, &mut |_, _, _| {}).unwrap();
+        let tracks = dir.path().join("tracks");
+        let res = rip(&mut d, &info, dir.path(), &tracks, &opts, &mut |_, _, _| {}).unwrap();
         assert_eq!(res.tracks.len(), 3);
         assert_eq!(res.suspicious, 0);
         // Verwachte audio: de "echte" samples, met stilte waar het station
@@ -574,9 +572,12 @@ mod tests {
         let cue = std::fs::read_to_string(dir.path().join("cd.cue")).unwrap();
         assert!(cue.contains("CATALOG 5099746339029"));
         assert!(cue.contains("ISRC NLA109000001"));
-        // Track 3: pauze van 2 s aan het eind van het bestand van track 2.
-        assert!(cue.contains("  TRACK 03 AUDIO\n    INDEX 00 00:14:00\nFILE \"03 - Track 03.flac\" WAVE\n    INDEX 01 00:00:00"), "{cue}");
-        assert!(dir.path().join("01 - Track 01.flac").exists());
+        // Track 3: pauze van 2 s (sector 2550), start op 2700.
+        assert!(cue.contains("FILE \"cd.flac\" WAVE"));
+        assert!(cue.contains("  TRACK 03 AUDIO\n    INDEX 00 00:34:00\n    INDEX 01 00:36:00"), "{cue}");
+        assert!(tracks.join("01 - Track 01.flac").exists());
+        let image = std::fs::read(dir.path().join("cd.flac")).unwrap();
+        assert_eq!(format!("{:08X}", crate::flac::decode_crc(&image).unwrap().0), res.disc_crc);
         assert!(!dir.path().join(".cd-ripper.raw").exists());
         let log = std::fs::read_to_string(dir.path().join("cd.log")).unwrap();
         assert!(log.contains("Read-offset       : +6"));

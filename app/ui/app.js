@@ -4,7 +4,7 @@ const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
 const views = ["view-empty", "view-reading", "view-disc", "view-ripping", "view-result"];
-let settings = { music_dir: "", drive: "" };
+let settings = { image_dir: "", tracks_dir: "", drive: "" };
 let lastResult = null;
 
 function show(view) {
@@ -31,7 +31,12 @@ async function loadSettings() {
   $("drive").innerHTML = drives.length
     ? drives.map((d) => `<option ${d === settings.drive ? "selected" : ""}>${esc(d)}</option>`).join("")
     : `<option value="">Geen station</option>`;
-  $("music-dir").value = settings.music_dir;
+  fillDirs();
+}
+
+function fillDirs() {
+  $("image-dir").value = settings.image_dir;
+  $("tracks-dir").value = settings.tracks_dir;
 }
 
 function currentDrive() {
@@ -41,15 +46,19 @@ function currentDrive() {
 // --- Instellingen ---
 $("btn-settings").onclick = () => $("settings").classList.toggle("hidden");
 $("btn-settings-close").onclick = () => {
-  $("music-dir").value = settings.music_dir;
+  fillDirs();
   $("settings").classList.add("hidden");
 };
-$("btn-pick").onclick = async () => {
-  const dir = await window.__TAURI__.dialog.open({ directory: true, defaultPath: $("music-dir").value || undefined });
-  if (dir) $("music-dir").value = dir;
-};
+for (const btn of document.querySelectorAll("[data-pick]")) {
+  btn.onclick = async () => {
+    const input = $(btn.dataset.pick);
+    const dir = await window.__TAURI__.dialog.open({ directory: true, defaultPath: input.value || undefined });
+    if (dir) input.value = dir;
+  };
+}
 $("btn-settings-save").onclick = async () => {
-  settings.music_dir = $("music-dir").value.trim();
+  settings.image_dir = $("image-dir").value.trim();
+  settings.tracks_dir = $("tracks-dir").value.trim();
   settings.drive = currentDrive();
   await invoke("save_settings", { settings });
   $("settings").classList.add("hidden");
@@ -172,7 +181,8 @@ function renderResult(r) {
 }
 
 $("btn-log").onclick = () => $("result-log").classList.toggle("hidden");
-$("btn-folder").onclick = () => lastResult && invoke("open_folder", { path: lastResult.dir });
+$("btn-image-folder").onclick = () => lastResult && invoke("open_folder", { path: lastResult.image_dir });
+$("btn-tracks-folder").onclick = () => lastResult && invoke("open_folder", { path: lastResult.tracks_dir });
 $("btn-next").onclick = () => show("view-empty");
 
 listen("rip-progress", (e) => setProgress(e.payload));
