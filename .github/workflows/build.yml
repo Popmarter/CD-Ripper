@@ -1,8 +1,7 @@
 name: build
 
+# Alleen handmatig starten (GitHub Actions-tegoed sparen).
 on:
-  push:
-    branches: ['**']
   workflow_dispatch:
 
 jobs:
