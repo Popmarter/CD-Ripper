@@ -36,7 +36,7 @@ function status(msg) {
 
 function updateButtons() {
   $("btn-read").disabled = ripping;
-  $("btn-rip").disabled = ripping || !disc;
+  $("btn-rip").disabled = ripping || reading;
   $("btn-cancel").disabled = !ripping;
   $("btn-eject").disabled = ripping;
   $("drive").disabled = ripping;
@@ -189,15 +189,28 @@ function clearAll() {
 }
 
 let reading = false;
-async function readDisc() {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Leest de cd in. `tries` > 1: een net geplaatste cd draait soms nog op, dan opnieuw proberen. */
+async function readDisc(tries = 1) {
   if (reading || ripping) return;
   reading = true;
+  showPage("page-rip");
   clearAll();
-  status("Cd inlezen…");
+  status("Cd gevonden, inlezen…");
   log(`Cd inlezen in station ${$("drive").value}…`);
   updateButtons();
   try {
-    disc = await invoke("read_disc", { driveLetter: $("drive").value });
+    for (let i = 1; ; i++) {
+      try {
+        disc = await invoke("read_disc", { driveLetter: $("drive").value });
+        break;
+      } catch (e) {
+        if (i >= tries) throw e;
+        log(`Inlezen lukte nog niet (${e}); de cd draait waarschijnlijk nog op. Opnieuw proberen…`);
+        status(`Cd draait nog op, opnieuw proberen (${i + 1}/${tries})…`);
+        await sleep(3000);
+      }
+    }
     renderDisc();
     log(`Cd ingelezen: ${disc.tracks.length} tracks, ${dur(disc.sectors)}, offset ${fmtOffset(disc.offset)} (${disc.offset_source}).`);
     if (!disc.subchannel_ok) log("Let op: het subkanaal was niet volledig leesbaar; pauzes zijn mogelijk onbekend.");
@@ -210,7 +223,7 @@ async function readDisc() {
     return;
   } catch (e) {
     log(`Fout: ${e}`);
-    status("Inlezen mislukt");
+    status(`Inlezen mislukt: ${e}. Klik op Start rip om het opnieuw te proberen.`);
   }
   reading = false;
   updateButtons();
@@ -253,7 +266,7 @@ async function watchDrive() {
       const now = await invoke("disc_present", { driveLetter: $("drive").value });
       if (present === false && now) {
         log("Cd geplaatst.");
-        readDisc();
+        readDisc(5);
       }
       present = now;
     } catch (_) {}
@@ -261,12 +274,16 @@ async function watchDrive() {
   setTimeout(watchDrive, 2000);
 }
 
-$("btn-read").onclick = readDisc;
+$("btn-read").onclick = () => readDisc(1);
 $("btn-eject").onclick = eject;
 
 // --- Rippen ---
 async function startRip() {
   showPage("page-rip");
+  if (!disc) {
+    await readDisc(3); // leest in en vraagt daarna zelf hoeveel cd's
+    return;
+  }
   if (!project) {
     openProjectDialog();
     return;
@@ -308,6 +325,9 @@ function setProgress(p) {
 }
 
 function ripFailed(msg) {
+  if (msg.startsWith("Deze cd is al geript") || msg.startsWith("Geef eerst")) {
+    window.__TAURI__.dialog.message(msg, { title: "CD-Ripper", kind: "info" }).catch(() => {});
+  }
   ripping = false;
   lastStage = "";
   log(msg === "Rip gestopt." ? msg : `Fout: ${msg}`);
