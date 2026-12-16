@@ -271,7 +271,9 @@ function renderCd(k = cdShown) {
   const best = info.chosen || (info.results[0] && info.results[0].score >= 50 ? info.results[0] : null);
   $("cd-which").textContent = f.discs > 1 ? `– cd ${k} van ${f.discs}` : "";
   $("cd-title").textContent = best ? `${relArtist(best.rel)} – ${best.rel.title}` : info.state === "busy" ? "Bezig met herkennen…" : "Nog niet vastgesteld";
-  $("cd-cover").src = (best && (best.rel.images || [])[0]?.uri150) || "";
+  const cover = (best && (best.rel.images || [])[0]?.uri150) || "";
+  if (cover) $("cd-cover").src = cover;
+  else $("cd-cover").removeAttribute("src");
   const rows = [];
   if (r) {
     rows.push(factRow("Rip", r.accurate ? "Accuraat (alle tracks bevestigd)" : r.suspicious ? `${r.suspicious} verdachte sector(en)` : "Geen leesfouten, niet alles bevestigd", "feit", "eigen rip"));

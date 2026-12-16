@@ -152,3 +152,12 @@ a.link { color: #0066cc; text-decoration: underline; cursor: pointer; }
 .scan-fig figcaption { font-weight: bold; }
 .scan-fig canvas { width: 300px; height: 300px; background: #222; border: 1px solid #a0a0a0; }
 #scan-discs tr { cursor: default; }
+
+/* Cd-pagina: lange waarden mogen afbreken, knoppen breder. */
+#page-cd .list td { white-space: normal; vertical-align: top; }
+#cd-facts td:nth-child(3), #cd-facts td:first-child { white-space: nowrap; }
+#cd-cands td:nth-child(2) { min-width: 220px; }
+#cd-cands td:nth-child(3) { white-space: normal; font-size: 12px; }
+#cd-cands td:last-child { white-space: nowrap; }
+#page-cd .btn-col { width: 140px; }
+#cd-cover:not([src]), #cd-cover[src=""] { visibility: hidden; }
