@@ -507,7 +507,23 @@ function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
       const v = l.lum[yy * l.W + (((l.x0 + x) % l.W) + l.W) % l.W], o = 4 * (yy * w + x);
       img.data[o] = img.data[o + 1] = img.data[o + 2] = v; img.data[o + 3] = 255;
     }
-    ctx.putImageData(new ImageData(localStretchGray(img, Math.max(4, Math.round(l.H / 3))).data, w, l.H), 0, y);
+    const st = new ImageData(localStretchGray(img, Math.max(4, Math.round(l.H / 3))).data, w, l.H);
+    ctx.putImageData(st, 0, y);
+    // Each line also on its own, with a white margin (small pictures are read best).
+    const one = document.createElement("canvas"); one.width = w + 2 * gap; one.height = l.H + 2 * gap;
+    const octx = one.getContext("2d"); octx.fillStyle = "#fff"; octx.fillRect(0, 0, one.width, one.height);
+    octx.putImageData(st, gap, gap);
+    const flip = (fn) => {
+      const c = document.createElement("canvas"); c.width = one.width; c.height = one.height;
+      const x = c.getContext("2d"); fn(x, c); x.drawImage(one, 0, 0);
+      return c.toDataURL("image/jpeg", 0.92).split(",")[1];
+    };
+    l.img = {
+      r: l.r,
+      plain: one.toDataURL("image/jpeg", 0.92).split(",")[1],
+      turned: flip((x, c) => { x.translate(c.width, c.height); x.rotate(Math.PI); }),
+      mirrored: flip((x, c) => { x.translate(c.width, 0); x.scale(-1, 1); }),
+    };
     y += l.H + gap;
   }
   const variant = (fn) => {
@@ -517,6 +533,7 @@ function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
   };
   return {
     lines: lines.length,
+    each: lines.map((l) => l.img),
     plain: canvas.toDataURL("image/jpeg", 0.92).split(",")[1],
     turned: variant((x) => { x.translate(outW, outH); x.rotate(Math.PI); }),
     mirrored: variant((x) => { x.translate(outW, 0); x.scale(-1, 1); }),

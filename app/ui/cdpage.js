@@ -142,7 +142,14 @@ async function loadDisc(path) {
 async function ringLines(path, variants) {
   const d = await loadDisc(path);
   try {
-    return variants.map((o) => ringTextLines(d.bmp, d.pxPerMm, d.x, d.y, o));
+    return variants.map((o) => {
+      const res = ringTextLines(d.bmp, d.pxPerMm, d.x, d.y, o);
+      if (res.lines) return res;
+      // Geen tekstbanden gevonden (bijv. een scan met lage resolutie): terugvallen op de
+      // ring in vier kwarten.
+      const q = ringStrips(d.bmp, d.pxPerMm, d.x, d.y, 1200, 0);
+      return { lines: 0, each: q.map((x) => ({ r: 16, plain: x.plain, turned: x.plain, mirrored: x.mirrored })), plain: q[0].plain, turned: q[2].plain, mirrored: q[0].mirrored, mirroredTurned: q[2].mirrored };
+    });
   } finally {
     d.bmp.close();
   }
@@ -156,7 +163,7 @@ class RingReader {
     this.failed = [];
     this.who = 0;
   }
-  async read(img, side, mirror, onBefore) {
+  async read(img, side, mirror, onBefore, line = "") {
     onBefore && onBefore();
     const me = this.who++;
     let res;
@@ -174,7 +181,7 @@ class RingReader {
         log(`${side}: verzonnen lezing weggelaten: ${text.slice(0, 60)}`);
         continue;
       }
-      this.reads.push({ type: c.type, text, mirror, who: me, side });
+      this.reads.push({ type: c.type, text, mirror, who: me, side, line });
       n++;
     }
     return n;
@@ -290,10 +297,94 @@ async function discogsApi(path, params = {}) {
 }
 
 /** Zoekt kandidaten en scoort ze op de gelezen codes. */
-async function findReleases(codes, ripCands, onStatus, mcn) {
+function activeCodes(codes, mcn) {
   const active = codes.filter((c) => norm(c.text).length >= 3 && !looksInvented(c.text));
   // De barcode uit het subkanaal van de cd is een hard gegeven.
   if (mcn && /^\d{12,13}$/.test(mcn) && !/^0+$/.test(mcn)) active.unshift({ type: "barcode", text: mcn, confidence: "high", source: "subkanaal van de cd" });
+  return active;
+}
+
+/** Uitgaven die (bijna) gelijk bovenaan staan. */
+function tiedResults(results) {
+  const top = results[0];
+  return top && top.score >= 50 ? results.filter((x) => top.score - x.score <= 5) : [];
+}
+
+/** Gelijkspel: het album is dan wel zeker, de persing niet. Geen 100% tonen als niets
+ *  de uitgaven onderscheidt. */
+function applyTie(info) {
+  const tied = tiedResults(info.results);
+  if (tied.length > 1) {
+    for (const x of tied) { x.tie = tied.length; x.score = Math.min(x.score, 60); }
+    const lands = [...new Set(tied.map((x) => x.rel.country).filter(Boolean))].join(", ");
+    info.doubts.push(`${tied.length} uitgaven van dit album komen even goed overeen (${lands}). Wat ze onderscheidt is meestal de matrixcode op de speelkant: scan die eventueel opnieuw, of vergelijk zelf met Discogs.`);
+  }
+}
+
+const CHOICE_PROMPT = (opts) => `This image shows one line of text engraved in the inner ring of an audio CD, straightened. Which ONE of the following texts is engraved here? Compare character by character; small differences in spacing do not matter, other characters do.
+${opts.map((o, i) => `${i + 1}. ${o}`).join("\n")}
+If none of them clearly matches the engraved text, answer "none". Do not guess.`;
+
+/** Bekende matrixcodes van de gelijk staande uitgaven laten herkennen. */
+async function verifyKnownCodes(results, lines, reads) {
+  const opts = [];
+  for (const x of tiedResults(results).slice(0, 8)) {
+    for (const id of x.rel.identifiers || []) {
+      if (!/matrix|runout/i.test(id.type || "")) continue;
+      const v = String(id.value || "").trim();
+      if (norm(v).length >= 5 && !opts.some((o) => norm(o) === norm(v))) opts.push(v);
+    }
+  }
+  if (!opts.length || opts.length > 14) return null;
+  // Welke regel: de regel waarvan de vrije lezing het meest op een optie lijkt.
+  const simTo = (t, o) => Math.max(containsSimilarity(norm(t), norm(o)), containsSimilarity(norm(o), norm(t)));
+  const pickLine = (set) => {
+    let best = null, bs = -1;
+    for (const [i, l] of set.each.entries()) {
+      const rs = reads.filter((r) => r.line === `${set.tag}${i}`);
+      const sc = Math.max(0, ...rs.flatMap((r) => opts.map((o) => simTo(r.text, o))));
+      if (sc > bs) { bs = sc; best = l; }
+    }
+    return best;
+  };
+  const schema = { type: "object", required: ["answer"], properties: { answer: { type: "string", enum: [...opts, "none"] } } };
+  const answers = [];
+  const la = pickLine(lines[0]);
+  // Dezelfde regel op de andere schaal: de regel met de dichtstbijzijnde straal.
+  const lb = la && lines[1].each.reduce((p, q) => (!p || Math.abs(q.r - la.r) < Math.abs(p.r - la.r) ? q : p), null);
+  for (const l of [la, lb]) {
+    if (!l) continue;
+    try {
+      const res = await invoke("ollama_read", { images: [l.plain], prompt: CHOICE_PROMPT(opts), schema });
+      answers.push(String(res.answer || "none"));
+    } catch (_) {
+      answers.push("none");
+    }
+  }
+  log(`Bekende matrixcodes (${opts.length}) vergeleken met de speelkant: gekozen ${answers.map((a) => `"${a}"`).join(" en ")}.`);
+  const [x, y] = answers;
+  if (!x || x === "none" || x !== y) return null;
+  // Moet ook lijken op wat het model zelf vrij las: anders telt de keuze niet.
+  const own = Math.max(0, ...reads.map((r) => simTo(r.text, x)));
+  if (own < 0.6) {
+    log(`Gekozen code "${x}" lijkt te weinig op de eigen lezing (${Math.round(own * 100)}%): niet meegeteld.`);
+    return null;
+  }
+  return { type: "matrix", text: x, confidence: "high", source: `speelkant: herkend uit de bekende codes van dit album, 2× gelijk gekozen, past bij eigen lezing (${Math.round(own * 100)}%)` };
+}
+
+/** Opnieuw scoren zonder opnieuw te zoeken (na een extra bevestigde code). */
+function rescore(results, codes, mcn) {
+  const active = activeCodes(codes, mcn);
+  for (const x of results) {
+    delete x.tie;
+    Object.assign(x, scoreRelease(x.rel, active));
+  }
+  results.sort((a, b) => b.score - a.score || (b.ripHint ? 1 : 0) - (a.ripHint ? 1 : 0));
+}
+
+async function findReleases(codes, ripCands, onStatus, mcn) {
+  const active = activeCodes(codes, mcn);
   const cand = new Map(); // id -> hits
   const hit = (id, w) => cand.set(id, (cand.get(id) || 0) + w);
   const queries = buildQueries(active);
@@ -496,11 +587,16 @@ async function identifyDisc(k) {
   renderCd(k);
   cdSteps.start([
     { id: "model", label: "Leesmodel laden (eerste keer enkele minuten)", secs: 120 },
-    ...[1, 2, 3, 4].map((n) => ({ id: "play" + n, label: `Speelkant lezen (${n}/4)`, secs: 10 })),
+    { id: "play1", label: "Speelkant lezen, regel voor regel", secs: 30 },
+    { id: "play2", label: "Speelkant lezen, op zijn kop", secs: 10 },
+    { id: "play3", label: "Speelkant ter controle nog eens lezen", secs: 10 },
     ...[1, 2, 3, 4].map((n) => ({ id: "ring" + n, label: `Ring op de labelkant lezen (${n}/4)`, secs: 10 })),
     ...[1, 2, 3, 4, 5].map((n) => ({ id: "label" + n, label: `Labelkant lezen (${n}/5)`, secs: 12 })),
     { id: "search", label: "Zoeken op Discogs", secs: 25 },
+    { id: "verify", label: "Bekende matrixcodes van dit album vergelijken", secs: 10 },
   ]);
+  const rr = new RingReader();
+  let lines = null;
   try {
     cdSteps.step("model");
     const st = await invoke("ollama_status");
@@ -510,24 +606,26 @@ async function identifyDisc(k) {
     // gespiegeld (PDO). Dan ter bevestiging de kwarten 45° verschoven in de stand
     // die werkte. Pas als er dan nog geen matrixcode twee keer gelijk staat, ook de
     // ring door het plastic van de labelkant (daar staat de tekst andersom).
-    // Speelkant: één beeld met alle tekstregels, gewoon en 180° gedraaid (tekst in de
-    // binnenring staat vaak op zijn kop). Alleen als dat niets oplevert ook gespiegeld
-    // (PDO graveert in spiegelbeeld). Ter bevestiging dezelfde regels op een andere schaal,
-    // en zo nodig de ring door het plastic van de labelkant.
-    const rr = new RingReader();
-    const views = (img, mirror) => (mirror ? [[img.mirrored, true], [img.mirroredTurned, true]] : [[img.plain, false], [img.turned, false]]);
+    // Speelkant: elke tekstregel apart (kleine beelden leest het model het best), dan
+    // alle regels samen 180° gedraaid (tekst in de binnenring staat vaak op zijn kop) en
+    // ter bevestiging alle regels samen op een andere schaal. Alleen als dat niets
+    // oplevert ook gespiegeld (PDO graveert in spiegelbeeld).
     let mirrorWorks = false;
     try {
       const [a, b] = await ringLines(sp.play, [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }]);
+      a.tag = "a"; b.tag = "b";
+      lines = [a, b];
       log(`Speelkant: ${a.lines} tekstregel(s) gevonden in de ring.`);
       let n = 0;
-      for (const [i, [img, m]] of views(a, false).entries()) n += await rr.read(img, "speelkant", m, () => cdSteps.step("play" + (i + 1)));
+      const each = a.each.slice(0, 8);
+      for (const [i, l] of each.entries()) n += await rr.read(l.plain, "speelkant", false, () => cdSteps.step("play1", `Speelkant lezen, regel ${i + 1} van ${each.length}`), `a${i}`);
+      n += await rr.read(a.turned, "speelkant", false, () => cdSteps.step("play2", "Speelkant lezen, op zijn kop"));
       if (!n) {
-        let m2 = 0;
-        for (const [i, [img, m]] of views(a, true).entries()) m2 += await rr.read(img, "speelkant", m, () => cdSteps.step("play" + (i + 1), `Speelkant gespiegeld lezen (${i + 1}/2)`));
-        mirrorWorks = m2 > 0;
+        for (const [i, img] of [a.mirrored, a.mirroredTurned].entries()) n += await rr.read(img, "speelkant", true, () => cdSteps.step("play2", `Speelkant gespiegeld lezen (${i + 1}/2)`));
+        mirrorWorks = n > 0;
       }
-      for (const [i, [img, m]] of views(b, mirrorWorks).entries()) await rr.read(img, "speelkant", m, () => cdSteps.step("play" + (i + 3)));
+      await rr.read(mirrorWorks ? b.mirrored : b.plain, "speelkant", mirrorWorks, () => cdSteps.step("play3", "Speelkant ter controle nog eens lezen"));
+      // Het tweede beeld per regel koppelen voor de herkenning van bekende codes.
       rr.summary("speelkant");
       if (!rr.reads.length && rr.failed.length) throw new Error(rr.failed[0]);
     } catch (e) {
@@ -571,16 +669,19 @@ async function identifyDisc(k) {
     }
     const mcn = cdFacts[k] && cdFacts[k].disc && cdFacts[k].disc.mcn;
     info.results = await findReleases(info.codes, ripCands, (t) => ($("cd-progress-text").textContent = t), mcn);
-    // Gelijkspel: het album is dan wel zeker, de persing niet. Geen 100% tonen als niets
-    // de uitgaven onderscheidt.
-    const top = info.results[0];
-    const tied = top ? info.results.filter((x) => top.score - x.score <= 5) : [];
-    if (top && top.score >= 50 && tied.length > 1) {
-      for (const x of tied) { x.tie = tied.length; x.score = Math.min(x.score, 60); }
-      const lands = [...new Set(tied.map((x) => x.rel.country).filter(Boolean))].join(", ");
-      info.doubts.push(`${tied.length} uitgaven van dit album komen even goed overeen (${lands}). Wat ze onderscheidt is meestal de matrixcode op de speelkant: scan die eventueel opnieuw, of vergelijk zelf met Discogs.`);
+    // Gelijkspel? Dan de bekende matrixcodes van die uitgaven laten herkennen op de
+    // speelkant. Een code telt alleen als het model hem twee keer kiest (op twee
+    // verschillende uitsneden) én hij lijkt op wat het model zelf vrij las.
+    if (lines && tiedResults(info.results).length > 1) {
+      cdSteps.step("verify");
+      const got = await verifyKnownCodes(info.results, lines, rr.reads);
+      if (got) {
+        info.codes.push(got);
+        rescore(info.results, info.codes, mcn);
+        renderCd(k);
+      }
     }
-    if (top && top.score < 50) info.doubts.push("Geen uitgave komt sterk overeen met de codes.");
+    applyTie(info);    if (top && top.score < 50) info.doubts.push("Geen uitgave komt sterk overeen met de codes.");
     cdSteps.done("Klaar");
   } catch (e) {
     info.error = [info.error, `Zoeken lukte niet: ${e.message || e}`].filter(Boolean).join(" ");
