@@ -236,12 +236,59 @@ function confirmCodes(reads) {
   for (const g of sure) if (!keep.some((k) => k.n.includes(g.n))) keep.push(g);
   const engines = (n) => new Set(reads.filter((r) => norm(r.text).includes(n)).map((r) => r.engine || "qwen"));
   const out = keep.map((g) => ({ type: g.type, text: g.text, confidence: "high", source: `${whereOf(g.n)}, ${g.times}× gelijk gelezen${engines(g.n).size > 1 ? " (leesmodel én PaddleOCR)" : ""}` }));
-  const loose = all.filter((g) => g.times < 2 && !keep.some((k) => k.n.includes(g.n) || g.n.includes(k.n)));
+  // Een losse lezing die de bevestigde code verlengt ("CDEPC-463390" + "12 B9"): het
+  // verlengde deel tonen als onbevestigd. Verminkte varianten van een bevestigde code
+  // ("CDEbC-ve3380 IS") niet als aparte rij: die staan alleen in het logboek.
+  const garbled = (n) => keep.some((k) => fuzzyNorm(k.n).length >= 5 && containsSimilarity(fuzzyNorm(k.n).slice(0, Math.min(k.n.length, n.length)), fuzzyNorm(n)) >= 0.6);
+  const loose = all.filter((g) => g.times < 2 && !keep.some((k) => k.n.includes(g.n)));
   for (const g of loose.sort((a, b) => b.n.length - a.n.length)) {
     if (out.some((o) => o.unconfirmed && norm(o.text).includes(g.n))) continue;
-    out.push({ type: g.type, text: g.text, confidence: "low", unconfirmed: true, source: `${whereOf(g.n)}, 1× gelezen, niet bevestigd` });
+    const ext = keep.find((k) => g.n.includes(k.n) && g.n.length > k.n.length);
+    if (!ext && garbled(g.n)) { log(`Verminkte lezing weggelaten (lijkt op een bevestigde code): ${g.text}`); continue; }
+    out.push({ type: g.type, text: g.text, confidence: "low", unconfirmed: true, source: ext ? `${whereOf(g.n)}, langere lezing van de bevestigde code, 1× gelezen, niet bevestigd` : `${whereOf(g.n)}, 1× gelezen, niet bevestigd` });
   }
   return out;
+}
+
+/** Labelkant met PaddleOCR: label rechtzetten, alle tekstregels zoeken en lezen. Rechtop
+ *  of op zijn kop is niet aan de tekstrichting te zien: beide standen lezen en de stand
+ *  met de hoogste zekerheid houden. Geeft alleen wat er echt staat, zonder te raden
+ *  wat elke regel betekent. */
+async function readLabelPaddle(path) {
+  const d = await loadDisc(path);
+  let best = null;
+  try {
+    const t = labelTextAngle(d.bmp, d.pxPerMm, d.x, d.y);
+    const rots = t.strength >= 1.15 ? [-t.angle, 180 - t.angle] : [0, 90, 180, 270];
+    for (const rot of rots) {
+      const shot = fullDiscImage(d.bmp, d.pxPerMm, d.x, d.y, 1600, "", rot);
+      const im = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + shot.base64)).blob());
+      const c = document.createElement("canvas"); c.width = im.width; c.height = im.height;
+      c.getContext("2d").drawImage(im, 0, 0);
+      im.close();
+      const all = (await Paddle.readAll(c)).filter((x) => x.conf >= 0.8 && norm(x.text).length >= 2 && !looksInvented(x.text));
+      const score = all.reduce((a, x) => a + x.conf * norm(x.text).length, 0);
+      if (!best || score > best.score) best = { score, lines: all };
+    }
+  } finally {
+    d.bmp.close();
+  }
+  return best ? best.lines : [];
+}
+
+/** Wat PaddleOCR op het label las, als lezingen: alleen herkenbare vormen (catalogusnummer,
+ *  labelcode, "Made in"), de rest blijft tekst om uitgaven mee te controleren. */
+function labelPaddleCodes(lines) {
+  const codes = [];
+  for (const l of lines) {
+    const t = l.text.trim();
+    const lc = t.match(/\bLC\s?-?\s?(\d{3,5})\b/i);
+    if (lc) codes.push({ type: "label_code", text: `LC ${lc[1]}`, engine: "paddle" });
+    if (/^[A-Z]{2,6}[\s-]?\d[\d\s.\/-]{3,}\d$/i.test(t) && !/^(LC|IFPI)/i.test(t)) codes.push({ type: "catno", text: t, engine: "paddle", conf: l.conf, searchable: l.conf >= 0.95 });
+    const mi = t.match(/MADE IN ([A-Z][A-Za-z ]+)/i);
+    if (mi) codes.push({ type: "other", field: "made_in", text: `Made in ${mi[1].trim()}`, engine: "paddle" });
+  }
+  return codes;
 }
 
 /** Labelkant: rechtgezet lezen (beide kanten op, want op zijn kop is niet te zien
@@ -289,13 +336,22 @@ async function readLabelSide(path, onPart) {
     if (!vals.length) continue;
     const count = new Map();
     for (const v of vals) count.set(norm(v), [...(count.get(norm(v)) || []), v]);
-    const ranked = [...count.values()].sort((a, b) => b.length - a.length);
+    let ranked = [...count.values()].sort((a, b) => b.length - a.length);
+    // "Austria" en "Made in Austria": de een staat in de ander, dat is hetzelfde.
+    const merged = [];
+    for (const r of ranked.sort((a, b) => norm(b[0]).length - norm(a[0]).length)) {
+      const into = merged.find((m) => norm(m[0]).includes(norm(r[0])));
+      if (into) into.push(...r); else merged.push([...r]);
+    }
+    ranked = merged.sort((a, b) => b.length - a.length);
     const t = type[f] || "other";
     if (ranked[0].length >= 2) {
       codes.push({ type: t, text: ranked[0][0], confidence: "high", source: `labelkant, ${ranked[0].length}× gelijk gelezen`, field: f });
     } else {
       for (const v of ranked.slice(0, 2)) codes.push({ type: t, text: v[0], confidence: "low", unconfirmed: true, source: "labelkant, 1× gelezen, niet bevestigd", field: f });
-      if (ranked.length > 1) doubts.push(`De ${what[f]} op het label is verschillend gelezen: ${ranked.slice(0, 3).map((v) => `"${v[0]}"`).join(", ")}. Kijk zelf op het label.`);
+      // Alleen waarschuwen als het om een herkenningsgegeven gaat: op een label staan vaak
+      // meerdere namen of teksten die allemaal kloppen (CBS en Epic).
+      if (ranked.length > 1 && ["artist", "title", "catno", "label_code"].includes(f)) doubts.push(`De ${what[f]} op het label is verschillend gelezen: ${ranked.slice(0, 3).map((v) => `"${v[0]}"`).join(", ")}. Kijk zelf op het label.`);
     }
   }
   return { codes, doubts };
@@ -321,7 +377,7 @@ async function discogsApi(path, params = {}) {
 
 /** Zoekt kandidaten en scoort ze op de gelezen codes. */
 function activeCodes(codes, mcn) {
-  const active = codes.filter((c) => norm(c.text).length >= 3 && !looksInvented(c.text));
+  const active = codes.filter((c) => c.type === "labeltext" || (norm(c.text).length >= 3 && !looksInvented(c.text)));
   // De barcode uit het subkanaal van de cd is een hard gegeven.
   if (mcn && /^\d{12,13}$/.test(mcn) && !/^0+$/.test(mcn)) active.unshift({ type: "barcode", text: mcn, confidence: "high", source: "subkanaal van de cd" });
   return active;
@@ -330,7 +386,11 @@ function activeCodes(codes, mcn) {
 /** Uitgaven die (bijna) gelijk bovenaan staan. */
 function tiedResults(results) {
   const top = results[0];
-  return top && top.score >= 50 ? results.filter((x) => top.score - x.score <= 5) : [];
+  if (!top || top.score < 50) return [];
+  // Een uitgave waarvan de matrixcode echt klopt, staat niet gelijk met een uitgave waarvan
+  // Discogs geen matrixcode kent (die krijgt alleen een kanttekening, zie hieronder).
+  const matrixHit = (x) => (x.details || []).some((m) => m.code.type === "matrix" && !m.absent && m.sim >= 0.95);
+  return results.filter((x) => top.score - x.score <= 5 && matrixHit(x) === matrixHit(top));
 }
 
 /** Gelijkspel: het album is dan wel zeker, de persing niet. Geen 100% tonen als niets
@@ -416,13 +476,24 @@ async function findReleases(codes, ripCands, onStatus, mcn) {
     onStatus(`Zoeken op Discogs ${i + 1}/${queries.length}: "${q.q}"`);
     const params = q.catno ? { catno: q.q, type: "release", format: "CD", per_page: 50 } : { barcode: q.q, type: "release", format: "CD", per_page: 50 };
     const data = await discogsApi("/database/search", params).catch(() => ({ results: [] }));
+    log(`Zoeken op ${q.catno ? "catalogusnummer" : "code"} "${q.q}": ${(data.results || []).length} uitgaven.`);
     for (const r of data.results || []) hit(r.id, q.weight);
-    if (i === 0 && data.results?.length && data.results.length <= 5) break;
   }
   // Zoeken op artiest en titel van het label, ook als die maar één keer gelezen zijn:
   // een zoekvraag verzint niets, de score blijft streng.
   const pick = (t) => (active.find((c) => c.type === t && !c.unconfirmed) || active.find((c) => c.type === t))?.text;
-  const artist = pick("artist"), title = pick("title");
+  let artist = pick("artist"), title = pick("title");
+  const lt = active.find((c) => c.type === "labeltext");
+  if (!artist && lt && lt.big.length) {
+    // Zonder leesmodel: de twee grootste regels op het label zijn meestal artiest en titel.
+    // Alleen als zoekvraag; de score controleert daarna letterlijk.
+    onStatus(`Zoeken op Discogs: ${lt.big.join(" ")}`);
+    const data = await discogsApi("/database/search", { q: lt.big.join(" "), type: "release", format: "CD", per_page: 50 }).catch(() => ({ results: [] }));
+    log(`Zoeken op "${lt.big.join(" ")}": ${(data.results || []).length} uitgaven.`);
+    for (const r of data.results || []) hit(r.id, 0.4);
+    const m = (data.results || []).find((r) => r.master_id);
+    if (m) { artist = m.title.split(" - ")[0]; title = m.title.split(" - ").slice(1).join(" - "); }
+  }
   if (artist && !/^various/i.test(artist)) {
     onStatus(`Zoeken op Discogs: ${artist}${title ? " – " + title : ""}`);
     const params = { artist, type: "release", format: "CD", per_page: 50 };
@@ -438,6 +509,7 @@ async function findReleases(codes, ripCands, onStatus, mcn) {
     if (title && master) {
       onStatus(`Alle cd-versies van ${artist} – ${title} bekijken`);
       const v = await discogsApi(`/masters/${master}/versions`, { format: "CD", per_page: 100 }).catch(() => ({ versions: [] }));
+      log(`Alle versies van het album (master ${master}): ${(v.versions || []).length}.`);
       const catnos = active.filter((c) => c.type === "catno").map((c) => norm(c.text));
       const made = norm(active.find((c) => c.field === "made_in")?.text || "").replace(/^MADEIN/, "");
       for (const ver of v.versions || []) {
@@ -528,6 +600,7 @@ function renderCd(k = cdShown) {
     if (d && d.mcn) rows.push(factRow("Barcode (in de cd)", d.mcn, "feit", "subkanaal van de cd"));
   }
   for (const c of info.codes) {
+    if (c.type === "labeltext") { rows.push(factRow("Tekst op het label", c.text, "gelezen", "PaddleOCR, letterlijk")); continue; }
     const name = { label: "Label", rights: "Rechtenorganisatie", made_in: "Land van herkomst" }[c.field] || CodeTypes[c.type] || c.type;
     rows.push(factRow(name, c.text, c.unconfirmed ? "onbevestigd" : "feit", `${c.source}, lokaal gelezen`));
   }
@@ -615,7 +688,8 @@ async function identifyDisc(k) {
     { id: "play2", label: "Speelkant lezen, op zijn kop", secs: 10 },
     { id: "play3", label: "Speelkant ter controle nog eens lezen", secs: 10 },
     ...[1, 2, 3, 4].map((n) => ({ id: "ring" + n, label: `Ring op de labelkant lezen (${n}/4)`, secs: 10 })),
-    ...[1, 2, 3, 4, 5].map((n) => ({ id: "label" + n, label: `Labelkant lezen (${n}/5)`, secs: 12 })),
+    { id: "labelocr", label: "Labelkant lezen met PaddleOCR", secs: 8 },
+    ...[1, 2, 3].map((n) => ({ id: "label" + n, label: `Labelkant lezen met het leesmodel (${n}/3)`, secs: 12 })),
     { id: "search", label: "Zoeken op Discogs", secs: 25 },
     { id: "verify", label: "Bekende matrixcodes van dit album vergelijken", secs: 10 },
   ]);
@@ -690,19 +764,46 @@ async function identifyDisc(k) {
           l.tag = "l";
           await rr.paddle(l, "labelkant (ring)", false).catch(() => 0);
           if (!modelOk || hasMatrixIn(confirmCodes(rr.reads))) throw new Error("klaar");
+          const views = (img, mirror) => (mirror ? [[img.mirrored, true], [img.mirroredTurned, true]] : [[img.plain, false], [img.turned, false]]);
           for (const [i, [img, m]] of [...views(l, false), ...views(l, true)].entries()) await rr.read(img, "labelkant (ring)", m, () => cdSteps.step("ring" + (i + 1)));
           rr.summary("labelkant (ring)");
         } catch (_) { /* alleen ter bevestiging */ }
         info.codes = confirmCodes(rr.reads);
         renderCd(k);
       }
-      if (modelOk) try {
+      // Het label: eerst PaddleOCR (alle tekst), het leesmodel alleen als terugval.
+      cdSteps.step("labelocr");
+      try {
+        info.labelText = await readLabelPaddle(sp.label);
+        log(`PaddleOCR labelkant: ${info.labelText.map((x) => x.text).join(" | ")}`);
+      } catch (e) {
+        info.labelText = [];
+        log(`PaddleOCR labelkant werkte niet: ${e.message || e}`);
+      }
+      const pc = labelPaddleCodes(info.labelText);
+      const enough = info.labelText.length >= 3 && pc.some((c) => c.type === "catno");
+      for (const c of pc) info.codes.push({ ...c, confidence: "low", unconfirmed: true, source: "labelkant (PaddleOCR), 1× gelezen" });
+      if (modelOk && !enough) try {
         const lab = await readLabelSide(sp.label, (i) => cdSteps.step("label" + (i + 1)));
+        // Wat het leesmodel las en ook letterlijk in de PaddleOCR-tekst staat, is bevestigd.
+        for (const c of lab.codes) {
+          if (c.unconfirmed && inLabelText(info.labelText, c.text)) {
+            c.unconfirmed = false; c.confidence = "high"; c.source = "labelkant, leesmodel én PaddleOCR";
+          }
+        }
+        info.codes = info.codes.filter((x) => !(x.engine === "paddle" && lab.codes.some((c) => c.type === x.type && !c.unconfirmed && sameText(c.text, x.text))));
         info.codes.push(...lab.codes);
         info.doubts.push(...lab.doubts);
       } catch (e) {
         info.doubts.push(`De labelkant kon niet gelezen worden: ${e.message || e}`);
       }
+      // Een PaddleOCR-catalogusnummer dat het leesmodel ook zo las: feit.
+      for (const c of info.codes) {
+        if (c.engine === "paddle" && c.unconfirmed && info.codes.some((o) => o !== c && o.engine !== "paddle" && o.type === c.type && sameText(o.text, c.text))) {
+          c.unconfirmed = false; c.confidence = "high"; c.source = "labelkant, leesmodel én PaddleOCR";
+        }
+      }
+      if (info.labelText.length) info.codes.push({ type: "labeltext", text: info.labelText.map((x) => x.text).join(" · "), lines: info.labelText.map((x) => x.text), big: [...info.labelText].filter((x) => /^[^\d]{3,}$/.test(x.text) && !/^(COMPACT|DISC|DIGITAL AUDIO|STEREO|MONO|ADD|DDD|AAD)$/i.test(x.text.trim()) && !/BIEM|GEMA|STEMRA|MCPS|SACEM|RIGHTS|MADE IN|INC\.?$|LTD/i.test(x.text)).sort((a, b) => b.box.h - a.box.h).slice(0, 2).sort((a, b) => a.box.y - b.box.y).map((x) => x.text), confidence: "high", source: "labelkant (PaddleOCR)" });
       renderCd(k);
     }
     if (!info.codes.some((c) => c.type === "matrix" && !c.unconfirmed)) info.doubts.push("Op de speelkant is geen matrixcode betrouwbaar (twee keer gelijk) gelezen. Scan de speelkant eventueel opnieuw.");
@@ -734,7 +835,39 @@ async function identifyDisc(k) {
         renderCd(k);
       }
     }
-    applyTie(info);    if (top && top.score < 50) info.doubts.push("Geen uitgave komt sterk overeen met de codes.");
+    applyTie(info);
+    // Wat PaddleOCR of het leesmodel maar één keer las en letterlijk zo bij de gekozen
+    // uitgave staat, is daarmee bevestigd. Artiest en titel die letterlijk op het label
+    // staan, komen als feit in de lijst.
+    const top1 = info.results[0];
+    if (top1 && top1.score >= 50 && !top1.tie) {
+      const rel = top1.rel;
+      const vals = { catno: (rel.labels || []).map((l) => l.catno), label_code: (rel.identifiers || []).filter((i) => /label code/i.test(i.type)).map((i) => i.value), artist: (rel.artists || []).map((a) => a.name.replace(/\s*\(\d+\)$/, "")), title: [rel.title] };
+      for (const c of info.codes) {
+        if (!c.unconfirmed || !vals[c.type]) continue;
+        if (vals[c.type].some((v) => sameText(v, c.text))) { c.unconfirmed = false; c.confidence = "high"; c.source += "; staat letterlijk zo bij de uitgave op Discogs"; }
+      }
+      const lt = info.codes.find((c) => c.type === "labeltext");
+      for (const t of ["artist", "title"]) {
+        if (!lt || info.codes.some((c) => c.type === t && !c.unconfirmed)) continue;
+        const v = vals[t].find((x) => inLabelText(lt.lines, x));
+        if (v) info.codes.push({ type: t, text: v, confidence: "high", source: "labelkant (PaddleOCR): staat letterlijk op het label en bij de uitgave" });
+      }
+      renderCd(k);
+    }
+    // Rust de beste uitgave op een matrixcode, dan kunnen versies met hetzelfde
+    // catalogusnummer waarvan Discogs geen matrixcode kent, niet worden uitgesloten.
+    const best = info.results[0];
+    if (best && !best.tie && best.score >= 50) {
+      const cn = (r) => (r.labels || []).map((l) => norm(l.catno));
+      const sib = info.results.filter((x) => x !== best && cn(x.rel).some((c) => cn(best.rel).includes(c)) && !(x.rel.identifiers || []).some((i) => /matrix|runout/i.test(i.type)));
+      if (sib.length) {
+        best.score = Math.min(best.score, 85);
+        for (const x of sib) x.score = Math.min(x.score, 75);
+        info.results.sort((a, b) => b.score - a.score);
+        info.doubts.push(`${sib.length} andere versie(s) met hetzelfde catalogusnummer hebben op Discogs geen matrixcode (${[...new Set(sib.map((x) => x.rel.country).filter(Boolean))].join(", ")}). Die zijn niet uit te sluiten; daarom niet hoger dan 85%.`);
+      }
+    }    if (top && top.score < 50) info.doubts.push("Geen uitgave komt sterk overeen met de codes.");
     cdSteps.done("Klaar");
   } catch (e) {
     info.error = [info.error, `Zoeken lukte niet: ${e.message || e}`].filter(Boolean).join(" ");

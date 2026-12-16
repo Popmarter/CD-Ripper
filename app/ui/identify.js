@@ -30,6 +30,24 @@ function looksInvented(text) {
   for (let i = 0; i + 5 <= letters.length; i++) if (n.includes(letters.slice(i, i + 5))) return true;
   return false;
 }
+/** Zelfde tekst, spaties en leestekens niet meegeteld; bij 6+ tekens mag één teken verschillen. */
+function sameText(a, b) {
+  const x = norm(a), y = norm(b);
+  return x === y || (Math.min(x.length, y.length) >= 6 && levenshtein(x, y) <= 1);
+}
+/** Staat deze tekst letterlijk (op één teken na) in een regel die PaddleOCR op het label las? */
+function inLabelText(lines, text) {
+  const t = norm(text);
+  if (t.length < 2) return false;
+  return (lines || []).some((l) => {
+    const n = norm(l.text || l);
+    if (n.includes(t)) return true;
+    if (t.length < 6) return false;
+    for (let i = 0; i + t.length - 1 <= n.length; i++) for (const len of [t.length - 1, t.length, t.length + 1]) if (len > 0 && i + len <= n.length && levenshtein(t, n.slice(i, i + len)) <= 1) return true;
+    return false;
+  });
+}
+
 // Normalise the look-alike characters that OCR / etching often confuses.
 function fuzzyNorm(s) {
   return norm(s).replace(/O/g, "0").replace(/[IL]/g, "1").replace(/S/g, "5").replace(/B/g, "8").replace(/Z/g, "2");
@@ -141,6 +159,25 @@ function scoreRelease(release, codes) {
       total += weights.catno; confirmedTotal += weights.catno; got += weights.catno * (best >= 0.95 ? best : best >= 0.9 ? 0.7 : 0);
       continue;
     }
+    if (c.type === "labeltext") {
+      // All text that PaddleOCR found on the label. Only rewards what is literally there
+      // (artist, title, catalogue number, label code of the release); never lowers a score.
+      const lines = c.lines || [];
+      const checks = [];
+      for (const a of release.artists || []) checks.push(["Artiest", a.name.replace(/\s*\(\d+\)$/, ""), 0.5]);
+      if (release.title) checks.push(["Titel", release.title, 0.5]);
+      if (!codes.some(o => o.type === "catno")) for (const cn of catnos) checks.push(["Catalogusnr.", cn, 2]);
+      for (const id of ids.filter(i => /label code/i.test(i.type))) checks.push(["Labelcode", id.value, 0.5]);
+      const seen = new Set();
+      for (const [what, val, w] of checks) {
+        if (seen.has(what) && what !== "Catalogusnr.") continue;
+        const found = inLabelText(lines, val);
+        if (found) seen.add(what);
+        details.push({ code: { ...c, text: val }, sim: found ? 1 : 0, matchedValue: found ? `${what} staat op het label: ${val}` : null, info: !found, absent: !found });
+        if (found) { total += w; got += w; confirmedTotal += w; }
+      }
+      continue;
+    }
     if (c.type === "barcode") {
       // Barcode from the disc's own subcode (hard data): compare digits, leading zeros ignored (UPC/EAN).
       const digits = x => String(x).replace(/\D/g, "").replace(/^0+/, "");
@@ -172,6 +209,8 @@ function scoreRelease(release, codes) {
       continue;
     }
     if (c.type === "label_code" && typeListed && best < 0.95 && c.confidence !== "low") mismatch.label_code = true;
+    // Discogs lists no matrix for this release at all: no evidence either way.
+    if (c.type === "matrix" && !ids.some(id => /matrix|runout/i.test(id.type))) { details[details.length - 1].absent = true; continue; }
     if (!typeListed && c.type !== "matrix") continue;
     const w = (weights[c.type] ?? 1) * (c.confidence === "low" ? 0.6 : 1);
     confirmedTotal += w;
@@ -187,7 +226,7 @@ function scoreRelease(release, codes) {
   if (!confirmedTotal) score = Math.min(score, 40);
   // Key tokens of the matrix code (catalogue number like "GRACD208", job number like "10373831"):
   // they must be on the release. A misread digit or two in a long number still counts as "near".
-  if (tokens.length) {
+  if (tokens.length && ids.some(id => /matrix|runout/i.test(id.type))) {
     if (!exact) score = Math.min(score, 30);              // none of its own numbers on the release
     else if (exact < tokens.length) score = Math.min(score, 85);
   }
@@ -234,7 +273,7 @@ function buildQueries(codes) {
     qs.push({ q: c.text.trim(), weight: 4, from: c });
   }
   for (const c of sorted) {
-    if (c.unconfirmed || c.type === "barcode") continue; // a single, unconfirmed reading never drives a search
+    if ((c.unconfirmed && !c.searchable) || c.type === "barcode" || c.type === "labeltext") continue; // a single, unconfirmed reading never drives a search
     const t = (c.text || "").trim();
     if (!t || c.type === "artist" || c.type === "title") continue; // searched separately, see searchDiscogs
     if (c.type === "catno") {
