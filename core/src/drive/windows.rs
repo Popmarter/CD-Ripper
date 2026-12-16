@@ -143,6 +143,49 @@ pub fn media_present(letter: &str) -> bool {
         CloseHandle(handle);
     }
     // "Media gewisseld" betekent: er is net een cd geplaatst.
+    if ok != 0 || err == Some(ERROR_MEDIA_CHANGED) {
+        return true;
+    }
+    if err == Some(ERROR_NOT_READY) {
+        return false;
+    }
+    // Niet elk stuurprogramma kent de snelle controle: dan de gewone, met leesrechten.
+    media_present_read(&letter)
+}
+
+fn media_present_read(letter: &str) -> bool {
+    let path = wide(&format!("\\\\.\\{letter}"));
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut returned = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_CHECK_VERIFY,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    let err = std::io::Error::last_os_error().raw_os_error();
+    unsafe {
+        CloseHandle(handle);
+    }
     ok != 0 || err == Some(ERROR_MEDIA_CHANGED)
 }
 
