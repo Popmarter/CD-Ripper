@@ -68,8 +68,13 @@ pub struct TrackLoudness {
     /// DR afgerond, zoals de DR Meter hem toont (0 = niet te bepalen).
     pub dr: u32,
     pub dr_exact: f64,
+    /// DR per kanaal (links, rechts), zoals de kolommen DR (FL) en DR (FR).
+    pub dr_ch: [f64; 2],
     pub peak_db: f64,
+    /// RMS met de sinusreferentie van de DR Meter (+3 dB): een sinus op
+    /// vol niveau heeft RMS 0 dBFS. Ook per kanaal.
     pub rms_db: f64,
+    pub rms_ch_db: [f64; 2],
     pub lufs: f64,
     pub lra: f64,
     pub true_peak_db: f64,
@@ -90,7 +95,7 @@ pub struct DiscLoudness {
 pub struct TrackMeter {
     number: u8,
     dr: [DrChannel; 2],
-    sum_sq: f64,
+    sum_sq: [f64; 2],
     peak: f64,
     frames: u64,
     ebu: EbuR128,
@@ -101,7 +106,7 @@ impl TrackMeter {
         Ok(Self {
             number,
             dr: Default::default(),
-            sum_sq: 0.0,
+            sum_sq: [0.0; 2],
             peak: 0.0,
             frames: 0,
             ebu: EbuR128::new(2, RATE, Mode::I | Mode::LRA | Mode::TRUE_PEAK)?,
@@ -114,7 +119,7 @@ impl TrackMeter {
             for (c, &s) in f.iter().enumerate() {
                 let x = f64::from(s) / 32768.0;
                 self.dr[c].add(x);
-                self.sum_sq += x * x;
+                self.sum_sq[c] += x * x;
                 self.peak = self.peak.max(x.abs());
             }
         }
@@ -125,20 +130,26 @@ impl TrackMeter {
 
     fn finish(self) -> anyhow::Result<(TrackLoudness, EbuR128)> {
         let [l, r] = self.dr;
-        let dr = match (l.finish(), r.finish()) {
+        let (dl, dr_r) = (l.finish(), r.finish());
+        let dr = match (dl, dr_r) {
             (Some(a), Some(b)) => (a + b) / 2.0,
             (Some(a), None) | (None, Some(a)) => a,
             (None, None) => 0.0,
         };
         let db = |x: f64| if x > 0.0 { 20.0 * x.log10() } else { f64::NEG_INFINITY };
-        let rms = if self.frames > 0 { (self.sum_sq / (2 * self.frames) as f64).sqrt() } else { 0.0 };
+        let frames = self.frames.max(1) as f64;
+        // ×2 onder de wortel: sinusreferentie, net als de DR Meter.
+        let rms_ch = self.sum_sq.map(|s| db((2.0 * s / frames).sqrt()));
+        let rms = (2.0 * (self.sum_sq[0] + self.sum_sq[1]) / (2.0 * frames)).sqrt();
         let tp = self.ebu.true_peak(0)?.max(self.ebu.true_peak(1)?);
         let t = TrackLoudness {
             number: self.number,
             dr: dr.round() as u32,
             dr_exact: dr,
+            dr_ch: [dl.unwrap_or(0.0), dr_r.unwrap_or(0.0)],
             peak_db: db(self.peak),
             rms_db: db(rms),
+            rms_ch_db: rms_ch,
             lufs: self.ebu.loudness_global()?,
             lra: self.ebu.loudness_range()?,
             true_peak_db: db(tp),
@@ -181,19 +192,24 @@ fn num(x: f64) -> String {
 pub fn dr_text(d: &DiscLoudness, title: &str) -> String {
     let mut s = String::new();
     s.push_str(&format!("CD-Ripper – Dynamic Range (DR14-methode)\r\n{title}\r\n\r\n"));
-    s.push_str("DR         Piek         RMS     Duur  Track\r\n");
-    s.push_str("------------------------------------------------\r\n");
+    let line = "------------------------------------------------------------------------------------------------\r\n";
+    s.push_str("DR         Piek          RMS      Duur  Track    DR (FL)    DR (FR)       RMS (FL)       RMS (FR)\r\n");
+    s.push_str(line);
     for t in &d.tracks {
         let dr = if t.dr > 0 { format!("DR{}", t.dr) } else { "–".into() };
         s.push_str(&format!(
-            "{dr:<6} {:>8} dB {:>8} dB {:>7}  {:02}\r\n",
+            "{dr:<6} {:>7} dBFS {:>7} dBFS {:>6}  {:02}    {:>6} dB  {:>6} dB  {:>7} dBFS  {:>7} dBFS\r\n",
             num(t.peak_db),
             num(t.rms_db),
             mmss(t.seconds),
-            t.number
+            t.number,
+            num(t.dr_ch[0]),
+            num(t.dr_ch[1]),
+            num(t.rms_ch_db[0]),
+            num(t.rms_ch_db[1]),
         ));
     }
-    s.push_str("------------------------------------------------\r\n");
+    s.push_str(line);
     s.push_str(&format!("Aantal tracks:  {}\r\n", d.tracks.len()));
     s.push_str(&format!("DR van de cd:   DR{}\r\n", d.dr));
     s.push_str("\r\nDR = verschil tussen de piek en het luidste deel van de muziek. Hoger is dynamischer;\r\nonder DR8 is meestal sterk gecomprimeerd (loudness war).\r\n");
@@ -252,6 +268,9 @@ mod tests {
         // 1 kHz sinus op -6 dBFS in beide kanalen: ongeveer -6 + 3 - 3,0 = ~ -6 LUFS (stereo telt op).
         assert!((t.lufs - (-6.0)).abs() < 0.6, "lufs {}", t.lufs);
         assert!((t.peak_db - (-6.02)).abs() < 0.05);
+        // Sinusreferentie: RMS gelijk aan de piek.
+        assert!((t.rms_db - t.peak_db).abs() < 0.05, "rms {}", t.rms_db);
+        assert!((t.rms_ch_db[0] - t.peak_db).abs() < 0.05);
     }
 
     #[test]
