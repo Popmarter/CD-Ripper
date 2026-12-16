@@ -8,6 +8,7 @@ pub mod discogs;
 pub mod drive;
 pub mod flac;
 pub mod history;
+pub mod loudness;
 pub mod musicbrainz;
 pub mod offsets;
 pub mod pipeline;

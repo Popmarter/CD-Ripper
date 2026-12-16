@@ -44,9 +44,37 @@ struct Pending {
     result: RipResult,
 }
 
+/// Eén ripproces: een album van één of meer cd's.
+#[derive(Clone, Serialize)]
+struct Project {
+    /// Tijdstempel van het begin, ook de mapnaam bij meer cd's.
+    id: String,
+    discs: u32,
+    /// Geripte cd's, in volgorde.
+    ripped: Vec<RippedDisc>,
+}
+
+#[derive(Clone, Serialize)]
+struct RippedDisc {
+    cddb: String,
+    accurate: bool,
+    image_dir: PathBuf,
+    tracks_dir: PathBuf,
+}
+
+impl Project {
+    fn next_disc(&self) -> u32 {
+        self.ripped.len() as u32 + 1
+    }
+    fn done(&self) -> bool {
+        self.ripped.len() as u32 >= self.discs
+    }
+}
+
 #[derive(Default)]
 struct AppState {
     disc: Mutex<Option<DiscInfo>>,
+    project: Mutex<Option<Project>>,
     pending: Mutex<Option<Pending>>,
     search: Mutex<Search>,
     busy: AtomicBool,
@@ -141,8 +169,18 @@ struct Progress {
 }
 
 /// Tijdelijke mapnaam voor een nieuwe rip, tot de uitgave gekozen is.
-fn new_rip_dirs(settings: &Settings, info: &DiscInfo, stamp: &str) -> (PathBuf, PathBuf) {
-    let (img, trk) = (PathBuf::from(&settings.image_dir), PathBuf::from(&settings.tracks_dir));
+/// Bij een project van meer cd's: `<project> - N cd's/CD<n>`.
+fn new_rip_dirs(settings: &Settings, info: &DiscInfo, stamp: &str, project: &Project) -> (PathBuf, PathBuf) {
+    let (mut img, mut trk) = (PathBuf::from(&settings.image_dir), PathBuf::from(&settings.tracks_dir));
+    if project.discs > 1 {
+        let folder = format!("{} - {} cd's", project.id, project.discs);
+        let cd = format!("CD{}", project.next_disc());
+        img = img.join(&folder);
+        trk = trk.join(&folder);
+        if !img.join(&cd).exists() && !trk.join(&cd).exists() {
+            return (img.join(&cd), trk.join(&cd));
+        }
+    }
     let mut name = format!("{stamp} - {:08X}", info.ids.cddb);
     let mut n = 2;
     while img.join(&name).exists() || trk.join(&name).exists() {
@@ -162,9 +200,64 @@ fn verification(r: &RipResult) -> String {
 }
 
 /// Start de rip op de achtergrond; voortgang via events.
+/// Begint een nieuw project (album) van `discs` cd's.
+#[tauri::command]
+fn new_project(state: State<'_, AppState>, discs: u32) -> Res<Project> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("Er loopt al een rip.".into());
+    }
+    if !(1..=20).contains(&discs) {
+        return Err("Kies 1 tot 20 cd's.".into());
+    }
+    let p = Project { id: chrono::Local::now().format("%Y-%m-%d %H.%M").to_string(), discs, ripped: Vec::new() };
+    *state.project.lock().unwrap() = Some(p.clone());
+    Ok(p)
+}
+
+/// Het lopende project, als er nog cd's van geript moeten worden.
+#[tauri::command]
+fn project_status(state: State<'_, AppState>) -> Option<Project> {
+    state.project.lock().unwrap().clone().filter(|p| !p.done())
+}
+
+/// Stopt het lopende project (de geripte cd's blijven staan).
+#[tauri::command]
+fn cancel_project(state: State<'_, AppState>) -> Res<()> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("Er loopt nog een rip.".into());
+    }
+    *state.project.lock().unwrap() = None;
+    Ok(())
+}
+
+#[derive(Clone, Serialize)]
+struct RipDone {
+    result: RipResult,
+    disc: u32,
+    discs: u32,
+    /// `true` als de lade na de rip open is gegaan.
+    ejected: bool,
+}
+
 #[tauri::command]
 fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -> Res<()> {
     let info = state.disc.lock().unwrap().clone().ok_or("Lees eerst de cd in.")?;
+    let project = state
+        .project
+        .lock()
+        .unwrap()
+        .clone()
+        .filter(|p| !p.done())
+        .ok_or("Geef eerst aan hoeveel cd's het album heeft.")?;
+    let cddb = format!("{:08X}", info.ids.cddb);
+    if let Some(i) = project.ripped.iter().position(|d| d.cddb == cddb) {
+        return Err(format!(
+            "Deze cd is al geript als cd {} van dit project. Plaats cd {} van {}.",
+            i + 1,
+            project.next_disc(),
+            project.discs
+        ));
+    }
     if state.busy.swap(true, Ordering::SeqCst) {
         return Err("Er loopt al een rip.".into());
     }
@@ -174,8 +267,9 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
     std::thread::spawn(move || {
         let now = chrono::Local::now();
         let stamp = now.format("%Y-%m-%d %H.%M").to_string();
-        let (image_dir, tracks_dir) = new_rip_dirs(&settings, &info, &stamp);
-        let result = (|| -> anyhow::Result<RipResult> {
+        let (image_dir, tracks_dir) = new_rip_dirs(&settings, &info, &stamp, &project);
+        let (disc_no, discs) = (project.next_disc(), project.discs);
+        let result = (|| -> anyhow::Result<(RipResult, Box<dyn drive::CdDrive + Send>)> {
             let mut d = drive::open(&drive_letter)?;
             let opts = RipOptions { cancel: Some(cancel), ..Default::default() };
             let mut last = (String::new(), u64::MAX);
@@ -186,12 +280,16 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
                     let _ = app.emit("rip-progress", Progress { stage: stage.into(), done, total });
                 }
             };
-            pipeline::rip(d.as_mut(), &info, &image_dir, &tracks_dir, &opts, &mut progress)
+            let r = pipeline::rip(d.as_mut(), &info, &image_dir, &tracks_dir, &opts, &mut progress)?;
+            Ok((r, d))
         })();
         let state = app.state::<AppState>();
         state.busy.store(false, Ordering::SeqCst);
         match result {
-            Ok(r) => {
+            Ok((r, mut d)) => {
+                // Lade open: de cd kan eruit (en naar de scanner).
+                let ejected = d.eject().is_ok();
+                drop(d);
                 let id = now.format("%Y%m%d%H%M%S").to_string();
                 if let Ok(p) = history_path(&app) {
                     let _ = history::upsert(
@@ -199,7 +297,11 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
                         history::Entry {
                             id: id.clone(),
                             date: now.format("%d-%m-%Y %H:%M").to_string(),
-                            album: format!("Onbekende cd ({:08X})", info.ids.cddb),
+                            album: if discs > 1 {
+                                format!("Onbekende cd ({:08X}), cd {disc_no} van {discs}", info.ids.cddb)
+                            } else {
+                                format!("Onbekende cd ({:08X})", info.ids.cddb)
+                            },
                             tracks: r.tracks.len(),
                             accurate: r.accurate,
                             suspicious: r.suspicious,
@@ -207,13 +309,28 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
                             disc_crc: r.disc_crc.clone(),
                             image_dir: r.image_dir.display().to_string(),
                             tracks_dir: r.tracks_dir.display().to_string(),
+                            project: project.id.clone(),
+                            disc: disc_no,
+                            discs,
+                            dr: r.loudness.dr,
+                            lufs: r.loudness.lufs,
                             ..Default::default()
                         },
                     );
                 }
-                *state.pending.lock().unwrap() = Some(Pending { id, info: info.clone(), result: r.clone() });
+                if let Some(p) = state.project.lock().unwrap().as_mut().filter(|p| p.id == project.id) {
+                    p.ripped.push(RippedDisc {
+                        cddb,
+                        accurate: r.accurate,
+                        image_dir: r.image_dir.clone(),
+                        tracks_dir: r.tracks_dir.clone(),
+                    });
+                }
+                // Koppelen aan Discogs kan (nog) alleen bij een album van één cd.
+                *state.pending.lock().unwrap() =
+                    (discs == 1).then(|| Pending { id, info: info.clone(), result: r.clone() });
                 *state.search.lock().unwrap() = Search::default();
-                let _ = app.emit("rip-done", r);
+                let _ = app.emit("rip-done", RipDone { result: r, disc: disc_no, discs, ejected });
             }
             Err(e) => {
                 let cancelled = e.downcast_ref::<Cancelled>().is_some();
@@ -802,6 +919,8 @@ fn main() {
                 .text("rip", "&Rippen")
                 .text("eject", "&Lade openen")
                 .separator()
+                .text("cancel-project", "Project a&fbreken")
+                .separator()
                 .text("quit", "&Afsluiten")
                 .build()?;
             let view = SubmenuBuilder::new(h, "Bee&ld")
@@ -846,6 +965,9 @@ fn main() {
             rips,
             remove_rip,
             open_matrix,
+            new_project,
+            project_status,
+            cancel_project,
             mx_rip_status,
             mx_link_rip,
             mx_archive,

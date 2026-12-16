@@ -10,6 +10,7 @@ let saved = null; // na koppelen aan Discogs
 let ripping = false;
 let linkable = false; // rip wacht op een Discogs-keuze
 let variantList = null;
+let project = null; // lopend project: { id, discs, ripped: [...] }
 let selectedVariant = null;
 
 function esc(s) {
@@ -58,6 +59,7 @@ listen("menu", (e) => {
     case "view-rip": showPage("page-rip"); break;
     case "view-overview": showPage("page-overview"); break;
     case "settings": openSettings(); break;
+    case "cancel-project": cancelProject(); break;
     case "about": log("CD-Ripper – bitperfect rippen met AccurateRip, CTDB en Discogs."); break;
   }
 });
@@ -175,6 +177,12 @@ async function readDisc() {
     log(`Cd ingelezen: ${disc.tracks.length} tracks, ${dur(disc.sectors)}, offset ${fmtOffset(disc.offset)} (${disc.offset_source}).`);
     if (!disc.subchannel_ok) log("Let op: het subkanaal was niet volledig leesbaar; pauzes zijn mogelijk onbekend.");
     status("Gereed om te rippen");
+    reading = false;
+    updateButtons();
+    // Cd erin = rippen: bij een lopend project meteen, anders eerst vragen hoeveel cd's.
+    if (project) startRip();
+    else openProjectDialog();
+    return;
   } catch (e) {
     log(`Fout: ${e}`);
     status("Inlezen mislukt");
@@ -204,7 +212,6 @@ function renderDisc() {
 async function eject() {
   try {
     await invoke("eject", { driveLetter: $("drive").value });
-    clearAll();
     present = false;
     log("Lade geopend.");
   } catch (e) {
@@ -219,7 +226,6 @@ async function watchDrive() {
   if (!ripping && !reading && $("drive").value) {
     try {
       const now = await invoke("disc_present", { driveLetter: $("drive").value });
-      if (present === true && !now) clearAll();
       if (present === false && now) {
         log("Cd geplaatst.");
         readDisc();
@@ -235,6 +241,10 @@ $("btn-eject").onclick = eject;
 
 // --- Rippen ---
 async function startRip() {
+  if (!project) {
+    openProjectDialog();
+    return;
+  }
   if (linkable) log("Let op: de vorige rip is niet aan Discogs gekoppeld; hij staat als 'nog niet gekoppeld' in het overzicht.");
   linkable = false;
   lastResult = null;
@@ -243,7 +253,9 @@ async function startRip() {
   ripping = true;
   updateButtons();
   setProgress({ stage: "Starten", done: 0, total: 1 });
-  log("Rippen gestart (secure: twee volledige lezingen).");
+  log(project.discs > 1
+    ? `Rippen gestart: cd ${project.ripped.length + 1} van ${project.discs} (secure: twee volledige lezingen).`
+    : "Rippen gestart (secure: twee volledige lezingen).");
   try {
     await invoke("start_rip", { driveLetter: $("drive").value });
   } catch (e) {
@@ -284,7 +296,8 @@ function verdict(found, v) {
   return v.confidence > 0 ? `<span class="ok">Accuraat (${v.confidence})</span>` : `<span class="err">Niet accuraat</span>`;
 }
 
-function ripDone(r) {
+function ripDone(done) {
+  const r = done.result;
   ripping = false;
   lastStage = "";
   lastResult = r;
@@ -304,12 +317,85 @@ function ripDone(r) {
   if (r.accurate) log("Uitslag: alle tracks accuraat geript.");
   else if (r.suspicious) log(`Uitslag: ${r.suspicious} verdachte sector(en); rip mogelijk niet exact.`);
   else log("Uitslag: geen leesfouten, maar niet elke track is bevestigd.");
+  const L = r.loudness;
+  if (L) log(`Dynamiek: DR${L.dr}. Luidheid: ${L.lufs.toFixed(1)} LUFS, loudness range ${L.lra.toFixed(1)} LU, true peak ${L.true_peak_db.toFixed(1)} dBTP (dr.txt en lufs.txt).`);
   log(`Image, cue en logboek: ${r.image_dir}`);
   log(`Losse tracks: ${r.tracks_dir}`);
-  status(r.accurate ? "Accuraat geript" : "Geript, niet volledig bevestigd");
-  linkable = true;
+  if (done.ejected) {
+    present = false;
+    log("Lade geopend.");
+  }
+  const quality = r.accurate ? "Accuraat geript" : "Geript, niet volledig bevestigd";
+  if (done.disc < done.discs) {
+    linkable = false;
+    status(`${quality}: cd ${done.disc} van ${done.discs}. Leg cd ${done.disc + 1} erin.`);
+    log(`Leg cd ${done.disc + 1} van ${done.discs} in de lade; het rippen begint vanzelf.`);
+  } else if (done.discs > 1) {
+    linkable = false;
+    status(`${quality}. Alle ${done.discs} cd's van het album zijn geript.`);
+    log(`Album klaar: ${done.discs} cd's geript. Scannen en koppelen aan Discogs komen in de volgende stap.`);
+  } else {
+    linkable = true;
+    status(`${quality}. Koppel aan Discogs met Zoeken of de Matrix Reader, of leg de volgende cd erin.`);
+  }
+  refreshProject();
   updateButtons();
-  startDiscogs();
+}
+
+// --- Project: een album van één of meer cd's ---
+async function refreshProject() {
+  project = await invoke("project_status").catch(() => null);
+  $("project-info").textContent = project
+    ? `– album van ${project.discs} cd's, ${project.ripped.length ? `${project.ripped.length} geript, ` : ""}nu cd ${project.ripped.length + 1}`
+    : "";
+}
+
+function openProjectDialog() {
+  if (ripping || !disc) return;
+  $("project-other").value = "";
+  $("project-dialog").classList.remove("hidden");
+  $("project-dialog").querySelector("[data-discs='1']").focus();
+}
+
+async function chooseDiscs(n) {
+  $("project-dialog").classList.add("hidden");
+  try {
+    project = await invoke("new_project", { discs: n });
+    log(n > 1 ? `Nieuw project: album van ${n} cd's.` : "Nieuw project: album van 1 cd.");
+    await refreshProject();
+    startRip();
+  } catch (e) {
+    log(`Fout: ${e}`);
+  }
+}
+
+for (const b of document.querySelectorAll("[data-discs]")) b.onclick = () => chooseDiscs(Number(b.dataset.discs));
+$("project-other-ok").onclick = () => {
+  const n = Number($("project-other").value);
+  if (n >= 1 && n <= 20) chooseDiscs(n);
+};
+$("project-cancel").onclick = () => {
+  $("project-dialog").classList.add("hidden");
+  status("Niet geript. Kies Rippen om alsnog te beginnen.");
+};
+
+async function cancelProject() {
+  if (!project) {
+    log("Er loopt geen project.");
+    return;
+  }
+  const ok = await window.__TAURI__.dialog.ask(
+    `Het project (album van ${project.discs} cd's) afbreken?\nDe cd's die al geript zijn blijven staan.`,
+    { title: "Project afbreken", kind: "warning", okLabel: "Ja", cancelLabel: "Nee" },
+  );
+  if (!ok) return;
+  try {
+    await invoke("cancel_project");
+    log("Project afgebroken.");
+  } catch (e) {
+    log(`Fout: ${e}`);
+  }
+  refreshProject();
 }
 
 $("btn-ripLog").onclick = () => {
@@ -389,7 +475,8 @@ async function textSearch() {
   if (!linkable) return;
   const f = currentFilter();
   if (!$("ts-artist").value.trim() && !$("ts-title").value.trim() && !f.barcode && !f.catno) {
-    await applyFilter();
+    if (!variantList) await startDiscogs();
+    else await applyFilter();
     return;
   }
   status("Zoeken op Discogs…");
@@ -538,7 +625,8 @@ function renderOverview() {
       const rip = e.accurate ? `<span class="ok">Accuraat</span>` : e.suspicious ? `<span class="err">Leesfouten</span>` : `<span class="warn">Niet bevestigd</span>`;
       const dc = e.discogs_status === "gevonden" ? "Gevonden" : e.discogs_status === "niet gevonden" ? `<span class="warn">Niet gevonden</span>` : `<span class="err">Niet gekoppeld</span>`;
       return `<tr data-id="${esc(e.id)}" class="${e.id === ovSelected ? "sel" : ""}"><td>${esc(e.date)}</td><td>${esc(e.artist)}</td><td>${esc(e.album)}</td>
-        <td>${e.year || ""}</td><td class="mono">${esc(e.catno)}</td><td>${rip}</td><td>${esc(e.verification)}</td><td>${dc}</td><td>${esc(e.discogs_folder)}</td></tr>`;
+        <td>${e.year || ""}</td><td class="mono">${esc(e.catno)}</td><td>${e.discs > 1 ? `${e.disc}/${e.discs}` : ""}</td>
+        <td>${e.dr ? `DR${e.dr}` : ""}</td><td>${e.dr ? e.lufs.toFixed(1) : ""}</td><td>${rip}</td><td>${esc(e.verification)}</td><td>${dc}</td><td>${esc(e.discogs_folder)}</td></tr>`;
     })
     .join("");
   for (const tr of document.querySelectorAll("#ov-rows tr")) {
@@ -584,7 +672,8 @@ listen("rip-progress", (e) => setProgress(e.payload));
 listen("rip-done", (e) => ripDone(e.payload));
 listen("rip-failed", (e) => ripFailed(e.payload));
 
-loadSettings().then(() => {
+loadSettings().then(async () => {
+  await refreshProject();
   log("CD-Ripper gestart. Plaats een cd en kies Inlezen.");
   if (!settings.discogs_token) log("Tip: vul je Discogs-token in via Opties > Instellingen.");
   updateButtons();

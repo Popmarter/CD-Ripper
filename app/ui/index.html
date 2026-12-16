@@ -9,7 +9,7 @@
   <!-- ============ Rippen ============ -->
   <div id="page-rip" class="page">
     <fieldset>
-      <legend>Cd</legend>
+      <legend>Cd <span id="project-info"></span></legend>
       <div class="row" style="align-items:flex-start">
         <div class="grow form-3" style="grid-template-columns:auto 1fr auto 1fr auto 1fr">
           <label for="drive">Station:</label><select id="drive"></select>
@@ -102,7 +102,7 @@
       </div>
       <div class="list" style="flex:1">
         <table>
-          <thead><tr><th>Datum</th><th>Artiest</th><th>Album</th><th>Jaar</th><th>Cat.nr.</th><th>Rip</th><th>Controle</th><th>Discogs</th><th>Collectiemap</th></tr></thead>
+          <thead><tr><th>Datum</th><th>Artiest</th><th>Album</th><th>Jaar</th><th>Cat.nr.</th><th>Cd</th><th>DR</th><th>LUFS</th><th>Rip</th><th>Controle</th><th>Discogs</th><th>Collectiemap</th></tr></thead>
           <tbody id="ov-rows"></tbody>
         </table>
       </div>
@@ -112,6 +112,28 @@
   <div class="statusbar">
     <span id="status-main" class="grow">Gereed</span>
     <span id="status-count"></span>
+  </div>
+
+  <!-- ============ Nieuw project ============ -->
+  <div id="project-dialog" class="modal hidden">
+    <div class="dialog" style="width:420px">
+      <div class="dialog-title">Nieuw project</div>
+      <div class="dialog-body">
+        <p>Uit hoeveel cd's bestaat dit album?</p>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button data-discs="1" class="default">1 cd</button>
+          <button data-discs="2">2 cd's</button>
+          <button data-discs="3">3 cd's</button>
+          <button data-discs="4">4 cd's</button>
+          <label style="margin-left:8px">Anders: <input id="project-other" type="number" min="1" max="20" style="width:50px"></label>
+          <button id="project-other-ok">OK</button>
+        </div>
+        <p class="muted" style="margin-top:8px">Het rippen begint meteen. Na elke cd gaat de lade open; leg dan de volgende cd van het album erin.</p>
+      </div>
+      <div class="dialog-foot">
+        <button id="project-cancel">Annuleren</button>
+      </div>
+    </div>
   </div>
 
   <!-- ============ Instellingen ============ -->

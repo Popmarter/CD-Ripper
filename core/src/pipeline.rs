@@ -180,6 +180,8 @@ pub struct RipResult {
     pub accurate: bool,
     pub seconds: u64,
     pub log: String,
+    /// DR en LUFS (ook in dr.txt en lufs.txt).
+    pub loudness: crate::loudness::DiscLoudness,
 }
 
 /// Lezer over een stuk van het tussenbestand die meteen CRC32, de
@@ -223,6 +225,8 @@ pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
 /// Bestandsnamen van de image, de cue-sheet en het logboek.
 pub const IMAGE_FLAC: &str = "cd.flac";
 pub const IMAGE_CUE: &str = "cd.cue";
+pub const DR_TXT: &str = "dr.txt";
+pub const LUFS_TXT: &str = "lufs.txt";
 pub const IMAGE_LOG: &str = "cd.log";
 
 /// Ript de cd: eerst de image (één FLAC van de hele cd) met cue-sheet en
@@ -330,6 +334,31 @@ fn rip_inner(
     }
     progress("Tracks schrijven", n as u64, n as u64);
 
+    // 3. Dynamiek (DR) en luidheid (LUFS) per track en van de hele cd.
+    let mut meters = Vec::new();
+    for (i, t) in info.tracks.iter().enumerate() {
+        opts_cancel(&opts)?;
+        progress("DR en LUFS meten", i as u64, n as u64);
+        let s0 = sample_of(t.start_lba);
+        let s1 = if i + 1 < n { sample_of(info.tracks[i + 1].start_lba) } else { total_samples };
+        seek(&mut raw, &layout, s0)?;
+        let mut m = crate::loudness::TrackMeter::new(t.number)?;
+        let mut left = ((s1 - s0) * 4) as usize;
+        let mut buf = vec![0u8; 1 << 20];
+        let mut samples = Vec::with_capacity(buf.len() / 2);
+        while left > 0 {
+            let chunk = left.min(buf.len());
+            raw.read_exact(&mut buf[..chunk])?;
+            samples.clear();
+            samples.extend(buf[..chunk].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+            m.add(&samples)?;
+            left -= chunk;
+        }
+        meters.push(m);
+    }
+    let loudness = crate::loudness::finish(meters)?;
+    progress("DR en LUFS meten", n as u64, n as u64);
+
     let (ar_status, ar_found, verdicts) = match &ar_lookup {
         Ok(Some(p)) if !p.is_empty() => ("gevonden".to_string(), true, accuraterip::verify(p, &crcs)),
         Ok(_) => ("niet in de database".to_string(), false, vec![TrackVerdict::default(); n]),
@@ -379,9 +408,15 @@ fn rip_inner(
         accurate,
         seconds: started.elapsed().as_secs(),
         log: String::new(),
+        loudness,
     };
     res.log = log_text(info, &report, &res, &crcs);
     std::fs::write(image_dir.join(IMAGE_LOG), &res.log)?;
+    let title = format!("Cd {:08X}, {} tracks", info.ids.cddb, n);
+    for dir in [image_dir, tracks_dir] {
+        std::fs::write(dir.join(DR_TXT), crate::loudness::dr_text(&res.loudness, &title))?;
+        std::fs::write(dir.join(LUFS_TXT), crate::loudness::lufs_text(&res.loudness, &title))?;
+    }
     Ok(res)
 }
 

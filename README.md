@@ -14,6 +14,19 @@ Windows-app die een audio-cd bitperfect ript, net zo zorgvuldig als EAC.
 Volgende stappen: CTDB, taggen en mapstructuur via Discogs, Discogs-collectie,
 volledig automatisch met de lade en dubbel-cd's.
 
+## Werkwijze (vanaf 0.6.0): een project per album
+
+1. Cd erin: de app leest hem in en vraagt hoeveel cd's het album heeft.
+2. Het rippen begint meteen: één image per cd (FLAC + cue + logboek), daarna de losse tracks.
+3. DR (DR14-methode, zoals de TT DR Meter) en luidheid (EBU R128: LUFS, loudness range, true peak)
+   worden gemeten en staan in `dr.txt` en `lufs.txt`, bij de image en bij de tracks.
+4. De lade gaat open. Bij een album van meer cd's legt je de volgende erin en die wordt meteen geript
+   (map `<project> - N cd's/CD1`, `CD2`, …). Dezelfde cd twee keer wordt herkend en geweigerd.
+5. Bestand > Project afbreken stopt een album halverwege; geripte cd's blijven staan.
+
+Het plan voor de volgende fasen (interne scanfunctie, lokaal codes lezen, cd-pagina) staat in de
+projectmap. Koppelen aan Discogs werkt voorlopig alleen voor albums van één cd.
+
 ## Matrix Reader (vanaf 0.5.0)
 
 Ingebouwd venster (Beeld > Matrix Reader, of de knop *Matrix Reader…* bij Discogs) dat de

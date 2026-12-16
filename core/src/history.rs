@@ -26,6 +26,14 @@ pub struct Entry {
     pub discogs_status: String,
     pub discogs_release: u64,
     pub discogs_folder: String,
+    /// Project (album) waar deze cd bij hoort; leeg bij oude rips.
+    pub project: String,
+    /// Cd-nummer binnen het project en het aantal cd's (0 = onbekend).
+    pub disc: u32,
+    pub discs: u32,
+    /// DR van de cd (0 = niet gemeten) en luidheid in LUFS.
+    pub dr: u32,
+    pub lufs: f64,
 }
 
 pub fn load(path: &Path) -> Vec<Entry> {
