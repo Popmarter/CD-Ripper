@@ -213,8 +213,8 @@ function confirmCodes(reads) {
   return out;
 }
 
-/** Labelkant: in vier standen lezen (tekst staat vaak op zijn kant), dan de stand
- *  met de meeste gelezen velden nog eens op hogere resolutie. Een waarde geldt als
+/** Labelkant: rechtgezet lezen (beide kanten op, want op zijn kop is niet te zien
+ *  zonder te lezen), dan de beste stand nog eens op hogere resolutie. Een waarde geldt als
  *  feit als minstens twee lezingen precies gelijk zijn; anders onbevestigd. */
 async function readLabelSide(path, onPart) {
   const d = await loadDisc(path);
@@ -231,7 +231,13 @@ async function readLabelSide(path, onPart) {
         lastErr = String(e);
       }
     };
-    for (const [i, rot] of [0, 90, 180, 270].entries()) {
+    // Eerst de richting van de tekstregels bepalen (zonder AI) en het label rechtzetten:
+    // dan blijft alleen de vraag of het op zijn kop staat (twee lezingen). Is de richting
+    // niet duidelijk, dan in vier standen.
+    const t = labelTextAngle(d.bmp, d.pxPerMm, d.x, d.y);
+    const rots = t.strength >= 1.15 ? [-t.angle, 180 - t.angle] : [0, 90, 180, 270];
+    log(t.strength >= 1.15 ? `Labelkant: tekst staat ${t.angle.toFixed(1)}° gedraaid, wordt rechtgezet.` : "Labelkant: richting van de tekst niet duidelijk, lezen in vier standen.");
+    for (const [i, rot] of rots.entries()) {
       onPart && onPart(i);
       await ask(rot, 800);
     }

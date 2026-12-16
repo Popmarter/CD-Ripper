@@ -327,3 +327,53 @@ function ringStrips(bmp, pxPerMm, cx, cy, maxW = 1200, offsetDeg = 0) {
   }
   return out;
 }
+
+// Direction of the printed text lines on the label side, without AI: edge points of the
+// label (ring 24–57 mm, outside the hub) projected onto a line at each angle; where the
+// text lines line up, the projection is most peaked. Returns the clockwise screen angle
+// (0..180) of the lines and how distinct the best angle is (best / median score).
+function labelTextAngle(bmp, pxPerMm, cx, cy) {
+  const W = 800, half = (CD_GEOM.outerR + 1.5) * pxPerMm, mm = W / (2 * (CD_GEOM.outerR + 1.5));
+  const c = document.createElement("canvas"); c.width = c.height = W;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, W);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bmp, cx - half, cy - half, 2 * half, 2 * half, 0, 0, W, W);
+  const d = ctx.getImageData(0, 0, W, W).data;
+  const g = new Float32Array(W * W);
+  for (let i = 0; i < W * W; i++) g[i] = d[4 * i] * 0.3 + d[4 * i + 1] * 0.59 + d[4 * i + 2] * 0.11;
+  const pts = [], mags = [];
+  const m = W / 2;
+  for (let y = 1; y < W - 1; y++) {
+    for (let x = 1; x < W - 1; x++) {
+      const r = Math.hypot(x - m, y - m) / mm;
+      if (r < 24 || r > 57) continue;
+      const i = y * W + x;
+      const v = Math.hypot(g[i + 1] - g[i - 1], g[i + W] - g[i - W]);
+      mags.push(v);
+      pts.push(x - m, y - m, v);
+    }
+  }
+  const thr = [...mags].sort((a, b) => a - b)[Math.floor(mags.length * 0.9)];
+  const X = [], Y = [], V = [];
+  for (let k = 0; k < pts.length; k += 3) if (pts[k + 2] > thr) { X.push(pts[k]); Y.push(pts[k + 1]); V.push(pts[k + 2]); }
+  const bins = new Float64Array(Math.ceil((2 * W) / 1.5));
+  const score = (deg) => {
+    const t = (deg * Math.PI) / 180, s = Math.sin(t), co = Math.cos(t);
+    bins.fill(0);
+    for (let k = 0; k < X.length; k++) bins[Math.floor((-X[k] * s + Y[k] * co + W) / 1.5)] += V[k];
+    let e = 0;
+    for (const b of bins) e += b * b;
+    return e;
+  };
+  const coarse = [];
+  for (let a = 0; a < 180; a += 1) coarse.push([score(a), a]);
+  const sorted = coarse.map((x) => x[0]).sort((a, b) => a - b);
+  let [best, angle] = coarse.reduce((a, b) => (b[0] > a[0] ? b : a));
+  const a0 = angle;
+  for (let k = -10; k <= 10; k++) {
+    const sc = score(a0 + k / 10);
+    if (sc > best) { best = sc; angle = a0 + k / 10; }
+  }
+  return { angle: (angle + 180) % 180, strength: best / sorted[Math.floor(sorted.length / 2)] };
+}
