@@ -9,6 +9,7 @@ const cdFacts = {};
 const cdInfo = {};
 let cdShown = 0;
 let cdBusy = false;
+let showOther = false; // andere albums (andere artiest/titel dan het label) uitgeklapt
 
 // ---------------------------------------------------------------- Voortgang
 /** Voortgangsbalk in stappen. Een stap zonder eigen voortgang (scanner,
@@ -383,13 +384,36 @@ function activeCodes(codes, mcn) {
   return active;
 }
 
+/** Verminkte varianten van dezelfde code (onbevestigde lezingen die op een andere lezing
+ *  lijken) samenvoegen tot één rij: de bevestigde code, of anders de langste lezing. */
+function collapseVariants(codes) {
+  const out = [], sims = (a, b) => containsSimilarity(fuzzyNorm(a).slice(0, 12), fuzzyNorm(b)) >= 0.6 || containsSimilarity(fuzzyNorm(b).slice(0, 12), fuzzyNorm(a)) >= 0.6;
+  const matrix = codes.filter((c) => c.type === "matrix" || (c.type === "mastering_sid" && /\d/.test(c.text) === false && c.unconfirmed));
+  const sorted = [...codes].sort((a, b) => (a.unconfirmed ? 1 : 0) - (b.unconfirmed ? 1 : 0) || norm(b.text).length - norm(a.text).length);
+  for (const c of sorted) {
+    if (c.unconfirmed && c.type === "matrix") {
+      const host = out.find((o) => o.type === "matrix" && sims(o.text, c.text));
+      if (host) { host.variants = (host.variants || 0) + 1; log(`Afwijkende lezing samengevoegd met "${host.text}": ${c.text}`); continue; }
+    }
+    out.push({ ...c });
+  }
+  for (const o of out) if (o.variants) o.source += ` (+${o.variants} afwijkende lezing${o.variants > 1 ? "en" : ""}, zie logboek)`;
+  // Volgorde zoals eerder: in de oorspronkelijke volgorde van de codes.
+  return codes.filter((c) => out.some((o) => o.text === c.text && o.type === c.type)).map((c) => out.find((o) => o.text === c.text && o.type === c.type));
+}
+
 /** Uitgaven die (bijna) gelijk bovenaan staan. */
+const matrixHit = (x) => (x.details || []).some((m) => m.code.type === "matrix" && !m.absent && m.sim >= 0.95);
+/** Sorteren op score; bij gelijke score eerst de uitgave waarvan de matrixcode klopt. */
+function sortResults(results) {
+  results.sort((a, b) => (a.otherAlbum ? 1 : 0) - (b.otherAlbum ? 1 : 0) || b.score - a.score || (matrixHit(b) ? 1 : 0) - (matrixHit(a) ? 1 : 0) || (b.ripHint ? 1 : 0) - (a.ripHint ? 1 : 0));
+}
+
 function tiedResults(results) {
   const top = results[0];
   if (!top || top.score < 50) return [];
   // Een uitgave waarvan de matrixcode echt klopt, staat niet gelijk met een uitgave waarvan
   // Discogs geen matrixcode kent (die krijgt alleen een kanttekening, zie hieronder).
-  const matrixHit = (x) => (x.details || []).some((m) => m.code.type === "matrix" && !m.absent && m.sim >= 0.95);
   return results.filter((x) => top.score - x.score <= 5 && matrixHit(x) === matrixHit(top));
 }
 
@@ -399,6 +423,7 @@ function applyTie(info) {
   const tied = tiedResults(info.results);
   if (tied.length > 1) {
     for (const x of tied) { x.tie = tied.length; x.score = Math.min(x.score, 60); }
+    sortResults(info.results);
     const lands = [...new Set(tied.map((x) => x.rel.country).filter(Boolean))].join(", ");
     info.doubts.push(`${tied.length} uitgaven van dit album komen even goed overeen (${lands}). Wat ze onderscheidt is meestal de matrixcode op de speelkant: scan die eventueel opnieuw, of vergelijk zelf met Discogs.`);
   }
@@ -463,7 +488,7 @@ function rescore(results, codes, mcn) {
     delete x.tie;
     Object.assign(x, scoreRelease(x.rel, active));
   }
-  results.sort((a, b) => b.score - a.score || (b.ripHint ? 1 : 0) - (a.ripHint ? 1 : 0));
+  sortResults(results);
 }
 
 async function findReleases(codes, ripCands, onStatus, mcn) {
@@ -540,7 +565,7 @@ async function findReleases(codes, ripCands, onStatus, mcn) {
       // één uitgave die niet laadt, slaan we over
     }
   }
-  out.sort((a, b) => b.score - a.score || (b.ripHint ? 1 : 0) - (a.ripHint ? 1 : 0));
+  sortResults(out);
   return out;
 }
 
@@ -618,9 +643,15 @@ function renderCd(k = cdShown) {
   $("cd-summary").textContent = summaryText(f, info, best, plant);
   $("cd-doubts").innerHTML = (info.doubts || []).map((t) => `<div class="err" style="margin-bottom:4px">⚠ ${esc(t)}</div>`).join("");
   const linkable = !!r && f.discs === 1 && !info.linked;
-  $("cd-cands").innerHTML = info.results
-    .filter((x, i) => x.score >= 15 || x.ripHint || i < 3)
-    .map((x) => {
+  // Uitgaven van een ander album (artiest of titel klopt niet met het label) staan
+  // ingeklapt onder één regel; ze zijn alleen ter controle.
+  const same = info.results.filter((x) => !x.otherAlbum);
+  const other = info.results.filter((x) => x.otherAlbum);
+  const shown = (same.length ? same : other).filter((x, i) => x.score >= 15 || x.ripHint || i < 3);
+  const otherRow = same.length && other.length
+    ? `<tr><td colspan="4"><a href="#" data-other="1" class="muted">${showOther ? "▾" : "▸"} ${other.length} uitgave${other.length > 1 ? "n" : ""} van een ander album (andere artiest of titel dan op het label) ${showOther ? "verbergen" : "tonen"}</a></td></tr>`
+    : "";
+  const row = (x) => {
       const rel = x.rel;
       const why = [
         ...(x.details || []).filter((m) => !m.info && m.sim >= 0.95).map((m) => `✓ ${m.code.text}`),
@@ -630,9 +661,9 @@ function renderCd(k = cdShown) {
         x.tie ? `= gelijk met ${x.tie - 1} andere` : "",
       ].filter(Boolean).join(" · ");
       const btn = info.linked === rel.id ? "✓ gekoppeld" : linkable ? `<button data-link="${rel.id}">Dit is mijn cd</button>` : "";
-      return `<tr><td class="num"><b>${x.score}%</b></td><td><a href="#" data-open="${rel.id}">${esc(relArtist(rel))} – ${esc(rel.title)}</a><br><span class="muted">${esc(relLabel(rel))} · ${esc(rel.country || "?")} ${esc(rel.released || rel.year || "")}</span></td><td style="font-size:12px">${esc(why)}</td><td>${btn}</td></tr>`;
-    })
-    .join("") || `<tr><td colspan="4" class="muted">${info.state === "busy" ? "Zoeken…" : "Nog geen uitgaven gevonden."}</td></tr>`;
+      return `<tr${x.otherAlbum && same.length ? ' class="muted"' : ""}><td class="num"><b>${x.score}%</b></td><td><a href="#" data-open="${rel.id}">${esc(relArtist(rel))} – ${esc(rel.title)}</a><br><span class="muted">${esc(relLabel(rel))} · ${esc(rel.country || "?")} ${esc(rel.released || rel.year || "")}</span></td><td style="font-size:12px">${esc(why)}</td><td>${btn}</td></tr>`;
+  };
+  $("cd-cands").innerHTML = shown.map(row).join("") + otherRow + (showOther && same.length ? other.map(row).join("") : "") || `<tr><td colspan="4" class="muted">${info.state === "busy" ? "Zoeken…" : "Nog geen uitgaven gevonden."}</td></tr>`;
   // Tijdens lezen en zoeken geen andere acties: dat leidt af.
   $("cd-again").disabled = cdBusy;
   $("cd-next").disabled = cdBusy;
@@ -758,11 +789,14 @@ async function identifyDisc(k) {
     info.codes = confirmCodes(rr.reads);
     renderCd(k);
     if (sp.label) {
-      if (!info.codes.some((c) => c.type === "matrix" && !c.unconfirmed)) {
+      {
         try {
-          const [l] = await ringLines(sp.label, [{ pxPerMm: 22 }]);
-          l.tag = "l";
+          // De ring door het plastic van de labelkant: PaddleOCR altijd (snel), op twee
+          // schalen; het leesmodel alleen als er dan nog geen matrixcode vaststaat.
+          const [l, l2] = await ringLines(sp.label, [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }]);
+          l.tag = "l"; l2.tag = "m";
           await rr.paddle(l, "labelkant (ring)", false).catch(() => 0);
+          await rr.paddle(l2, "labelkant (ring)", false).catch(() => 0);
           if (!modelOk || hasMatrixIn(confirmCodes(rr.reads))) throw new Error("klaar");
           const views = (img, mirror) => (mirror ? [[img.mirrored, true], [img.mirroredTurned, true]] : [[img.plain, false], [img.turned, false]]);
           for (const [i, [img, m]] of [...views(l, false), ...views(l, true)].entries()) await rr.read(img, "labelkant (ring)", m, () => cdSteps.step("ring" + (i + 1)));
@@ -806,6 +840,7 @@ async function identifyDisc(k) {
       if (info.labelText.length) info.codes.push({ type: "labeltext", text: info.labelText.map((x) => x.text).join(" · "), lines: info.labelText.map((x) => x.text), big: [...info.labelText].filter((x) => /^[^\d]{3,}$/.test(x.text) && !/^(COMPACT|DISC|DIGITAL AUDIO|STEREO|MONO|ADD|DDD|AAD)$/i.test(x.text.trim()) && !/BIEM|GEMA|STEMRA|MCPS|SACEM|RIGHTS|MADE IN|INC\.?$|LTD/i.test(x.text)).sort((a, b) => b.box.h - a.box.h).slice(0, 2).sort((a, b) => a.box.y - b.box.y).map((x) => x.text), confidence: "high", source: "labelkant (PaddleOCR)" });
       renderCd(k);
     }
+    info.codes = collapseVariants(info.codes);
     if (!info.codes.some((c) => c.type === "matrix" && !c.unconfirmed)) info.doubts.push("Op de speelkant is geen matrixcode betrouwbaar (twee keer gelijk) gelezen. Scan de speelkant eventueel opnieuw.");
     if (info.codes.some((c) => c.unconfirmed)) info.doubts.push("Wat maar één keer gelezen is, staat als onbevestigd in de lijst. Het telt alleen mee als het precies op een uitgave staat.");
   } catch (e) {
@@ -843,10 +878,17 @@ async function identifyDisc(k) {
     if (top1 && top1.score >= 50 && !top1.tie) {
       const rel = top1.rel;
       const vals = { catno: (rel.labels || []).map((l) => l.catno), label_code: (rel.identifiers || []).filter((i) => /label code/i.test(i.type)).map((i) => i.value), artist: (rel.artists || []).map((a) => a.name.replace(/\s*\(\d+\)$/, "")), title: [rel.title] };
+      vals.matrix = (rel.identifiers || []).filter((i) => /matrix|runout/i.test(i.type)).map((i) => i.value);
       for (const c of info.codes) {
         if (!c.unconfirmed || !vals[c.type]) continue;
+        // Een matrixcode alleen bij precies dezelfde tekens (minstens 8), niet bij "bijna".
+        if (c.type === "matrix") {
+          if (norm(c.text).length >= 8 && vals.matrix.some((v) => norm(v).includes(norm(c.text)))) { c.unconfirmed = false; c.confidence = "high"; c.source += "; staat precies zo bij de uitgave op Discogs"; }
+          continue;
+        }
         if (vals[c.type].some((v) => sameText(v, c.text))) { c.unconfirmed = false; c.confidence = "high"; c.source += "; staat letterlijk zo bij de uitgave op Discogs"; }
       }
+      info.codes = collapseVariants(info.codes);
       const lt = info.codes.find((c) => c.type === "labeltext");
       for (const t of ["artist", "title"]) {
         if (!lt || info.codes.some((c) => c.type === t && !c.unconfirmed)) continue;
@@ -864,7 +906,7 @@ async function identifyDisc(k) {
       if (sib.length) {
         best.score = Math.min(best.score, 85);
         for (const x of sib) x.score = Math.min(x.score, 75);
-        info.results.sort((a, b) => b.score - a.score);
+        sortResults(info.results);
         info.doubts.push(`${sib.length} andere versie(s) met hetzelfde catalogusnummer hebben op Discogs geen matrixcode (${[...new Set(sib.map((x) => x.rel.country).filter(Boolean))].join(", ")}). Die zijn niet uit te sluiten; daarom niet hoger dan 85%.`);
       }
     }    if (top && top.score < 50) info.doubts.push("Geen uitgave komt sterk overeen met de codes.");
@@ -920,6 +962,12 @@ async function linkCd(id) {
 $("cd-cands").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-link]");
   if (b) return linkCd(Number(b.dataset.link));
+  const o = e.target.closest("a[data-other]");
+  if (o) {
+    e.preventDefault();
+    showOther = !showOther;
+    return renderCd();
+  }
   const a = e.target.closest("a[data-open]");
   if (a) {
     e.preventDefault();

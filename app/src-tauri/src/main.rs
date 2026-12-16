@@ -1006,14 +1006,15 @@ fn check_scan_path(state: &AppState, path: &Path) -> Res<()> {
     if ok { Ok(()) } else { Err("onbekend scanbestand".into()) }
 }
 
-/// Een scan als base64 (om te tonen en de kant te herkennen).
+/// Een scan als ruwe bytes (om te tonen, de kant te herkennen en de codes te lezen).
 #[tauri::command]
-async fn scan_read(state: State<'_, AppState>, path: String) -> Res<String> {
-    use base64::Engine as _;
+async fn scan_read(state: State<'_, AppState>, path: String) -> Res<tauri::ipc::Response> {
+    // Ruwe bytes (ArrayBuffer in de webview), geen base64: een 1200 dpi PNG is al gauw
+    // 45 MB, en als base64-tekst liep de app daarop vast.
     let p = PathBuf::from(&path);
     check_scan_path(&state, &p)?;
     let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// Legt vast welke scan de speelkant en welke de labelkant is

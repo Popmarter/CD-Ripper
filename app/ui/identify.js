@@ -160,21 +160,37 @@ function scoreRelease(release, codes) {
       continue;
     }
     if (c.type === "labeltext") {
-      // All text that PaddleOCR found on the label. Only rewards what is literally there
-      // (artist, title, catalogue number, label code of the release); never lowers a score.
+      // All text that PaddleOCR found on the label. Artist, title and catalogue number of the
+      // release must literally be on it; a different title (a compilation of the same artist)
+      // or another catalogue number weighs heavily against the release.
       const lines = c.lines || [];
-      const checks = [];
-      for (const a of release.artists || []) checks.push(["Artiest", a.name.replace(/\s*\(\d+\)$/, ""), 0.5]);
-      if (release.title) checks.push(["Titel", release.title, 0.5]);
-      if (!codes.some(o => o.type === "catno")) for (const cn of catnos) checks.push(["Catalogusnr.", cn, 2]);
-      for (const id of ids.filter(i => /label code/i.test(i.type))) checks.push(["Labelcode", id.value, 0.5]);
-      const seen = new Set();
-      for (const [what, val, w] of checks) {
-        if (seen.has(what) && what !== "Catalogusnr.") continue;
-        const found = inLabelText(lines, val);
-        if (found) seen.add(what);
+      const say = (what, val, found, w) => {
         details.push({ code: { ...c, text: val }, sim: found ? 1 : 0, matchedValue: found ? `${what} staat op het label: ${val}` : null, info: !found, absent: !found });
-        if (found) { total += w; got += w; confirmedTotal += w; }
+        total += w; confirmedTotal += w; if (found) got += w;
+      };
+      const artists = (release.artists || []).map(a => a.name.replace(/\s*\(\d+\)$/, ""));
+      const aHit = artists.find(a => /various/i.test(a) || inLabelText(lines, a));
+      say("Artiest", aHit || artists.join(", "), !!aHit, 0.5);
+      if (release.title) {
+        const tHit = inLabelText(lines, release.title);
+        say("Titel", release.title, tHit, 1);
+        if (!tHit && lines.length >= 3) mismatch.labelTitle = true;
+      }
+      const catLine = lines.some(l => /^[A-Z]{2,6}[\s-]?\d[\d\s.\/-]{3,}\d$/i.test(String(l).trim()));
+      if (catLine && catnos.length && !codes.some(o => o.type === "catno" && !o.unconfirmed)) {
+        const cHit = catnos.find(cn => inLabelText(lines, cn));
+        say("Catalogusnr.", cHit || catnos.join(" / "), !!cHit, 2);
+        if (!cHit) mismatch.catno = true;
+      }
+      for (const id of ids.filter(i => /label code/i.test(i.type))) if (inLabelText(lines, id.value)) say("Labelcode", id.value, true, 0.5);
+      // Track list: song titles printed on the label against the release's track list.
+      const tracks = (release.tracklist || []).filter(t => !t.type_ || t.type_ === "track").map(t => t.title).filter(t => norm(t).length >= 4);
+      const songLines = lines.filter(l => /^\s*\d{1,2}\s*[.)]/.test(String(l))).length;
+      if (tracks.length && songLines >= 3) {
+        const found = tracks.filter(t => inLabelText(lines, t)).length, frac = found / tracks.length;
+        details.push({ code: { ...c, text: `${found} van ${tracks.length} titels` }, sim: frac >= 0.5 ? 1 : 0, matchedValue: frac >= 0.5 ? `Tracklijst: ${found} van ${tracks.length} titels staan op het label` : null, info: frac < 0.5, absent: frac < 0.5 });
+        total += 2; confirmedTotal += 2; got += 2 * Math.min(1, frac / 0.8);
+        if (frac < 0.25) mismatch.labelTitle = true;
       }
       continue;
     }
@@ -233,10 +249,13 @@ function scoreRelease(release, codes) {
   // Contradictions from the printed label: another catalogue number, label code or artist means
   // another release, however well a (short) matrix number happens to match.
   if (mismatch.artist) score = Math.min(score, 25);
+  else if (mismatch.labelTitle) score = Math.min(score, 30);
   else if (mismatch.barcode) score = Math.min(score, 40);
   else if (mismatch.catno || mismatch.label_code) score = Math.min(score, 55);
   else if (mismatch.title) score = Math.min(score, 70);
-  return { score, details, tokens, exact };
+  // Ander album dan op het label staat (andere artiest of titel): niet in de gewone lijst.
+  const otherAlbum = !!(mismatch.artist || mismatch.labelTitle || mismatch.title);
+  return { score, details, tokens, exact, otherAlbum };
 }
 
 // Tokens worth checking in a matrix code: 4+ characters with at least one digit.

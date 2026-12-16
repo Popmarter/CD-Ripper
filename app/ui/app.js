@@ -578,10 +578,28 @@ async function drawScanPreviews(cur, st) {
 }
 
 /** Laadt een scan, zoekt de cd en meet hoe "bedrukt" hij is. */
-async function loadScan(path) {
-  const b64 = await invoke("scan_read", { path });
-  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  return { bytes, bmp: await createImageBitmap(new Blob([bytes])) };
+/** Laadt een scanbestand. maxSide > 0: het beeld verkleind tot die maat (scale geeft de
+ *  factor), voor snelle stappen als kant herkennen en voorbeelden. */
+async function loadScan(path, maxSide = 0) {
+  const raw = await invoke("scan_read", { path });
+  let bytes;
+  if (typeof raw === "string") {
+    const s = atob(raw);
+    bytes = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+  } else bytes = new Uint8Array(raw);
+  let bmp = await createImageBitmap(new Blob([bytes]));
+  let scale = 1;
+  const big = Math.max(bmp.width, bmp.height);
+  if (maxSide && big > maxSide) {
+    scale = maxSide / big;
+    const small = await createImageBitmap(bmp, {
+      resizeWidth: Math.round(bmp.width * scale), resizeHeight: Math.round(bmp.height * scale), resizeQuality: "high",
+    });
+    bmp.close();
+    bmp = small;
+  }
+  return { bytes, bmp, scale };
 }
 
 /** Overzichtsscan van de hele glasplaat; geeft het gebied (mm) rond de cd terug. */
@@ -609,11 +627,12 @@ async function findDiscOnGlass() {
 }
 
 async function analyseScan(path, dpi) {
-  const { bytes, bmp } = await loadScan(path);
+  // Verkleind (max. 2000 px): kant herkennen en het voorbeeld hebben geen 1200 dpi nodig.
+  const { bytes, bmp, scale } = await loadScan(path, 2000);
   try {
     const fileDpi = readDpi(bytes);
     const useDpi = dpi || (fileDpi >= 150 ? fileDpi : settings.scan_dpi || 600);
-    const pxPerMm = useDpi / 25.4;
+    const pxPerMm = (useDpi / 25.4) * scale;
     const disc = singleDisc(bmp, pxPerMm);
     const score = printedScore(bmp, pxPerMm, disc.x, disc.y);
     const half = (CD_GEOM.outerR + 2) * pxPerMm;
@@ -638,7 +657,7 @@ async function handleScan(res) {
   const first = firstScan[k];
   if (!first) {
     firstScan[k] = cur;
-    scanStatus("Eerste kant gescand. Draai de cd om en klik op Scan now." + warn, !cur.found);
+    scanStatus("Eerste kant binnen. Draai de cd om en klik op Scan now, of kies met Bestand… de andere kant." + warn, !cur.found);
     return { first: true, found: cur.found };
   }
   let play = first, label = cur;
@@ -703,7 +722,9 @@ async function doScan(fromFile) {
   renderScan();
   if (after && after.first && after.found) {
     try {
-      await window.__TAURI__.dialog.message("Kant 1 is gescand.\n\nDraai de cd om op dezelfde plek en klik op Scan now.", { title: "Cd omdraaien", kind: "info" });
+      await window.__TAURI__.dialog.message(fromFile
+        ? "Kant 1 is overgenomen.\n\nKies nu met Bestand… de scan van de andere kant."
+        : "Kant 1 is gescand.\n\nDraai de cd om op dezelfde plek en klik op Scan now.", { title: fromFile ? "Andere kant" : "Cd omdraaien", kind: "info" });
     } catch (_) { /* melding staat ook in de statusregel */ }
   } else if (after && !after.first) {
     // Beide kanten gescand (balk is vol): codes lezen en de uitgave zoeken.
