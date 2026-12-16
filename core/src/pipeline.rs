@@ -350,7 +350,7 @@ fn rip_inner(
             let chunk = left.min(buf.len());
             raw.read_exact(&mut buf[..chunk])?;
             samples.clear();
-            samples.extend(buf[..chunk].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+            samples.extend(buf[..chunk].as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)));
             m.add(&samples)?;
             left -= chunk;
         }

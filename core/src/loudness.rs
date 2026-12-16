@@ -110,7 +110,7 @@ impl TrackMeter {
 
     pub fn add(&mut self, samples: &[i16]) -> anyhow::Result<()> {
         let frames = samples.len() / 2;
-        for f in samples[..frames * 2].chunks_exact(2) {
+        for f in samples[..frames * 2].as_chunks::<2>().0 {
             for (c, &s) in f.iter().enumerate() {
                 let x = f64::from(s) / 32768.0;
                 self.dr[c].add(x);
