@@ -375,7 +375,15 @@ function matchRelease(release, ev) {
     else if (bars.some((b) => digits(b) === digits(ev.mcn))) { points += W.barcode; fields.push({ kind: "barcode", name: "Barcode", value: ev.mcn, seen: ev.mcn, sim: 1, credit: 1, w: W.barcode, fact: true, from: "subkanaal van de cd" }); }
     else { excluded = `barcode in de cd (${ev.mcn}) staat niet bij deze uitgave`; fields.push({ kind: "barcode", name: "Barcode", value: bars[0], seen: ev.mcn, sim: 0, credit: 0, w: W.barcode, fact: true, against: true }); }
   }
-  const matrixVals = of(/matrix|runout/i).filter((v) => /\d/.test(v));
+  // Discogs writes extra text into matrix values ("[DADC Austria logo] …", "… MASTERED BY
+  // DADC AUSTRIA"); that is a separate line on the disc. Compare the code itself: without
+  // [notes] and without the words that hold no digit.
+  const matrixVals = of(/matrix|runout/i).filter((v) => /\d/.test(v)).flatMap((v) => {
+    const clean = v.replace(/\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+    const code = clean.split(" ").filter((w) => /\d/.test(w) || (w.length <= 3 && /^[A-Z]+$/i.test(w) && /\d/.test(clean))).join(" ");
+    const core = clean.replace(/\b(MASTERED|MADE|MANUFACTURED|PRINTED)\b.*$/i, "").trim();
+    return [...new Set([clean, core, code].filter((x) => norm(x).length >= 5))];
+  });
   field("matrix", "Matrix / runout", matrixVals, ring);
   for (const c of fact("matrix")) {
     if (norm(c.text).length < 8 || !matrixVals.length) continue;
