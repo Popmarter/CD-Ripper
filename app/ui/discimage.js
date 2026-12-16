@@ -301,3 +301,28 @@ function singleDisc(bmp, pxPerMm) {
   if (found.length) return { ...found[0], found: true };
   return { x: bmp.width / 2, y: bmp.height / 2, found: false };
 }
+
+// The ring cut open in four overlapping quarters, each as a single panel (and the same strip mirrored
+// left-right as a separate image), sized for a local vision model: about `maxW` pixels wide.
+function ringStrips(bmp, pxPerMm, cx, cy, maxW = 1200) {
+  const half = CD_GEOM.hubHalf * pxPerMm;
+  const seg = Math.PI / 2, overlap = 10 * Math.PI / 180;
+  const outPx = Math.min(28, maxW / (CD_GEOM.ringMax * (seg + overlap)));
+  const srcScale = Math.min(1, (outPx * 1.5) / pxPerMm), sp = Math.round(2 * half * srcScale);
+  const src = document.createElement("canvas"); src.width = src.height = sp;
+  const sctx = src.getContext("2d", { willReadFrequently: true });
+  sctx.imageSmoothingQuality = "high";
+  sctx.drawImage(bmp, cx - half, cy - half, 2 * half, 2 * half, 0, 0, sp, sp);
+  const sd = sctx.getImageData(0, 0, sp, sp).data;
+  const out = [];
+  for (let k = 0; k < 4; k++) {
+    const a0 = -Math.PI / 2 + k * seg - overlap / 2;
+    const img = localStretchGray(unwrapRing(sd, sp, sp, sp / 2, sp / 2, pxPerMm * srcScale, CD_GEOM.ringMin, CD_GEOM.ringMax, a0, a0 + seg + overlap, outPx));
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+    c.getContext("2d").putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+    const m = document.createElement("canvas"); m.width = img.width; m.height = img.height;
+    const mctx = m.getContext("2d"); mctx.translate(img.width, 0); mctx.scale(-1, 1); mctx.drawImage(c, 0, 0);
+    out.push({ plain: c.toDataURL("image/jpeg", 0.92).split(",")[1], mirrored: m.toDataURL("image/jpeg", 0.92).split(",")[1] });
+  }
+  return out;
+}

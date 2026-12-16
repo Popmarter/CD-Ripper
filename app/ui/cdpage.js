@@ -47,10 +47,13 @@ class Steps {
     if (!this.list || this.i < 0) return;
     const cur = this.list[this.i];
     const before = this.list.slice(0, this.i).reduce((a, s) => a + s.secs, 0);
-    const part = Math.min(0.95, (Date.now() - this.t0) / 1000 / cur.secs);
+    const secs = (Date.now() - this.t0) / 1000;
+    const part = Math.min(0.95, secs / cur.secs);
     const pct = (100 * (before + part * cur.secs)) / this.total;
     this.bar.style.width = `${pct.toFixed(1)}%`;
-    this.text.textContent = `${cur.label} ${pct.toFixed(0)}%`;
+    // Duurt het langer dan verwacht, dan de verstreken tijd tonen: dan zie je dat het nog loopt.
+    const t = `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
+    this.text.textContent = secs > cur.secs ? `${cur.label}… ${t} (duurt langer dan verwacht)` : `${cur.label} ${pct.toFixed(0)}%`;
   }
   done(msg = "Klaar") {
     this.finishCurrent();
@@ -67,8 +70,8 @@ const scanSteps = new Steps($("scan-bar"), $("scan-progress-text"));
 const cdSteps = new Steps($("cd-bar"), $("cd-progress-text"));
 
 // ---------------------------------------------------------------- Lezen
-const PLAY_PROMPT = `These images show the inner ring (mirror band) of an audio CD, scanned and cut open into straight strips. Each strip has two panels separated by a red line: on top the strip as scanned, below it the same strip mirrored left-right. Some plants engrave the text mirrored, then it is readable only in the lower panel. The strips overlap a little: a code at the end of one strip and the start of the next is one code.
-Read every engraved or stamped code, each once:
+const PLAY_PROMPT = `This image shows one quarter of the inner ring (mirror band) of an audio CD, scanned and cut open into a straight strip (outer edge at the top). It may also be shown mirrored. Text that is not readable as normal letters must be skipped.
+Read every engraved or stamped code that is readable, each once:
 - "matrix": the main pressing code, e.g. "DIDX-012345 1", "01 52312-2 31 A0101 4", "GRACD208 10373831 01", often with a plant name like "Sony DADC", "PDO", "WME".
 - "mastering_sid": "IFPI L" plus 3-4 characters, e.g. "IFPI L553".
 - "mould_sid": "IFPI" plus 4 characters without L, e.g. "IFPI 0110".
@@ -119,18 +122,41 @@ async function loadDisc(path) {
   return { bmp, pxPerMm, ...singleDisc(bmp, pxPerMm) };
 }
 
-/** Speelkant: de vier rechtgetrokken stroken van de ring. */
-async function readPlaySide(path) {
+/** Speelkant: vier kwarten van de ring, elk apart (één klein beeld per vraag is
+ *  veel sneller op een gewone videokaart). Leest ook gespiegeld, want sommige
+ *  fabrieken (PDO) graveren de tekst in spiegelbeeld. */
+async function readPlaySide(path, onPart) {
   const d = await loadDisc(path);
+  let strips;
   try {
-    const strips = discImages(d.bmp, d.pxPerMm, d.x, d.y).slice(1);
-    const res = await invoke("ollama_read", { images: strips.map((s) => s.base64), prompt: PLAY_PROMPT, schema: PLAY_SCHEMA });
-    return (res.codes || [])
-      .filter((c) => c && norm(c.text).length >= 2)
-      .map((c) => ({ type: c.type, text: c.text.trim(), confidence: c.confidence || "medium", source: "speelkant" }));
+    strips = ringStrips(d.bmp, d.pxPerMm, d.x, d.y, 1200);
   } finally {
     d.bmp.close();
   }
+  const found = [];
+  for (const [i, s] of strips.entries()) {
+    for (const [mirror, img] of [[false, s.plain], [true, s.mirrored]]) {
+      onPart && onPart(i, mirror);
+      const res = await invoke("ollama_read", { images: [img], prompt: PLAY_PROMPT, schema: PLAY_SCHEMA });
+      for (const c of res.codes || []) {
+        if (!c || norm(c.text).length < 3) continue;
+        found.push({ type: c.type, text: c.text.trim(), confidence: c.confidence || "medium", source: `speelkant${mirror ? " (gespiegeld)" : ""}` });
+      }
+    }
+  }
+  return mergeCodes(found);
+}
+
+/** Dubbele lezingen samenvoegen (de kwarten overlappen): bij gelijke of
+ *  ingesloten tekst de langste houden. */
+function mergeCodes(list) {
+  const out = [];
+  for (const c of list.sort((a, b) => norm(b.text).length - norm(a.text).length)) {
+    const n = norm(c.text);
+    if (out.some((o) => norm(o.text).includes(n))) continue;
+    out.push(c);
+  }
+  return out;
 }
 
 /** Labelkant: twee keer lezen (twee resoluties); alleen bij verschil twijfelen. */
@@ -349,8 +375,8 @@ async function identifyDisc(k) {
   showPage("page-cd");
   renderCd(k);
   cdSteps.start([
-    { id: "model", label: "Leesmodel starten", secs: 20 },
-    { id: "play", label: "Speelkant lezen", secs: 60 },
+    { id: "model", label: "Leesmodel laden (eerste keer enkele minuten)", secs: 120 },
+    ...[1, 2, 3, 4].map((n) => ({ id: "play" + n, label: `Speelkant lezen (deel ${n}/4)`, secs: 14 })),
     { id: "label1", label: "Labelkant lezen (1/2)", secs: 30 },
     { id: "label2", label: "Labelkant lezen (2/2)", secs: 30 },
     { id: "search", label: "Zoeken op Discogs", secs: 25 },
@@ -359,8 +385,8 @@ async function identifyDisc(k) {
     cdSteps.step("model");
     const st = await invoke("ollama_status");
     if (!st.running || !st.model) throw new Error(st.message);
-    cdSteps.step("play");
-    info.codes = await readPlaySide(sp.play);
+    await invoke("ollama_load");
+    info.codes = await readPlaySide(sp.play, (i, mirror) => !mirror && cdSteps.step("play" + (i + 1)));
     renderCd(k);
     if (sp.label) {
       cdSteps.step("label1");

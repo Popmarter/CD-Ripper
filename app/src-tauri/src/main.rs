@@ -860,6 +860,15 @@ async fn ollama_status(app: AppHandle) -> Res<ollama::Status> {
         .map_err(|e| e.to_string())
 }
 
+/// Laadt het visiemodel alvast (eerste keer: minuten).
+#[tauri::command]
+async fn ollama_load(app: AppHandle) -> Res<String> {
+    let s = load_settings(&app);
+    tauri::async_runtime::spawn_blocking(move || ollama::load(&s.ollama_url, &s.ollama_model))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Leest beelden (JPEG, base64) met het lokale visiemodel; antwoord volgens `schema`.
 #[tauri::command]
 async fn ollama_read(app: AppHandle, images: Vec<String>, prompt: String, schema: serde_json::Value) -> Res<serde_json::Value> {
@@ -1192,6 +1201,7 @@ fn main() {
             scan_now,
             ollama_status,
             ollama_read,
+            ollama_load,
             scan_import,
             scan_read,
             scan_assign,
