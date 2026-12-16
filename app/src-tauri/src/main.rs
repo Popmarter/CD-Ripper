@@ -935,12 +935,13 @@ async fn scan_now(
     let d = project_disc(&app.state::<AppState>(), disc)?;
     let s = load_settings(&app);
     // Overzicht: de hele glasplaat op lage resolutie, om de cd te vinden.
-    let (dpi, region, out) = if preview.unwrap_or(false) {
+    let preview = preview.unwrap_or(false);
+    let (dpi, region, out) = if preview {
         (PREVIEW_DPI, None, scans_dir(&d).join("overzicht.jpg"))
     } else {
         (s.scan_dpi, region, scans_dir(&d).join(scan_name()))
     };
-    tauri::async_runtime::spawn_blocking(move || scanner::scan(&s.scanner_id, dpi, region, &out))
+    tauri::async_runtime::spawn_blocking(move || scanner::scan(&s.scanner_id, dpi, region, &out, !preview))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -997,13 +998,29 @@ async fn scan_assign(state: State<'_, AppState>, disc: u32, play: Option<String>
         let ext = if ext == "jpeg" { "jpg".to_string() } else { ext };
         let tmp = dir.join(format!(".{name}.tmp"));
         std::fs::rename(&src, &tmp).map_err(|e| e.to_string())?;
-        moves.push((tmp, dir.join(format!("{name}.{ext}"))));
+        // Het onbewerkte origineel (verliesvrij) gaat mee als <kant>-origineel.png.
+        // Nieuwe scan: <naam>.orig.png; bij "Wissel kanten": het bestaande <kant>-origineel.png.
+        let stem = src.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        let orig = if stem == "speelkant" || stem == "labelkant" {
+            dir.join(format!("{stem}-origineel.png"))
+        } else {
+            src.with_extension("orig.png")
+        };
+        let orig_tmp = orig.is_file().then(|| dir.join(format!(".{name}-orig.tmp")));
+        if let Some(t) = &orig_tmp {
+            std::fs::rename(&orig, t).map_err(|e| e.to_string())?;
+        }
+        moves.push((tmp, dir.join(format!("{name}.{ext}")), orig_tmp, dir.join(format!("{name}-origineel.png"))));
     }
-    for (tmp, target) in moves {
+    for (tmp, target, orig_tmp, orig_target) in moves {
         for old in ["jpg", "png"] {
             let _ = std::fs::remove_file(target.with_extension(old));
         }
         std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&orig_target);
+        if let Some(t) = orig_tmp {
+            std::fs::rename(&t, &orig_target).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }

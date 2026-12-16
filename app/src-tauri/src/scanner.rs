@@ -26,7 +26,7 @@ ConvertTo-Json -Compress -InputObject @($out)
 "#;
 
 const SCAN_PS: &str = r#"
-param([string]$DeviceId = '', [int]$Dpi = 1200, [double]$XMm = 0, [double]$YMm = 0, [double]$WidthMm = 0, [double]$HeightMm = 0, [string]$OutFile)
+param([string]$DeviceId = '', [int]$Dpi = 1200, [double]$XMm = 0, [double]$YMm = 0, [double]$WidthMm = 0, [double]$HeightMm = 0, [string]$OutFile, [string]$OrigFile = '')
 $ErrorActionPreference = 'Stop'
 $jpeg = '{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}'
 $step = 'start'
@@ -104,6 +104,8 @@ try {
       $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
       $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]95)
       $bmp.Save($OutFile, $codec, $ep)
+      # Het onbewerkte origineel verliesvrij bewaren (voor het archief).
+      if ($OrigFile -ne '') { $bmp.Save($OrigFile, [System.Drawing.Imaging.ImageFormat]::Png) }
     } finally { $bmp.Dispose() }
     Remove-Item $tmp -Force
   }
@@ -223,7 +225,8 @@ pub struct Region {
 }
 
 /// Scant naar `out` (JPEG): het gebied `region`, of zonder gebied de hele glasplaat.
-pub fn scan(device: &str, dpi: u32, region: Option<Region>, out: &Path) -> Res<ScanResult> {
+/// Met `keep_original` komt ernaast ook het onbewerkte origineel als `<naam>.orig.png`.
+pub fn scan(device: &str, dpi: u32, region: Option<Region>, out: &Path, keep_original: bool) -> Res<ScanResult> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -238,6 +241,9 @@ pub fn scan(device: &str, dpi: u32, region: Option<Region>, out: &Path) -> Res<S
         args.extend([name.to_string(), format!("{}", v.max(0.0).round() as i64)]);
     }
     args.extend(["-Dpi".into(), dpi.to_string(), "-OutFile".into(), out.display().to_string()]);
+    if keep_original {
+        args.extend(["-OrigFile".into(), out.with_extension("orig.png").display().to_string()]);
+    }
     let stdout = run_ps(SCAN_PS, &args, Duration::from_secs(300))?;
     // De scanner kan een andere resolutie gekozen hebben dan gevraagd.
     let dpi = serde_json::from_str::<serde_json::Value>(stdout.trim().lines().last().unwrap_or(""))
