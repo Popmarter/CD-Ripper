@@ -3,3 +3,4 @@ app/src-tauri/gen
 *.wav
 *.flac
 *.raw
+tools/scantest/rapport.txt
