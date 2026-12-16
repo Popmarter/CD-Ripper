@@ -6,6 +6,7 @@ const CodeTypes = {
   mould_sid: "Mould SID",
   label_code: "Label Code",
   catno: "Catalogusnr. (label)",
+  barcode: "Barcode (in de cd)",
   artist: "Artiest (label)",
   title: "Titel (label)",
   other: "Overig",
@@ -16,6 +17,19 @@ function norm(s) {
   return (s || "").toUpperCase().normalize("NFKD").replace(/[^A-Z0-9]/g, "");
 }
 
+// Text a vision model makes up instead of reading: test patterns ("1234567890ABCDEF",
+// "!@#$%^&*"), counting runs ("012345"), one character repeated, or far too long.
+// Such a reading is dropped, never shown as a fact.
+function looksInvented(text) {
+  const u = String(text || "").toUpperCase(), n = norm(u);
+  if (n.length > 40) return true;
+  if (/[!@#$%^&*_~=+<>?]{3,}/.test(u)) return true;
+  if (/(.)\1{5,}/.test(n)) return true;
+  const digits = "01234567890", letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  for (let i = 0; i + 6 <= digits.length; i++) if (n.includes(digits.slice(i, i + 6))) return true;
+  for (let i = 0; i + 5 <= letters.length; i++) if (n.includes(letters.slice(i, i + 5))) return true;
+  return false;
+}
 // Normalise the look-alike characters that OCR / etching often confuses.
 function fuzzyNorm(s) {
   return norm(s).replace(/O/g, "0").replace(/[IL]/g, "1").replace(/S/g, "5").replace(/B/g, "8").replace(/Z/g, "2");
@@ -63,6 +77,7 @@ function typeFilter(codeType) {
     case "mould_sid": return t => /mould sid/i.test(t);
     case "label_code": return t => /label code/i.test(t);
     case "catno": return () => false;
+    case "barcode": return t => /barcode/i.test(t);
     case "matrix": return t => /matrix|runout/i.test(t);
     default: return () => true;
   }
@@ -73,7 +88,10 @@ function typeFilter(codeType) {
 // Strict on purpose: a release only scores high when the disc's own numbers are on it.
 function scoreRelease(release, codes) {
   const ids = (release.identifiers || []).map(i => ({ type: i.type || "", value: i.value || "", description: i.description || "" }));
-  const weights = { matrix: 3, mastering_sid: 1.5, mould_sid: 1.5, label_code: 0.5, catno: 1.5, other: 1 };
+  const weights = { matrix: 3, mastering_sid: 1.5, mould_sid: 1.5, label_code: 0.5, catno: 2, barcode: 3, other: 1 };
+  // Readings that were not confirmed by a second, independent reading can only add points
+  // when they match; they never lower a score or rule a release out.
+  let confirmedTotal = 0;
   const catnos = (release.labels || []).map(l => l.catno || "").filter(c => c && !/none/i.test(c));
   const mismatch = {};
   // Key tokens of the matrix code (catalogue number like "GRACD208", job number like "10373831"):
@@ -82,7 +100,7 @@ function scoreRelease(release, codes) {
   const hayTokens = hayVals.flatMap(matrixTokens);
   const hayJoined = hayVals.map(v => norm(v).replace(/O/g, "0")).join("|");
   hayTokens.push(...hayVals.flatMap(v => String(v).toUpperCase().replace(/O/g, "0").match(/\d{4,}/g) || []));
-  const tokens = codes.filter(c => c.type === "matrix").flatMap(c => matrixTokens(c.text));
+  const tokens = codes.filter(c => c.type === "matrix" && !c.unconfirmed).flatMap(c => matrixTokens(c.text));
   const tokenCredits = tokens.map(t => tokenCredit(t, hayTokens, hayJoined));
   const exact = tokenCredits.filter(x => x === 1).length;
   const tokenScore = tokens.length ? tokenCredits.reduce((a, b) => a + b, 0) / tokens.length : 0;
@@ -113,9 +131,24 @@ function scoreRelease(release, codes) {
       }
       details.push({ code: c, sim: best, matchedValue: best >= 0.5 ? bestVal : null, info: false });
       if (!catnos.length) continue;
-      if (best < 0.95 && c.confidence !== "low") mismatch.catno = true;
-      const w = weights.catno * (c.confidence === "low" ? 0.6 : 1);
-      total += w; got += w * (best >= 0.95 ? best : 0);
+      if (c.unconfirmed) {
+        if (best >= 0.95) { total += weights.catno * 0.5; got += weights.catno * 0.5 * best; }
+        continue;
+      }
+      if (best < 0.95) mismatch.catno = true;
+      total += weights.catno; confirmedTotal += weights.catno; got += weights.catno * (best >= 0.95 ? best : 0);
+      continue;
+    }
+    if (c.type === "barcode") {
+      // Barcode from the disc's own subcode (hard data): compare digits, leading zeros ignored (UPC/EAN).
+      const digits = x => String(x).replace(/\D/g, "").replace(/^0+/, "");
+      const want = digits(c.text);
+      const codesOn = ids.filter(id => /barcode/i.test(id.type)).map(id => id.value);
+      const best = codesOn.some(v => digits(v) === want) ? 1 : 0;
+      if (!codesOn.length) continue; // Discogs lists no barcode: no evidence either way
+      details.push({ code: c, sim: best, matchedValue: best ? `Barcode: ${want}` : null, info: false });
+      if (!best) mismatch.barcode = true;
+      total += weights.barcode; confirmedTotal += weights.barcode; got += weights.barcode * best;
       continue;
     }
     for (const id of ids) {
@@ -132,9 +165,14 @@ function scoreRelease(release, codes) {
     // An identifier that is absent on Discogs is weak evidence (many entries are incomplete),
     // so only count codes whose type Discogs actually lists for this release, or matrix codes.
     const typeListed = ids.some(id => filt(id.type));
+    if (c.unconfirmed) {
+      if (best >= 0.95) { const w = (weights[c.type] ?? 1) * 0.5; total += w; got += w * best; }
+      continue;
+    }
     if (c.type === "label_code" && typeListed && best < 0.95 && c.confidence !== "low") mismatch.label_code = true;
     if (!typeListed && c.type !== "matrix") continue;
     const w = (weights[c.type] ?? 1) * (c.confidence === "low" ? 0.6 : 1);
+    confirmedTotal += w;
     // Near misses earn little: 0.95+ counts fully, 0.80 → 0, in between linear up to half.
     let credit = best >= 0.95 ? best : best >= 0.8 ? 0.5 * (best - 0.8) / 0.15 : 0;
     // Token evidence can lift a matrix code that was read with a few wrong characters.
@@ -143,6 +181,8 @@ function scoreRelease(release, codes) {
     got += w * credit;
   }
   let score = total ? Math.round(100 * got / total) : 0;
+  // Only unconfirmed readings matched: at most "possible".
+  if (!confirmedTotal) score = Math.min(score, 40);
   // Key tokens of the matrix code (catalogue number like "GRACD208", job number like "10373831"):
   // they must be on the release. A misread digit or two in a long number still counts as "near".
   if (tokens.length) {
@@ -152,6 +192,7 @@ function scoreRelease(release, codes) {
   // Contradictions from the printed label: another catalogue number, label code or artist means
   // another release, however well a (short) matrix number happens to match.
   if (mismatch.artist) score = Math.min(score, 25);
+  else if (mismatch.barcode) score = Math.min(score, 40);
   else if (mismatch.catno || mismatch.label_code) score = Math.min(score, 55);
   else if (mismatch.title) score = Math.min(score, 70);
   return { score, details, tokens, exact };
@@ -186,12 +227,17 @@ function buildQueries(codes) {
   };
   const order = { matrix: 0, other: 1, mould_sid: 2, mastering_sid: 2, label_code: 3 };
   const sorted = [...codes].sort((a, b) => (order[a.type] ?? 9) - (order[b.type] ?? 9));
+  for (const c of sorted.filter(c => c.type === "barcode")) {
+    // The disc's own barcode first: Discogs' barcode search hits it exactly.
+    qs.push({ q: c.text.trim(), weight: 4, from: c });
+  }
   for (const c of sorted) {
+    if (c.unconfirmed || c.type === "barcode") continue; // a single, unconfirmed reading never drives a search
     const t = (c.text || "").trim();
     if (!t || c.type === "artist" || c.type === "title") continue; // searched separately, see searchDiscogs
     if (c.type === "catno") {
       // Printed catalogue number: searched with Discogs' catno field, only when the codes found nothing.
-      if (norm(t).length >= 3) qs.push({ q: t, weight: 1, from: c, fallbackOnly: true, catno: true });
+      if (norm(t).length >= 3) qs.push({ q: t, weight: 2, from: c, catno: true });
     } else if (c.type === "matrix" || c.type === "other") {
       // Text without digits ("Sony DADC") matches thousands of releases: use it only for scoring.
       if (!/\d/.test(t)) continue;

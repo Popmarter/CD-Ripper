@@ -249,12 +249,13 @@ function discImages(bmp, pxPerMm, cx, cy) {
   return shots;
 }
 // The whole disc (one side) as a square crop, for reading the label and for the archive.
-function fullDiscImage(bmp, pxPerMm, cx, cy, maxPx, label) {
+function fullDiscImage(bmp, pxPerMm, cx, cy, maxPx, label, rotateDeg = 0) {
   const half = (CD_GEOM.outerR + 1.5) * pxPerMm, px = Math.min(maxPx, Math.round(2 * half));
   const c = document.createElement("canvas"); c.width = c.height = px;
   const ctx = c.getContext("2d");
   ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, px, px);
   ctx.imageSmoothingQuality = "high";
+  if (rotateDeg) { ctx.translate(px / 2, px / 2); ctx.rotate(rotateDeg * Math.PI / 180); ctx.translate(-px / 2, -px / 2); }
   ctx.drawImage(bmp, cx - half, cy - half, 2 * half, 2 * half, 0, 0, px, px);
   return canvasToShot(c, label);
 }
@@ -304,7 +305,7 @@ function singleDisc(bmp, pxPerMm) {
 
 // The ring cut open in four overlapping quarters, each as a single panel (and the same strip mirrored
 // left-right as a separate image), sized for a local vision model: about `maxW` pixels wide.
-function ringStrips(bmp, pxPerMm, cx, cy, maxW = 1200) {
+function ringStrips(bmp, pxPerMm, cx, cy, maxW = 1200, offsetDeg = 0) {
   const half = CD_GEOM.hubHalf * pxPerMm;
   const seg = Math.PI / 2, overlap = 10 * Math.PI / 180;
   const outPx = Math.min(28, maxW / (CD_GEOM.ringMax * (seg + overlap)));
@@ -316,7 +317,7 @@ function ringStrips(bmp, pxPerMm, cx, cy, maxW = 1200) {
   const sd = sctx.getImageData(0, 0, sp, sp).data;
   const out = [];
   for (let k = 0; k < 4; k++) {
-    const a0 = -Math.PI / 2 + k * seg - overlap / 2;
+    const a0 = -Math.PI / 2 + k * seg - overlap / 2 + offsetDeg * Math.PI / 180;
     const img = localStretchGray(unwrapRing(sd, sp, sp, sp / 2, sp / 2, pxPerMm * srcScale, CD_GEOM.ringMin, CD_GEOM.ringMax, a0, a0 + seg + overlap, outPx));
     const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
     c.getContext("2d").putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
