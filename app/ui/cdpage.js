@@ -314,6 +314,26 @@ async function findReleases(codes, ripCands, onStatus, mcn) {
     if (title) params.release_title = title;
     const data = await discogsApi("/database/search", params).catch(() => ({ results: [] }));
     for (const r of data.results || []) hit(r.id, 0.5);
+    // Album gevonden: alle cd-versies van dat album (de "master") ophalen en binnen
+    // die set verfijnen op catalogusnummer en land. Zo valt de juiste persing niet
+    // buiten de zoekresultaten.
+    const masters = new Map();
+    for (const r of data.results || []) if (r.master_id) masters.set(r.master_id, (masters.get(r.master_id) || 0) + 1);
+    const master = [...masters.entries()].sort((x, y) => y[1] - x[1])[0]?.[0];
+    if (title && master) {
+      onStatus(`Alle cd-versies van ${artist} – ${title} bekijken`);
+      const v = await discogsApi(`/masters/${master}/versions`, { format: "CD", per_page: 100 }).catch(() => ({ versions: [] }));
+      const catnos = active.filter((c) => c.type === "catno").map((c) => norm(c.text));
+      const made = norm(active.find((c) => c.field === "made_in")?.text || "").replace(/^MADEIN/, "");
+      for (const ver of v.versions || []) {
+        if (!/CD/i.test(`${ver.format || ""} ${(ver.major_formats || []).join(" ")}`)) continue;
+        const cn = norm(ver.catno);
+        let w = 0.4;
+        if (cn && catnos.some((x) => x === cn || (Math.min(x.length, cn.length) >= 6 && levenshtein(x, cn) <= 1))) w += 2;
+        if (made && norm(ver.country).includes(made)) w += 0.5;
+        hit(ver.id, w);
+      }
+    }
   }
   // Wat de ripper vond via disc-ID (MusicBrainz), CTDB en de barcode uit het subkanaal.
   for (const c of ripCands) {
