@@ -155,16 +155,34 @@ async fn drives() -> Vec<String> {
     drive::list()
 }
 
-/// Leest de cd in (TOC, offset, subkanaal).
+/// Leest de cd in (TOC, offset, subkanaal). Een net geplaatste cd draait
+/// vaak nog op: tot `wait_secs` seconden blijft het opnieuw proberen, elke
+/// seconde, en meldt de voortgang met het event "disc-reading".
 #[tauri::command]
-async fn read_disc(state: State<'_, AppState>, drive_letter: String) -> Res<DiscInfo> {
+async fn read_disc(app: AppHandle, state: State<'_, AppState>, drive_letter: String, wait_secs: Option<u64>) -> Res<DiscInfo> {
     if state.busy.load(Ordering::SeqCst) {
         return Err("Er loopt al een rip.".into());
     }
+    let wait = std::time::Duration::from_secs(wait_secs.unwrap_or(0).min(120));
     let info = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<DiscInfo> {
-        let mut d = drive::open(&drive_letter)?;
+        let say = |text: String| {
+            let _ = app.emit("disc-reading", text);
+        };
+        let started = std::time::Instant::now();
+        let mut d = loop {
+            let attempt = drive::open(&drive_letter).and_then(|mut d| d.read_toc().map(|_| d));
+            match attempt {
+                Ok(d) => break d,
+                Err(_) if started.elapsed() < wait => {
+                    say(format!("Cd draait op, even wachten ({} s)…", started.elapsed().as_secs()));
+                    std::thread::sleep(std::time::Duration::from_millis(1000));
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        say("Inhoud lezen…".into());
         let offset = pipeline::drive_offset(d.as_ref())?;
-        pipeline::inspect(d.as_mut(), offset)
+        pipeline::inspect_with(d.as_mut(), offset, &mut |n, of| say(format!("Pauzes en ISRC's zoeken: track {n} van {of}…")))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -375,7 +393,7 @@ async fn disc_present(state: State<'_, AppState>, drive_letter: String) -> Res<b
     if state.busy.load(Ordering::SeqCst) || drive_letter.is_empty() {
         return Ok(true);
     }
-    blocking(move || Ok(drive::open(&drive_letter).map(|mut d| d.media_present()).unwrap_or(false))).await
+    blocking(move || Ok(drive::media_present(&drive_letter))).await
 }
 
 #[tauri::command]

@@ -68,6 +68,15 @@ pub fn drive_offset(drive: &dyn CdDrive) -> anyhow::Result<(i64, String)> {
 
 /// Leest TOC en subkanaal (MCN, ISRC's, pauzes).
 pub fn inspect(drive: &mut dyn CdDrive, offset: (i64, String)) -> anyhow::Result<DiscInfo> {
+    inspect_with(drive, offset, &mut |_, _| {})
+}
+
+/// Als [`inspect`], met `progress(track, tracks)` per track (pauzes en ISRC's zoeken).
+pub fn inspect_with(
+    drive: &mut dyn CdDrive,
+    offset: (i64, String),
+    progress: &mut dyn FnMut(usize, usize),
+) -> anyhow::Result<DiscInfo> {
     let toc = drive.read_toc()?;
     let range = toc.rip_range()?;
     let mcn = drive.read_mcn().unwrap_or(None);
@@ -75,6 +84,7 @@ pub fn inspect(drive: &mut dyn CdDrive, offset: (i64, String)) -> anyhow::Result
     let mut tracks = Vec::new();
     let mut subchannel_ok = true;
     for (i, t) in audio.iter().enumerate() {
+        progress(i + 1, audio.len());
         let idx = toc.tracks.iter().position(|x| x.number == t.number).unwrap_or(0);
         let end = toc.track_end(idx, &range);
         let pregap = if i == 0 {
@@ -129,8 +139,24 @@ fn find_pregap(drive: &mut dyn CdDrive, prev_start: i32, start: i32, number: u8)
     if track != number || index != 0 {
         return Some(start);
     }
-    // Binair zoeken naar de eerste sector die al bij `number` hoort.
-    let (mut lo, mut hi) = (prev_start + 1, start - 1);
+    // Pauzes zijn meestal kort: eerst in stappen terug vanaf `start` (1, 2,
+    // 4, 8 s...), zodat het station dicht bij de trackgrens blijft zoeken,
+    // dan binair binnen dat stuk naar de eerste sector die bij `number` hoort.
+    let first = prev_start + 1;
+    let mut hi = start - 1;
+    let mut lo = first;
+    let mut step = 75;
+    while hi > first {
+        let probe = (start - 1 - step).max(first);
+        let (t, _) = q_track(drive, probe)?;
+        if t == number {
+            hi = probe;
+            step *= 2;
+        } else {
+            lo = probe + 1;
+            break;
+        }
+    }
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
         let (t, _) = q_track(drive, mid)?;

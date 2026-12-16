@@ -36,7 +36,7 @@ function status(msg) {
 
 function updateButtons() {
   $("btn-read").disabled = ripping;
-  $("btn-rip").disabled = ripping || reading;
+  $("btn-rip").disabled = ripping;
   $("btn-cancel").disabled = !ripping;
   $("btn-eject").disabled = ripping;
   $("drive").disabled = ripping;
@@ -53,7 +53,7 @@ function updateButtons() {
 // --- Menu (native menubalk) ---
 listen("menu", (e) => {
   switch (e.payload) {
-    case "read": if (!$("btn-read").disabled) readDisc(); break;
+    case "read": if (!$("btn-read").disabled) $("btn-read").onclick(); break;
     case "rip": if (!$("btn-rip").disabled) startRip(); break;
     case "eject": if (!$("btn-eject").disabled) eject(); break;
     case "view-rip": showPage("page-rip"); break;
@@ -189,44 +189,60 @@ function clearAll() {
 }
 
 let reading = false;
+let readPromise = null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-/** Leest de cd in. `tries` > 1: een net geplaatste cd draait soms nog op, dan opnieuw proberen. */
-async function readDisc(tries = 1) {
-  if (reading || ripping) return;
+/** Leest de cd in. Een net geplaatste cd draait vaak nog op: het station
+ *  wacht dan zelf tot `waitSecs` seconden. Geeft true als het gelukt is. */
+function readDisc(waitSecs = 0) {
+  if (ripping) return Promise.resolve(false);
+  if (readPromise) return readPromise;
   reading = true;
+  disc = null;
   showPage("page-rip");
   clearAll();
-  status("Cd gevonden, inlezen…");
+  readingStatus("Cd gevonden, inlezen…");
   log(`Cd inlezen in station ${$("drive").value}…`);
   updateButtons();
-  try {
-    for (let i = 1; ; i++) {
-      try {
-        disc = await invoke("read_disc", { driveLetter: $("drive").value });
-        break;
-      } catch (e) {
-        if (i >= tries) throw e;
-        log(`Inlezen lukte nog niet (${e}); de cd draait waarschijnlijk nog op. Opnieuw proberen…`);
-        status(`Cd draait nog op, opnieuw proberen (${i + 1}/${tries})…`);
-        await sleep(3000);
-      }
+  readPromise = (async () => {
+    try {
+      disc = await invoke("read_disc", { driveLetter: $("drive").value, waitSecs });
+      renderDisc();
+      log(`Cd ingelezen: ${disc.tracks.length} tracks, ${dur(disc.sectors)}, offset ${fmtOffset(disc.offset)} (${disc.offset_source}).`);
+      if (!disc.subchannel_ok) log("Let op: het subkanaal was niet volledig leesbaar; pauzes zijn mogelijk onbekend.");
+      readingStatus("Cd ingelezen.");
+      status(project ? "Gereed om te rippen" : "Cd ingelezen. Kies hoeveel cd's het album heeft.");
+      return true;
+    } catch (e) {
+      log(`Fout: ${e}`);
+      readingStatus(`Inlezen mislukt: ${e}`);
+      status(`Inlezen mislukt: ${e}. Klik op Start rip om het opnieuw te proberen.`);
+      return false;
+    } finally {
+      reading = false;
+      readPromise = null;
+      updateButtons();
     }
-    renderDisc();
-    log(`Cd ingelezen: ${disc.tracks.length} tracks, ${dur(disc.sectors)}, offset ${fmtOffset(disc.offset)} (${disc.offset_source}).`);
-    if (!disc.subchannel_ok) log("Let op: het subkanaal was niet volledig leesbaar; pauzes zijn mogelijk onbekend.");
-    status("Gereed om te rippen");
-    reading = false;
-    updateButtons();
-    // Cd erin = rippen: bij een lopend project meteen, anders eerst vragen hoeveel cd's.
-    if (project) startRip();
-    else openProjectDialog();
-    return;
-  } catch (e) {
-    log(`Fout: ${e}`);
-    status(`Inlezen mislukt: ${e}. Klik op Start rip om het opnieuw te proberen.`);
+  })();
+  return readPromise;
+}
+
+/** Status in de statusbalk én in het venster "hoeveel cd's". */
+function readingStatus(msg) {
+  status(msg);
+  $("project-reading").textContent = msg;
+}
+listen("disc-reading", (e) => reading && readingStatus(e.payload));
+
+/** Cd erin: meteen inlezen. Bij een lopend project daarna direct rippen,
+ *  anders tegelijk met het inlezen vragen hoeveel cd's het album heeft. */
+function discInserted() {
+  if (ripping) return;
+  if (project) {
+    readDisc(45).then((ok) => ok && startRip());
+  } else {
+    readDisc(45);
+    openProjectDialog();
   }
-  reading = false;
-  updateButtons();
 }
 
 function fmtOffset(o) {
@@ -278,7 +294,10 @@ async function watchDrive() {
         slowDrive = false;
         if (present === false && now) {
           log("Cd geplaatst.");
-          readDisc(5);
+          discInserted();
+        } else if (present === true && !now && !reading) {
+          disc = null; // cd eruit: niet per ongeluk de vorige cd rippen
+          $("project-dialog").classList.add("hidden");
         }
         present = now;
       }
@@ -288,23 +307,31 @@ async function watchDrive() {
   } catch (_) {
     // volgende ronde opnieuw
   }
-  setTimeout(watchDrive, 2000);
+  setTimeout(watchDrive, 1000);
 }
 
-$("btn-read").onclick = () => readDisc(1);
+$("btn-read").onclick = () => (project ? readDisc(20) : discInserted());
 $("btn-eject").onclick = eject;
 
 // --- Rippen ---
+let starting = false;
 async function startRip() {
+  if (ripping || starting) return;
   showPage("page-rip");
-  if (!disc) {
-    await readDisc(3); // leest in en vraagt daarna zelf hoeveel cd's
-    return;
-  }
   if (!project) {
+    // Eerst vragen hoeveel cd's; het inlezen loopt intussen door.
+    if (!disc && !reading) readDisc(20);
     openProjectDialog();
     return;
   }
+  starting = true;
+  try {
+    if (readPromise) await readPromise;
+    else if (!disc) await readDisc(20);
+  } finally {
+    starting = false;
+  }
+  if (!disc || ripping) return;
   if (linkable) log("Let op: de vorige rip is niet aan Discogs gekoppeld; hij staat als 'nog niet gekoppeld' in het overzicht.");
   linkable = false;
   lastResult = null;
@@ -615,7 +642,8 @@ async function refreshProject() {
 }
 
 function openProjectDialog() {
-  if (ripping || !disc) return;
+  if (ripping) return;
+  if (!reading) $("project-reading").textContent = disc ? "Cd ingelezen." : "";
   $("project-other").value = "";
   $("project-dialog").classList.remove("hidden");
   $("project-dialog").querySelector("[data-discs='1']").focus();
