@@ -1,0 +1,2 @@
+ort.wasm.min.js, ort-wasm-simd-threaded.wasm/.mjs: ONNX Runtime Web 1.31.1 (MIT License, Microsoft).
+ch_PP-OCRv4_rec_infer.onnx, ppocr_keys_v1.txt: PaddleOCR PP-OCRv4 recognition model (Apache License 2.0, PaddlePaddle), ONNX export as distributed in @gutenye/ocr-models 1.4.2 (MIT).

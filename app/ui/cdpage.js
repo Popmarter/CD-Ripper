@@ -186,6 +186,28 @@ class RingReader {
     }
     return n;
   }
+  /** PaddleOCR (gewone tekstherkenning, verzint niets) op elke regel, gewoon en 180°
+   *  gedraaid. Telt als aparte, onafhankelijke lezing. */
+  async paddle(set, side, mirror) {
+    let n = 0;
+    for (const [i, l] of set.each.slice(0, 10).entries()) {
+      for (const img of mirror ? [l.mirrored] : [l.plain, l.turned]) {
+        let res;
+        try {
+          res = await Paddle.read(img);
+        } catch (e) {
+          this.failed.push(`PaddleOCR: ${e.message || e}`);
+          return n;
+        }
+        const text = res.text.replace(/\s+/g, " ").trim();
+        if (res.conf < 0.8 || norm(text).length < 4 || looksInvented(text) || /[^\x20-\x7E]/.test(text)) continue;
+        const type = /IFPI\s*L/i.test(text) ? "mastering_sid" : /IFPI/i.test(text) ? "mould_sid" : /^LC\s*\d/i.test(text) ? "label_code" : /\d/.test(text) ? "matrix" : "other";
+        this.reads.push({ type, text, mirror, who: this.who++, side: `${side} (PaddleOCR)`, line: `${set.tag}${i}`, engine: "paddle" });
+        n++;
+      }
+    }
+    return n;
+  }
   summary(side) {
     const mine = this.reads.filter((r) => r.side === side);
     log(`${side}: ${mine.length} lezing(en)${mine.length ? ": " + [...new Set(mine.map((r) => r.text))].slice(0, 6).join(" | ") : ""}${this.failed.length ? `; ${this.failed.length} stuk(ken) mislukt (${this.failed[0]})` : ""}.`);
@@ -212,7 +234,8 @@ function confirmCodes(reads) {
   const sure = all.filter((g) => g.times >= 2).sort((a, b) => b.n.length - a.n.length);
   const keep = [];
   for (const g of sure) if (!keep.some((k) => k.n.includes(g.n))) keep.push(g);
-  const out = keep.map((g) => ({ type: g.type, text: g.text, confidence: "high", source: `${whereOf(g.n)}, ${g.times}× gelijk gelezen` }));
+  const engines = (n) => new Set(reads.filter((r) => norm(r.text).includes(n)).map((r) => r.engine || "qwen"));
+  const out = keep.map((g) => ({ type: g.type, text: g.text, confidence: "high", source: `${whereOf(g.n)}, ${g.times}× gelijk gelezen${engines(g.n).size > 1 ? " (leesmodel én PaddleOCR)" : ""}` }));
   const loose = all.filter((g) => g.times < 2 && !keep.some((k) => k.n.includes(g.n) || g.n.includes(k.n)));
   for (const g of loose.sort((a, b) => b.n.length - a.n.length)) {
     if (out.some((o) => o.unconfirmed && norm(o.text).includes(g.n))) continue;
@@ -590,6 +613,7 @@ async function identifyDisc(k) {
     { id: "play1", label: "Speelkant lezen, regel voor regel", secs: 30 },
     { id: "play2", label: "Speelkant lezen, op zijn kop", secs: 10 },
     { id: "play3", label: "Speelkant ter controle nog eens lezen", secs: 10 },
+    { id: "paddle", label: "Speelkant lezen met PaddleOCR", secs: 8 },
     ...[1, 2, 3, 4].map((n) => ({ id: "ring" + n, label: `Ring op de labelkant lezen (${n}/4)`, secs: 10 })),
     ...[1, 2, 3, 4, 5].map((n) => ({ id: "label" + n, label: `Labelkant lezen (${n}/5)`, secs: 12 })),
     { id: "search", label: "Zoeken op Discogs", secs: 25 },
@@ -625,6 +649,14 @@ async function identifyDisc(k) {
         mirrorWorks = n > 0;
       }
       await rr.read(mirrorWorks ? b.mirrored : b.plain, "speelkant", mirrorWorks, () => cdSteps.step("play3", "Speelkant ter controle nog eens lezen"));
+      // Tweede, onafhankelijke lezer: PaddleOCR op dezelfde regels, op beide schalen.
+      cdSteps.step("paddle");
+      try {
+        const p = (await rr.paddle(a, "speelkant", mirrorWorks)) + (await rr.paddle(b, "speelkant", mirrorWorks));
+        log(`PaddleOCR: ${p} lezing(en) op de speelkant${p ? ": " + [...new Set(rr.reads.filter((r) => r.engine === "paddle").map((r) => r.text))].slice(0, 5).join(" | ") : ""}.`);
+      } catch (e) {
+        log(`PaddleOCR werkte niet: ${e.message || e}`);
+      }
       // Het tweede beeld per regel koppelen voor de herkenning van bekende codes.
       rr.summary("speelkant");
       if (!rr.reads.length && rr.failed.length) throw new Error(rr.failed[0]);
@@ -637,6 +669,8 @@ async function identifyDisc(k) {
       if (!info.codes.some((c) => c.type === "matrix" && !c.unconfirmed)) {
         try {
           const [l] = await ringLines(sp.label, [{ pxPerMm: 22 }]);
+          l.tag = "l";
+          await rr.paddle(l, "labelkant (ring)", false).catch(() => 0);
           for (const [i, [img, m]] of [...views(l, false), ...views(l, true)].entries()) await rr.read(img, "labelkant (ring)", m, () => cdSteps.step("ring" + (i + 1)));
           rr.summary("labelkant (ring)");
         } catch (_) { /* alleen ter bevestiging */ }
