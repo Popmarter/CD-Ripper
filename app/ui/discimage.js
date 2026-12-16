@@ -377,3 +377,149 @@ function labelTextAngle(bmp, pxPerMm, cx, cy) {
   }
   return { angle: (angle + 180) % 180, strength: best / sorted[Math.floor(sorted.length / 2)] };
 }
+
+// ---- Text lines of the mirror band, cut out whole ----
+// The ring 7.8–24.5 mm holds a few thin bands of engraved text (matrix, IFPI codes, plant).
+// Unrolling it in fixed quarters cuts long codes in two and leaves most of the picture empty.
+// Here the text bands are found first (rows with many vertical strokes), each band is unrolled
+// on its own radius all the way round, cut only where there is no text, and the pieces are
+// stacked as lines in one picture. Text engraved upside down (seen from the centre) is handled
+// by also offering the picture turned 180°.
+function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
+  const ppm = opts.pxPerMm || 22, maxW = opts.maxW || 1500;
+  const half = CD_GEOM.hubHalf * pxPerMm;
+  const srcScale = Math.min(1, (ppm * 1.6) / pxPerMm), sp = Math.round(2 * half * srcScale);
+  const src = document.createElement("canvas"); src.width = src.height = sp;
+  const sctx = src.getContext("2d", { willReadFrequently: true });
+  sctx.imageSmoothingQuality = "high";
+  sctx.drawImage(bmp, cx - half, cy - half, 2 * half, 2 * half, 0, 0, sp, sp);
+  const sd = sctx.getImageData(0, 0, sp, sp).data;
+  const spm = pxPerMm * srcScale;
+  const lumOf = (img) => {
+    const l = new Float32Array(img.width * img.height);
+    for (let i = 0; i < l.length; i++) l[i] = img.data[4 * i] * 0.3 + img.data[4 * i + 1] * 0.59 + img.data[4 * i + 2] * 0.11;
+    return l;
+  };
+  // 1. Bands: unroll the whole ring at a modest scale (radius vertical, angle horizontal).
+  const rMin = CD_GEOM.ringMin, rMax = CD_GEOM.ringMax, a0 = -Math.PI / 2;
+  const probe = unwrapRing(sd, sp, sp, sp / 2, sp / 2, spm, rMin, rMax, a0, a0 + 2 * Math.PI, 8);
+  const pl = lumOf(probe), PW = probe.width, PH = probe.height;
+  const rowE = new Float32Array(PH);
+  for (let y = 0; y < PH; y++) {
+    let e = 0;
+    for (let x = 0; x < PW - 1; x++) e += Math.abs(pl[y * PW + x + 1] - pl[y * PW + x]);
+    rowE[y] = e / PW;
+  }
+  const sortedE = [...rowE].sort((a, b) => a - b), base = sortedE[Math.floor(PH * 0.3)];
+  const bands = [];
+  for (let y = 0; y < PH; y++) {
+    if (rowE[y] < base * 1.8) continue;
+    const last = bands[bands.length - 1];
+    if (last && y - last.y1 <= 4) last.y1 = y;
+    else bands.push({ y0: y, y1: y });
+  }
+  // Rows → radius (row 0 = rMax), with a margin of 0.6 mm; at least 1.2 mm high.
+  const lines = [];
+  for (const b of bands) {
+    let r1 = rMax - b.y0 / 8 + 0.6, r0 = rMax - (b.y1 + 1) / 8 - 0.6;
+    if (r1 - r0 < 1.2) continue;
+    r1 = Math.min(rMax, r1); r0 = Math.max(rMin, r0);
+    // 2. This band all the way round (plus a bit), at true letter proportions for its radius.
+    const rc = (r0 + r1) / 2, k = ppm * rc / rMax; // unwrapRing scales width by rMax
+    const strip = unwrapRing(sd, sp, sp, sp / 2, sp / 2, spm, r0, r1, a0, a0 + 2 * Math.PI, ppm);
+    // unwrapRing makes width = rMax*2π*ppm; resample columns so letters at radius rc keep their shape.
+    const W = Math.round(rc * 2 * Math.PI * ppm), H = strip.height;
+    const sl = lumOf(strip), SW = strip.width;
+    const lum = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) lum[y * W + x] = sl[y * SW + Math.min(SW - 1, Math.floor((x * SW) / W))];
+    // Column energy (vertical strokes) and where the gaps are.
+    const colE = new Float32Array(W);
+    for (let x = 0; x < W; x++) {
+      let e = 0;
+      const x1 = (x + 1) % W;
+      for (let y = 0; y < H; y++) e += Math.abs(lum[y * W + x1] - lum[y * W + x]);
+      colE[x] = e / H;
+    }
+    const win = Math.max(2, Math.round(ppm * 0.4)), sm = new Float32Array(W);
+    for (let x = 0; x < W; x++) { let s = 0; for (let d = -win; d <= win; d++) s += colE[(x + d + W) % W]; sm[x] = s / (2 * win + 1); }
+    const sortedC = [...sm].sort((a, b) => a - b), cBase = sortedC[Math.floor(W * 0.2)], cTop = sortedC[Math.floor(W * 0.95)];
+    if (cTop < cBase * 2.2) continue; // no text in this band
+    const thr = cBase + 0.25 * (cTop - cBase);
+    const empty = (x) => sm[(x + W) % W] < thr;
+    // Start at the middle of the longest gap, so no text is cut at the seam.
+    let best = 0, bestAt = 0, run = 0;
+    for (let x = 0; x < 2 * W; x++) {
+      if (empty(x)) { run++; if (run > best) { best = run; bestAt = x - Math.floor(run / 2); } } else run = 0;
+    }
+    if (best >= W) continue;
+    const start = bestAt % W;
+    // Walk round and cut into pieces: only in gaps of at least 1.5 mm, else hard cut with overlap.
+    const minGap = Math.round(ppm * 1.5);
+    let s = start;
+    const end = start + W;
+    while (s < end) {
+      while (s < end && empty(s)) s++;
+      if (s >= end) break;
+      let e = s, lastGapMid = -1, g = 0;
+      for (let x = s; x < Math.min(end, s + maxW); x++) {
+        if (empty(x)) { g++; if (g >= minGap) lastGapMid = x - Math.floor(g / 2); } else { if (g >= minGap * 3 && x - s > 0) break; g = 0; }
+        e = x;
+      }
+      let cut = e + 1, hard = false;
+      if (cut - s >= maxW) {
+        if (lastGapMid > s) cut = lastGapMid;
+        else {
+          // No gap (a band full of text or clock marks): cut where it is quietest in the
+          // last third, and start the next piece 6 mm earlier so nothing is lost.
+          hard = true;
+          let q = Infinity;
+          for (let x = s + Math.round(maxW * 0.66); x < s + maxW - Math.round(ppm * 0.5); x++) if (sm[x % W] < q) { q = sm[x % W]; cut = x; }
+        }
+      }
+      // trim empty columns at the end, keep 0.5 mm margin
+      let t = cut;
+      while (t > s && empty(t - 1)) t--;
+      const pad = Math.round(ppm * 1.2);
+      const x0 = s - pad, x1 = Math.min(hard ? cut : t + pad, s + maxW);
+      // Keep pieces wide enough for a few letters.
+      if (x1 - x0 > ppm * 3) {
+        // Join with the previous piece of this band when the gap is a normal space in a code
+        // (up to 8 mm) and the whole still fits: "CDEPC-463390   12   B9" stays one line.
+        const prev = lines[lines.length - 1];
+        if (prev && prev.lum === lum && x0 - prev.x1 < ppm * 8 && x1 - prev.x0 <= maxW) prev.x1 = x1;
+        else lines.push({ lum, W, H, x0, x1, r: rc });
+      }
+      s = hard ? cut - Math.round(ppm * 6) : cut;
+      if (s <= x0) s = x0 + maxW;
+    }
+  }
+  // 3. Stack: outer lines first, each with local contrast stretch, white gaps between.
+  lines.sort((a, b) => b.r - a.r);
+  const gap = 14, outW = Math.min(maxW + 2 * Math.round(ppm * 1.2), Math.max(64, ...lines.map((l) => l.x1 - l.x0)));
+  const outH = Math.max(1, lines.reduce((a, l) => a + l.H + gap, gap));
+  const canvas = document.createElement("canvas"); canvas.width = outW; canvas.height = outH;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, outW, outH);
+  let y = gap;
+  for (const l of lines) {
+    const w = l.x1 - l.x0, img = new ImageData(w, l.H);
+    for (let yy = 0; yy < l.H; yy++) for (let x = 0; x < w; x++) {
+      const v = l.lum[yy * l.W + (((l.x0 + x) % l.W) + l.W) % l.W], o = 4 * (yy * w + x);
+      img.data[o] = img.data[o + 1] = img.data[o + 2] = v; img.data[o + 3] = 255;
+    }
+    ctx.putImageData(new ImageData(localStretchGray(img, Math.max(4, Math.round(l.H / 3))).data, w, l.H), 0, y);
+    y += l.H + gap;
+  }
+  const variant = (fn) => {
+    const c = document.createElement("canvas"); c.width = outW; c.height = outH;
+    const x = c.getContext("2d"); fn(x); x.drawImage(canvas, 0, 0);
+    return c.toDataURL("image/jpeg", 0.92).split(",")[1];
+  };
+  return {
+    lines: lines.length,
+    plain: canvas.toDataURL("image/jpeg", 0.92).split(",")[1],
+    turned: variant((x) => { x.translate(outW, outH); x.rotate(Math.PI); }),
+    mirrored: variant((x) => { x.translate(outW, 0); x.scale(-1, 1); }),
+    mirroredTurned: variant((x) => { x.translate(0, outH); x.scale(1, -1); }),
+  };
+}

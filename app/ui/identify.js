@@ -162,11 +162,11 @@ function scoreRelease(release, codes) {
     // Text without digits ("MASTERED BY DADC AUSTRIA", "Sony DADC") is printed on thousands of discs:
     // shown for information, never counted.
     const info = !/\d/.test(c.text);
-    details.push({ code: c, sim: best, matchedValue: best >= 0.5 ? bestVal : null, info });
-    if (info) continue;
     // An identifier that is absent on Discogs is weak evidence (many entries are incomplete),
     // so only count codes whose type Discogs actually lists for this release, or matrix codes.
     const typeListed = ids.some(id => filt(id.type));
+    details.push({ code: c, sim: best, matchedValue: best >= 0.5 ? bestVal : null, info, absent: !typeListed && c.type !== "matrix" && c.type !== "other" });
+    if (info) continue;
     if (c.unconfirmed) {
       if (best >= 0.95) { const w = (weights[c.type] ?? 1) * 0.5; total += w; got += w * best; }
       continue;

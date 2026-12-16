@@ -83,14 +83,14 @@ const cdSteps = new Steps($("cd-bar"), $("cd-progress-text"));
 // De voorbeelden zijn verzonnen en staan in PROMPT_EXAMPLES: een lezing die zo'n
 // voorbeeld bevat, wordt weggegooid (het model neemt voorbeelden soms over).
 const PROMPT_EXAMPLES = ["ABX047719", "87213241B0302", "IFPIL9Q4", "IFPI07K3"];
-const PLAY_PROMPT = `This image shows one quarter of the inner ring (mirror band) of an audio CD, scanned and cut open into a straight strip (outer edge at the top). It may also be shown mirrored. Text that is not readable as normal letters must be skipped.
+const PLAY_PROMPT = `This image shows lines of text cut out of the inner ring (mirror band and clear hub) of an audio CD: each line was engraved in a circle and has been straightened, lines are separated by white gaps. Some lines contain only bars, squares or blank ring; skip those. Text that is not readable as normal letters (mirrored or upside down) must be skipped.
 Read every engraved or stamped code that is readable, each once:
 - "matrix": the main pressing code, formatted like "ABX-047719 2" or "01 87213-2 41 B0302 7", often with a plant name.
 - "mastering_sid": "IFPI L" plus 3-4 characters, like "IFPI L9Q4".
 - "mould_sid": "IFPI" plus 4 characters without L, like "IFPI 07K3".
 - "label_code": "LC" plus digits.
 - "other": any other text.
-The examples only show the format; never output them. Transcribe exactly what is visible, keep spaces and dashes. Never invent characters. Use confidence "low" when a character is unclear.`;
+The examples only show the format; never output them. Transcribe exactly what is visible, keep spaces and dashes. Dot-matrix letters (made of dots) are common: read them character by character. Never invent characters. Use confidence "low" when a character is unclear.`;
 const isPromptExample = (t) => PROMPT_EXAMPLES.some((e) => norm(t).includes(e));
 
 const PLAY_SCHEMA = {
@@ -136,12 +136,13 @@ async function loadDisc(path) {
   return { bmp, pxPerMm, ...singleDisc(bmp, pxPerMm) };
 }
 
-/** De spiegelband (ring rond het gat) uitsnijden in kwarten, per ronde (graden
- *  verschoven), elk gewoon en gespiegeld (PDO graveert in spiegelbeeld). */
-async function ringParts(path, offsets) {
+/** De tekstregels uit de ring rond het gat: elke tekstband afgerold, alleen in lege
+ *  stukken geknipt (codes blijven heel), onder elkaar in één beeld. Twee varianten
+ *  op een andere schaal geven twee onafhankelijke lezingen. */
+async function ringLines(path, variants) {
   const d = await loadDisc(path);
   try {
-    return offsets.map((off) => ringStrips(d.bmp, d.pxPerMm, d.x, d.y, 1200, off));
+    return variants.map((o) => ringTextLines(d.bmp, d.pxPerMm, d.x, d.y, o));
   } finally {
     d.bmp.close();
   }
@@ -437,8 +438,9 @@ function renderCd(k = cdShown) {
       const why = [
         ...(x.details || []).filter((m) => !m.info && m.sim >= 0.95).map((m) => `✓ ${m.code.text}`),
         ...(x.details || []).filter((m) => !m.info && m.sim >= 0.85 && m.sim < 0.95 && m.matchedValue).map((m) => `≈ ${m.code.text} (${m.matchedValue})`),
-        ...(x.details || []).filter((m) => !m.info && !m.code.unconfirmed && m.sim < 0.85 && m.code.type !== "artist" && m.code.type !== "title").map((m) => `✗ ${m.code.text}`),
+        ...(x.details || []).filter((m) => !m.info && !m.absent && !m.code.unconfirmed && m.sim < 0.85 && m.code.type !== "artist" && m.code.type !== "title").map((m) => `✗ ${m.code.text}`),
         x.ripHint ? `💿 ${x.ripHint}` : "",
+        x.tie ? `= gelijk met ${x.tie - 1} andere` : "",
       ].filter(Boolean).join(" · ");
       const btn = info.linked === rel.id ? "✓ gekoppeld" : linkable ? `<button data-link="${rel.id}">Dit is mijn cd</button>` : "";
       return `<tr><td class="num"><b>${x.score}%</b></td><td><a href="#" data-open="${rel.id}">${esc(relArtist(rel))} – ${esc(rel.title)}</a><br><span class="muted">${esc(relLabel(rel))} · ${esc(rel.country || "?")} ${esc(rel.released || rel.year || "")}</span></td><td style="font-size:12px">${esc(why)}</td><td>${btn}</td></tr>`;
@@ -460,6 +462,13 @@ function summaryText(f, info, best, plant) {
   if (info.error) parts.push(info.error);
   if (best) {
     const rel = best.rel;
+    if (best.tie) {
+      parts.push(`Het album is ${relArtist(rel)} – ${rel.title}. Welke uitgave (persing) het precies is, staat nog niet vast: ${best.tie} uitgaven passen even goed.`);
+      if (plant) parts.push(`Geperst bij ${plant.name}.`);
+      if (info.linked) parts.push("Gekoppeld: de bestanden zijn getagd en hernoemd.");
+      if (!r && info.state === "done") parts.push("Deze cd is niet geript (scannen zonder rip), dus koppelen kan hier niet.");
+      return parts.join(" ");
+    }
     const sure = best.score >= 80 ? "Vrijwel zeker" : best.score >= 60 ? "Waarschijnlijk" : "Mogelijk";
     parts.push(`${sure} is dit de uitgave ${relLabel(rel)} uit ${rel.country || "onbekend land"} (${rel.released || rel.year || "jaar onbekend"}), score ${best.score}%.`);
     const n = (rel.tracklist || []).filter((t) => !t.type_ || t.type_ === "track").length;
@@ -487,8 +496,8 @@ async function identifyDisc(k) {
   renderCd(k);
   cdSteps.start([
     { id: "model", label: "Leesmodel laden (eerste keer enkele minuten)", secs: 120 },
-    ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ id: "play" + n, label: `Speelkant lezen (deel ${n}/8)`, secs: 7 })),
-    ...[1, 2, 3, 4].map((n) => ({ id: "ring" + n, label: `Ring op de labelkant lezen (deel ${n}/4)`, secs: 7 })),
+    ...[1, 2, 3, 4].map((n) => ({ id: "play" + n, label: `Speelkant lezen (${n}/4)`, secs: 10 })),
+    ...[1, 2, 3, 4].map((n) => ({ id: "ring" + n, label: `Ring op de labelkant lezen (${n}/4)`, secs: 10 })),
     ...[1, 2, 3, 4, 5].map((n) => ({ id: "label" + n, label: `Labelkant lezen (${n}/5)`, secs: 12 })),
     { id: "search", label: "Zoeken op Discogs", secs: 25 },
   ]);
@@ -501,18 +510,24 @@ async function identifyDisc(k) {
     // gespiegeld (PDO). Dan ter bevestiging de kwarten 45° verschoven in de stand
     // die werkte. Pas als er dan nog geen matrixcode twee keer gelijk staat, ook de
     // ring door het plastic van de labelkant (daar staat de tekst andersom).
+    // Speelkant: één beeld met alle tekstregels, gewoon en 180° gedraaid (tekst in de
+    // binnenring staat vaak op zijn kop). Alleen als dat niets oplevert ook gespiegeld
+    // (PDO graveert in spiegelbeeld). Ter bevestiging dezelfde regels op een andere schaal,
+    // en zo nodig de ring door het plastic van de labelkant.
     const rr = new RingReader();
+    const views = (img, mirror) => (mirror ? [[img.mirrored, true], [img.mirroredTurned, true]] : [[img.plain, false], [img.turned, false]]);
     let mirrorWorks = false;
     try {
-      const [r0, r45] = await ringParts(sp.play, [0, 45]);
+      const [a, b] = await ringLines(sp.play, [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }]);
+      log(`Speelkant: ${a.lines} tekstregel(s) gevonden in de ring.`);
       let n = 0;
-      for (const [i, s] of r0.entries()) n += await rr.read(s.plain, "speelkant", false, () => cdSteps.step("play" + (i + 1)));
+      for (const [i, [img, m]] of views(a, false).entries()) n += await rr.read(img, "speelkant", m, () => cdSteps.step("play" + (i + 1)));
       if (!n) {
-        let m = 0;
-        for (const [i, s] of r0.entries()) m += await rr.read(s.mirrored, "speelkant", true, () => cdSteps.step("play" + (i + 1), `Speelkant gespiegeld lezen (deel ${i + 1}/4)`));
-        mirrorWorks = m > 0;
+        let m2 = 0;
+        for (const [i, [img, m]] of views(a, true).entries()) m2 += await rr.read(img, "speelkant", m, () => cdSteps.step("play" + (i + 1), `Speelkant gespiegeld lezen (${i + 1}/2)`));
+        mirrorWorks = m2 > 0;
       }
-      for (const [i, s] of r45.entries()) await rr.read(mirrorWorks ? s.mirrored : s.plain, "speelkant", mirrorWorks, () => cdSteps.step("play" + (i + 5)));
+      for (const [i, [img, m]] of views(b, mirrorWorks).entries()) await rr.read(img, "speelkant", m, () => cdSteps.step("play" + (i + 3)));
       rr.summary("speelkant");
       if (!rr.reads.length && rr.failed.length) throw new Error(rr.failed[0]);
     } catch (e) {
@@ -523,8 +538,8 @@ async function identifyDisc(k) {
     if (sp.label) {
       if (!info.codes.some((c) => c.type === "matrix" && !c.unconfirmed)) {
         try {
-          const [l0] = await ringParts(sp.label, [0]);
-          for (const [i, s] of l0.entries()) await rr.read(mirrorWorks ? s.plain : s.mirrored, "labelkant (ring)", !mirrorWorks, () => cdSteps.step("ring" + (i + 1)));
+          const [l] = await ringLines(sp.label, [{ pxPerMm: 22 }]);
+          for (const [i, [img, m]] of [...views(l, false), ...views(l, true)].entries()) await rr.read(img, "labelkant (ring)", m, () => cdSteps.step("ring" + (i + 1)));
           rr.summary("labelkant (ring)");
         } catch (_) { /* alleen ter bevestiging */ }
         info.codes = confirmCodes(rr.reads);
@@ -556,11 +571,16 @@ async function identifyDisc(k) {
     }
     const mcn = cdFacts[k] && cdFacts[k].disc && cdFacts[k].disc.mcn;
     info.results = await findReleases(info.codes, ripCands, (t) => ($("cd-progress-text").textContent = t), mcn);
-    const [a, b] = info.results;
-    if (a && b && a.score >= 50 && a.score - b.score <= 10) {
-      info.doubts.push(`Meerdere uitgaven komen even goed overeen (${relLabel(a.rel)} en ${relLabel(b.rel)}). Kijk op de achterkant van het doosje welk catalogusnummer erop staat.`);
+    // Gelijkspel: het album is dan wel zeker, de persing niet. Geen 100% tonen als niets
+    // de uitgaven onderscheidt.
+    const top = info.results[0];
+    const tied = top ? info.results.filter((x) => top.score - x.score <= 5) : [];
+    if (top && top.score >= 50 && tied.length > 1) {
+      for (const x of tied) { x.tie = tied.length; x.score = Math.min(x.score, 60); }
+      const lands = [...new Set(tied.map((x) => x.rel.country).filter(Boolean))].join(", ");
+      info.doubts.push(`${tied.length} uitgaven van dit album komen even goed overeen (${lands}). Wat ze onderscheidt is meestal de matrixcode op de speelkant: scan die eventueel opnieuw, of vergelijk zelf met Discogs.`);
     }
-    if (a && a.score < 50) info.doubts.push("Geen uitgave komt sterk overeen met de codes.");
+    if (top && top.score < 50) info.doubts.push("Geen uitgave komt sterk overeen met de codes.");
     cdSteps.done("Klaar");
   } catch (e) {
     info.error = [info.error, `Zoeken lukte niet: ${e.message || e}`].filter(Boolean).join(" ");
