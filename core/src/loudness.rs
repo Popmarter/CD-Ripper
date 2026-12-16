@@ -5,8 +5,10 @@ use ebur128::{EbuR128, Mode};
 use serde::Serialize;
 
 const RATE: u32 = 44_100;
-/// DR-blokken van 3 seconden.
-const DR_BLOCK: usize = 3 * RATE as usize;
+/// DR-blokken van "3 seconden": 132480 samples, zoals in de officiële
+/// beschrijving van de DR Meter (en zo rekent foobar2000 ook; nagerekend
+/// op een echte track: DR per kanaal en RMS komen exact overeen).
+const DR_BLOCK: usize = 132_480;
 
 /// DR van één kanaal: per blok de RMS (×√2) en de piek.
 #[derive(Default)]
@@ -38,15 +40,15 @@ impl DrChannel {
         self.n = 0;
     }
 
-    /// DR in dB, of `None` bij stilte.
-    fn finish(mut self) -> Option<f64> {
-        // Een laatste stuk korter dan een seconde telt niet mee.
-        if self.n >= RATE as usize || self.rms.is_empty() {
-            self.close();
-        }
+    /// DR in dB (of `None` bij stilte) en de RMS van het kanaal: het
+    /// kwadratisch gemiddelde van de blok-RMS'en (het laatste, kortere blok
+    /// telt als een volwaardig blok, net als in de DR Meter).
+    fn finish(mut self) -> (Option<f64>, f64) {
+        self.close();
         if self.rms.is_empty() {
-            return None;
+            return (None, 0.0);
         }
+        let rms_all = (self.rms.iter().map(|r| r * r).sum::<f64>() / self.rms.len() as f64).sqrt();
         let mut rms = self.rms;
         rms.sort_by(|a, b| b.total_cmp(a));
         let top = ((rms.len() as f64 * 0.2).floor() as usize).max(1);
@@ -55,9 +57,9 @@ impl DrChannel {
         peaks.sort_by(|a, b| b.total_cmp(a));
         let peak2 = if peaks.len() > 1 { peaks[1] } else { peaks[0] };
         if rms_top <= 0.0 || peak2 <= 0.0 {
-            return None;
+            return (None, rms_all);
         }
-        Some(20.0 * (peak2 / rms_top).log10())
+        (Some(20.0 * (peak2 / rms_top).log10()), rms_all)
     }
 }
 
@@ -97,7 +99,6 @@ pub struct DiscLoudness {
 pub struct TrackMeter {
     number: u8,
     dr: [DrChannel; 2],
-    sum_sq: [f64; 2],
     peak: f64,
     frames: u64,
     ebu: EbuR128,
@@ -108,7 +109,6 @@ impl TrackMeter {
         Ok(Self {
             number,
             dr: Default::default(),
-            sum_sq: [0.0; 2],
             peak: 0.0,
             frames: 0,
             ebu: EbuR128::new(2, RATE, Mode::I | Mode::LRA | Mode::TRUE_PEAK)?,
@@ -121,7 +121,6 @@ impl TrackMeter {
             for (c, &s) in f.iter().enumerate() {
                 let x = f64::from(s) / 32768.0;
                 self.dr[c].add(x);
-                self.sum_sq[c] += x * x;
                 self.peak = self.peak.max(x.abs());
             }
         }
@@ -132,17 +131,16 @@ impl TrackMeter {
 
     fn finish(self) -> anyhow::Result<(TrackLoudness, EbuR128)> {
         let [l, r] = self.dr;
-        let (dl, dr_r) = (l.finish(), r.finish());
+        let ((dl, rms_l), (dr_r, rms_r)) = (l.finish(), r.finish());
         let dr = match (dl, dr_r) {
             (Some(a), Some(b)) => (a + b) / 2.0,
             (Some(a), None) | (None, Some(a)) => a,
             (None, None) => 0.0,
         };
         let db = |x: f64| if x > 0.0 { 20.0 * x.log10() } else { f64::NEG_INFINITY };
-        let frames = self.frames.max(1) as f64;
-        // ×2 onder de wortel: sinusreferentie, net als de DR Meter.
-        let rms_ch = self.sum_sq.map(|s| db((2.0 * s / frames).sqrt()));
-        let rms = (2.0 * (self.sum_sq[0] + self.sum_sq[1]) / (2.0 * frames)).sqrt();
+        // Blok-RMS'en hebben de sinusreferentie (×2 onder de wortel) al.
+        let rms_ch = [db(rms_l), db(rms_r)];
+        let rms = ((rms_l * rms_l + rms_r * rms_r) / 2.0).sqrt();
         let tp = self.ebu.true_peak(0)?.max(self.ebu.true_peak(1)?);
         let t = TrackLoudness {
             number: self.number,
@@ -279,6 +277,27 @@ mod tests {
         // Sinusreferentie: RMS gelijk aan de piek.
         assert!((t.rms_db - t.peak_db).abs() < 0.05, "rms {}", t.rms_db);
         assert!((t.rms_ch_db[0] - t.peak_db).abs() < 0.05);
+    }
+
+    /// Echte track (ruwe 16-bit stereo) naast de uitkomst van foobar2000:
+    /// `CDRIP_DR_RAW=pad cargo test -p cdrip real_track -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_track_matches_foobar() {
+        let path = std::env::var("CDRIP_DR_RAW").expect("CDRIP_DR_RAW");
+        let bytes = std::fs::read(path).unwrap();
+        let samples: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect();
+        let mut m = TrackMeter::new(1).unwrap();
+        m.add(&samples).unwrap();
+        let d = finish(vec![m]).unwrap();
+        let t = &d.tracks[0];
+        println!("{:?}", t);
+        // foobar2000 DR Meter 1.0.6: DR11, FL 11.87, FR 11.08, RMS -20.24 (FL -19.42, FR -21.27), piek -2.86.
+        assert_eq!(t.dr, 11);
+        assert!((t.dr_ch[0] - 11.87).abs() < 0.006 && (t.dr_ch[1] - 11.08).abs() < 0.006);
+        assert!((t.rms_db - -20.24).abs() < 0.006);
+        assert!((t.rms_ch_db[0] - -19.42).abs() < 0.006 && (t.rms_ch_db[1] - -21.27).abs() < 0.006);
+        assert!((t.peak_db - -2.86).abs() < 0.006);
     }
 
     #[test]
