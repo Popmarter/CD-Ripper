@@ -133,17 +133,26 @@ async function readPlaySide(path, onPart) {
   } finally {
     d.bmp.close();
   }
-  const found = [];
+  const found = [], failed = [];
   for (const [i, s] of strips.entries()) {
     for (const [mirror, img] of [[false, s.plain], [true, s.mirrored]]) {
       onPart && onPart(i, mirror);
-      const res = await invoke("ollama_read", { images: [img], prompt: PLAY_PROMPT, schema: PLAY_SCHEMA });
+      let res;
+      try {
+        res = await invoke("ollama_read", { images: [img], prompt: PLAY_PROMPT, schema: PLAY_SCHEMA });
+      } catch (e) {
+        // Eén stuk dat mislukt: de rest gewoon lezen.
+        failed.push(`deel ${i + 1}${mirror ? " gespiegeld" : ""}: ${e}`);
+        continue;
+      }
       for (const c of res.codes || []) {
         if (!c || norm(c.text).length < 3) continue;
         found.push({ type: c.type, text: c.text.trim(), confidence: c.confidence || "medium", source: `speelkant${mirror ? " (gespiegeld)" : ""}` });
       }
     }
   }
+  if (!found.length && failed.length) throw new Error(failed[0]);
+  if (failed.length) log(`Speelkant: ${failed.length} van 8 stukken niet gelezen (${failed[0]}).`);
   return mergeCodes(found);
 }
 
@@ -165,9 +174,13 @@ async function readLabelSide(path, onSecond) {
   let a, b;
   try {
     const img = (px) => fullDiscImage(d.bmp, d.pxPerMm, d.x, d.y, px, "").base64;
-    a = await invoke("ollama_read", { images: [img(1100)], prompt: LABEL_PROMPT, schema: LABEL_SCHEMA });
+    const ask = (px) => invoke("ollama_read", { images: [img(px)], prompt: LABEL_PROMPT, schema: LABEL_SCHEMA }).catch((e) => ({ error: String(e) }));
+    a = await ask(1100);
     onSecond && onSecond();
-    b = await invoke("ollama_read", { images: [img(1500)], prompt: LABEL_PROMPT, schema: LABEL_SCHEMA });
+    b = await ask(1500);
+    if (a.error && b.error) throw new Error(a.error);
+    if (a.error) a = b;
+    if (b.error) b = a;
   } finally {
     d.bmp.close();
   }
@@ -268,6 +281,7 @@ const PLANTS = [
   [/NIMBUS/i, "Nimbus (Engeland)"],
   [/\bMPO\b/i, "MPO (Frankrijk)"],
   [/CINRAM/i, "Cinram"],
+  [/OPTI\.?\s*ME\.?\s*S/i, "Opti.Me.S. (Italië)"],
   [/\bJVC\b/i, "JVC (Japan)"],
 ];
 
@@ -386,13 +400,21 @@ async function identifyDisc(k) {
     const st = await invoke("ollama_status");
     if (!st.running || !st.model) throw new Error(st.message);
     await invoke("ollama_load");
-    info.codes = await readPlaySide(sp.play, (i, mirror) => !mirror && cdSteps.step("play" + (i + 1)));
+    try {
+      info.codes = await readPlaySide(sp.play, (i, mirror) => !mirror && cdSteps.step("play" + (i + 1)));
+    } catch (e) {
+      info.doubts.push(`De speelkant kon niet gelezen worden: ${e.message || e}`);
+    }
     renderCd(k);
     if (sp.label) {
       cdSteps.step("label1");
-      const lab = await readLabelSide(sp.label, () => cdSteps.step("label2"));
-      info.codes.push(...lab.codes);
-      info.doubts.push(...lab.doubts);
+      try {
+        const lab = await readLabelSide(sp.label, () => cdSteps.step("label2"));
+        info.codes.push(...lab.codes);
+        info.doubts.push(...lab.doubts);
+      } catch (e) {
+        info.doubts.push(`De labelkant kon niet gelezen worden: ${e.message || e}`);
+      }
       renderCd(k);
     }
     if (!info.codes.some((c) => c.type === "matrix")) info.doubts.push("Op de speelkant is geen matrixcode gelezen. Scan de speelkant eventueel opnieuw.");

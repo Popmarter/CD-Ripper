@@ -155,7 +155,7 @@ pub fn ask(url: &str, wanted: &str, images: Vec<String>, prompt: &str, schema: V
         "stream": false,
         "format": schema,
         "keep_alive": "15m",
-        "options": { "temperature": 0, "num_ctx": 8192 },
+        "options": { "temperature": 0, "num_ctx": 8192, "num_predict": 600, "repeat_penalty": 1.15, "repeat_last_n": 128 },
         "messages": [{ "role": "user", "content": prompt, "images": images }],
     });
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(900)).build();
@@ -173,9 +173,46 @@ pub fn ask(url: &str, wanted: &str, images: Vec<String>, prompt: &str, schema: V
         .map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_str(&resp).map_err(|e| format!("antwoord van Ollama onleesbaar: {e}"))?;
     let content = v["message"]["content"].as_str().unwrap_or("");
-    serde_json::from_str(content).map_err(|_| {
+    if let Ok(v) = serde_json::from_str(content) {
+        return Ok(v);
+    }
+    // Afgekapt (bijvoorbeeld een herhalingslus tot de tokenlimiet): red wat er staat.
+    salvage(content, &schema).ok_or_else(|| {
         format!("Ollama gaf geen geldig antwoord: {}", content.chars().take(300).collect::<String>())
     })
+}
+
+/// Haalt bruikbare stukken uit een afgekapt JSON-antwoord: bij een lijst
+/// `codes` de complete code-objecten (ontdubbeld), anders de tekstvelden.
+fn salvage(content: &str, schema: &Value) -> Option<Value> {
+    let props = schema["properties"].as_object()?;
+    if props.contains_key("codes") {
+        let mut codes: Vec<Value> = Vec::new();
+        let mut rest = content;
+        while let Some(start) = rest.find('{') {
+            let tail = &rest[start..];
+            let Some(end) = tail.find('}') else { break };
+            if let Ok(v) = serde_json::from_str::<Value>(&tail[..=end]) {
+                if v["text"].is_string() && !codes.iter().any(|c| c["text"] == v["text"] && c["type"] == v["type"]) {
+                    codes.push(v);
+                }
+            }
+            rest = &tail[1..];
+        }
+        return (!codes.is_empty()).then(|| json!({ "codes": codes }));
+    }
+    let mut out = serde_json::Map::new();
+    for key in props.keys() {
+        let pat = format!("\"{key}\"");
+        let Some(at) = content.find(&pat) else { continue };
+        let Some(after) = content[at + pat.len()..].trim_start().strip_prefix(':') else { continue };
+        let after = after.trim_start();
+        let Some(body) = after.strip_prefix('"') else { continue };
+        if let Some(end) = body.find('"') {
+            out.insert(key.clone(), Value::String(body[..end].to_string()));
+        }
+    }
+    (!out.is_empty()).then(|| Value::Object(out))
 }
 
 /// Laadt het visiemodel in het geheugen (de eerste keer kan dat minuten duren),
@@ -205,6 +242,18 @@ mod tests {
         assert_eq!(pick(&m, ""), "qwen2.5vl:7b");
         assert_eq!(pick(&m, "llama3"), "llama3:8b");
         assert_eq!(pick(&["llama3:8b".to_string()], ""), "");
+    }
+
+    #[test]
+    fn salvages_looping_answer() {
+        let schema = json!({ "properties": { "codes": {} } });
+        let cut = r#"{"codes":[{"type":"matrix","text":"991950112096 1235-B","confidence":"high"},{"type":"other","text":"MANUFACTURED IN ITALY","confidence":"high"},{"type":"matrix","text":"991950112096 1235-B","confidence":"high"},{"type":"matrix","text":"1235-B 1235-B 1235"#;
+        let v = salvage(cut, &schema).unwrap();
+        assert_eq!(v["codes"].as_array().unwrap().len(), 2);
+        let label = json!({ "properties": { "artist": {}, "catno": {} } });
+        let v = salvage(r#"{"artist": "Joan Baez", "catno": "MOW 1"#, &label).unwrap();
+        assert_eq!(v["artist"], "Joan Baez");
+        assert!(v.get("catno").is_none());
     }
 
     #[test]
