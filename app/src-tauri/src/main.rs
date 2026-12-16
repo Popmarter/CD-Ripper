@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 mod matrix;
+mod ollama;
 mod scanner;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -41,6 +42,9 @@ struct Settings {
     /// Resolutie en grootte (vierkant rond de gevonden cd) van een scan.
     scan_dpi: u32,
     scan_area_mm: f64,
+    /// Ollama op deze pc (leeg = http://localhost:11434) en het visiemodel (leeg = automatisch).
+    ollama_url: String,
+    ollama_model: String,
 }
 
 /// De laatste rip die nog aan Discogs gekoppeld moet worden.
@@ -846,6 +850,25 @@ async fn choose_variant(app: AppHandle, id: Option<u64>) -> Res<Chosen> {
     Ok(chosen)
 }
 
+// ---------------------------------------------------------------- Codes lezen (Ollama)
+
+#[tauri::command]
+async fn ollama_status(app: AppHandle) -> Res<ollama::Status> {
+    let s = load_settings(&app);
+    tauri::async_runtime::spawn_blocking(move || ollama::status(&s.ollama_url, &s.ollama_model))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Leest beelden (JPEG, base64) met het lokale visiemodel; antwoord volgens `schema`.
+#[tauri::command]
+async fn ollama_read(app: AppHandle, images: Vec<String>, prompt: String, schema: serde_json::Value) -> Res<serde_json::Value> {
+    let s = load_settings(&app);
+    tauri::async_runtime::spawn_blocking(move || ollama::ask(&s.ollama_url, &s.ollama_model, images, &prompt, schema))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 // ---------------------------------------------------------------- Scannen
 
 fn scans_dir(d: &RippedDisc) -> PathBuf {
@@ -1103,6 +1126,7 @@ fn main() {
             let view = SubmenuBuilder::new(h, "Bee&ld")
                 .text("view-rip", "&Rippen")
                 .text("view-scan", "&Scannen")
+                .text("view-cd", "&Cd-pagina")
                 .text("view-overview", "&Overzicht")
                 .separator()
                 .text("view-matrix", "&Matrix Reader (scans)...")
@@ -1149,6 +1173,8 @@ fn main() {
             scan_project,
             scanner_list,
             scan_now,
+            ollama_status,
+            ollama_read,
             scan_import,
             scan_read,
             scan_assign,

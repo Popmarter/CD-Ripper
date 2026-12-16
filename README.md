@@ -29,8 +29,15 @@ volledig automatisch met de lade en dubbel-cd's.
    herkent zonder AI welke kant welke is en bewaart `Scans/speelkant.jpg` en `Scans/labelkant.jpg`
    bij de image van de cd. Lukt scannen vanuit de app niet, dan kan een scanbestand met **Bestand…**.
 
-Het plan voor de volgende fasen (interne scanfunctie, lokaal codes lezen, cd-pagina) staat in de
-projectmap. Koppelen aan Discogs werkt voorlopig alleen voor albums van één cd.
+7. Cd-pagina (vanaf 0.8.0, Beeld > Cd-pagina; opent vanzelf na het scannen): de codes worden gratis op
+   deze pc gelezen met [Ollama](https://ollama.com) en een visiemodel (`ollama pull qwen2.5vl:7b`); de
+   labelkant twee keer, bij verschil meldt de pagina twijfel. Daarna zoekt de app de uitgave via
+   MusicBrainz, CTDB, de barcode uit de cd en de matrix/IFPI/catalogusnummers op Discogs, en toont
+   feiten, waarschijnlijkheden en hun bron, de persfabriek en een samenvatting. **Dit is mijn cd** tagt,
+   hernoemt, zet de cd in de collectiemap (Instellingen) en bewaart `Scans/rapport.txt`.
+   **Laad volgende cd** opent de lade voor de volgende.
+
+Koppelen aan Discogs werkt voorlopig alleen voor albums van één cd.
 
 ## Matrix Reader (vanaf 0.5.0)
 

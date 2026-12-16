@@ -95,6 +95,10 @@
         <div class="grow col">
           <div id="scan-instruction" style="font-size:15px;font-weight:bold;min-height:44px"></div>
           <div id="scan-status" class="muted" style="min-height:18px"></div>
+          <div class="row" style="margin-top:4px">
+            <div class="progress grow"><div id="scan-bar"></div></div>
+            <span id="scan-progress-text" style="width:260px">Gereed</span>
+          </div>
         </div>
         <div class="btn-col">
           <button id="btn-scan" class="default" disabled>Scan now</button>
@@ -121,6 +125,51 @@
       <p class="muted">Eén cd per keer, waar je wilt op de glasplaat; de app zoekt hem zelf. Eerst de speelkant naar beneden,
         dan dezelfde cd omgedraaid op dezelfde plek. De app herkent zelf welke kant welke is.</p>
     </fieldset>
+  </div>
+
+  <!-- ============ Cd-pagina ============ -->
+  <div id="page-cd" class="page hidden">
+    <fieldset>
+      <legend>Cd <span id="cd-which"></span></legend>
+      <div class="row" style="align-items:flex-start;gap:12px">
+        <img id="cd-cover" alt="" style="width:96px;height:96px;object-fit:cover;background:#ddd;border:1px solid #999">
+        <div class="grow col">
+          <div id="cd-title" style="font-size:16px;font-weight:bold">Nog niet vastgesteld</div>
+          <div id="cd-summary" style="margin-top:4px;line-height:1.45"></div>
+          <div class="row" style="margin-top:6px">
+            <div class="progress grow"><div id="cd-bar"></div></div>
+            <span id="cd-progress-text" style="width:260px">Gereed</span>
+          </div>
+        </div>
+        <div class="btn-col">
+          <button id="cd-next" class="default">Laad volgende cd</button>
+          <button id="cd-again">Opnieuw lezen</button>
+          <button id="cd-notfound" title="De juiste uitgave staat er niet bij: koppel aan de hoofduitgave van het album">Niet gevonden</button>
+          <button id="cd-folder" disabled>Map openen</button>
+        </div>
+      </div>
+    </fieldset>
+    <div class="row" style="align-items:stretch;gap:8px;flex:1;min-height:0">
+      <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
+        <legend>Feiten en waarschijnlijkheden</legend>
+        <div class="list" style="flex:1">
+          <table>
+            <thead><tr><th>Gegeven</th><th>Waarde</th><th>Zeker?</th><th>Bron</th></tr></thead>
+            <tbody id="cd-facts"></tbody>
+          </table>
+        </div>
+      </fieldset>
+      <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
+        <legend>Mogelijke uitgaven op Discogs</legend>
+        <div id="cd-doubts"></div>
+        <div class="list" style="flex:1">
+          <table>
+            <thead><tr><th>Score</th><th>Uitgave</th><th>Waarom</th><th></th></tr></thead>
+            <tbody id="cd-cands"></tbody>
+          </table>
+        </div>
+      </fieldset>
+    </div>
   </div>
 
   <!-- ============ Overzicht ============ -->
@@ -209,6 +258,14 @@
           </div>
         </fieldset>
         <fieldset>
+          <legend>Codes lezen (gratis, op deze pc met Ollama)</legend>
+          <div class="form">
+            <label>Visiemodel:</label>
+            <div class="row"><input id="ollama-model" type="text" class="grow" placeholder="automatisch (qwen2.5vl)"><button id="btn-ollama">Controleren</button></div>
+          </div>
+          <div id="ollama-status" class="muted" style="margin-top:4px"></div>
+        </fieldset>
+        <fieldset>
           <legend>Matrix Reader</legend>
           <div class="form">
             <label>Scanarchief (scans zonder rip):</label>
@@ -224,6 +281,8 @@
   </div>
 
   <script src="discimage.js"></script>
+  <script src="identify.js"></script>
   <script src="app.js"></script>
+  <script src="cdpage.js"></script>
 </body>
 </html>

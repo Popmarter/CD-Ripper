@@ -1,0 +1,215 @@
+// Matching logic shared by the main window (cd page) and the Matrix Reader.
+/* ===== MATCHING LOGIC (pure functions, also used by tests) ===== */
+const CodeTypes = {
+  matrix: "Matrix / Runout",
+  mastering_sid: "Mastering SID",
+  mould_sid: "Mould SID",
+  label_code: "Label Code",
+  catno: "Catalogusnr. (label)",
+  artist: "Artiest (label)",
+  title: "Titel (label)",
+  other: "Overig",
+};
+
+// Uppercase, strip everything except letters/digits. Used for comparing identifiers.
+function norm(s) {
+  return (s || "").toUpperCase().normalize("NFKD").replace(/[^A-Z0-9]/g, "");
+}
+
+// Normalise the look-alike characters that OCR / etching often confuses.
+function fuzzyNorm(s) {
+  return norm(s).replace(/O/g, "0").replace(/[IL]/g, "1").replace(/S/g, "5").replace(/B/g, "8").replace(/Z/g, "2");
+}
+
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  const m = a.length, n = b.length;
+  if (!m) return n; if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+
+// Best similarity (0..1) of needle inside haystack: exact/substring = 1, otherwise
+// best sliding-window edit similarity.
+function containsSimilarity(needle, haystack) {
+  if (!needle || !haystack) return 0;
+  if (haystack.includes(needle)) return 1;
+  const fn = fuzzyNorm(needle), fh = fuzzyNorm(haystack);
+  if (fh.includes(fn)) return 0.95;
+  if (fn.includes(fh) && fh.length >= 4) return 0.8 * fh.length / fn.length + 0.1;
+  let best = 0;
+  const L = fn.length;
+  for (let len = Math.max(1, L - 2); len <= L + 2; len++) {
+    for (let i = 0; i + len <= fh.length; i++) {
+      const d = levenshtein(fn, fh.slice(i, i + len));
+      best = Math.max(best, 1 - d / Math.max(L, len));
+    }
+  }
+  if (fh.length < L - 2) best = Math.max(best, 1 - levenshtein(fn, fh) / L);
+  return best;
+}
+
+// Which Discogs identifier types are relevant for a code type.
+function typeFilter(codeType) {
+  switch (codeType) {
+    case "mastering_sid": return t => /mastering sid/i.test(t);
+    case "mould_sid": return t => /mould sid/i.test(t);
+    case "label_code": return t => /label code/i.test(t);
+    case "catno": return () => false;
+    case "matrix": return t => /matrix|runout/i.test(t);
+    default: return () => true;
+  }
+}
+
+// Score one release (Discogs /releases/{id} JSON) against the read codes.
+// Returns { score 0..100, details:[{code, sim, matchedValue, info}] }
+// Strict on purpose: a release only scores high when the disc's own numbers are on it.
+function scoreRelease(release, codes) {
+  const ids = (release.identifiers || []).map(i => ({ type: i.type || "", value: i.value || "", description: i.description || "" }));
+  const weights = { matrix: 3, mastering_sid: 1.5, mould_sid: 1.5, label_code: 0.5, catno: 1.5, other: 1 };
+  const catnos = (release.labels || []).map(l => l.catno || "").filter(c => c && !/none/i.test(c));
+  const mismatch = {};
+  // Key tokens of the matrix code (catalogue number like "GRACD208", job number like "10373831"):
+  // they must be on the release. A misread digit or two in a long number still counts as "near".
+  const hayVals = ids.map(i => i.value).concat((release.labels || []).map(l => l.catno || ""));
+  const hayTokens = hayVals.flatMap(matrixTokens);
+  const hayJoined = hayVals.map(v => norm(v).replace(/O/g, "0")).join("|");
+  hayTokens.push(...hayVals.flatMap(v => String(v).toUpperCase().replace(/O/g, "0").match(/\d{4,}/g) || []));
+  const tokens = codes.filter(c => c.type === "matrix").flatMap(c => matrixTokens(c.text));
+  const tokenCredits = tokens.map(t => tokenCredit(t, hayTokens, hayJoined));
+  const exact = tokenCredits.filter(x => x === 1).length;
+  const tokenScore = tokens.length ? tokenCredits.reduce((a, b) => a + b, 0) / tokens.length : 0;
+  let total = 0, got = 0;
+  const details = [];
+  for (const c of codes) {
+    const n = norm(c.text);
+    if (n.length < 2) continue;
+    if (c.type === "artist" || c.type === "title") {
+      // Artist / title from the printed label: no points, but a clear mismatch means another album.
+      const names = c.type === "artist" ? (release.artists || []).map(a => a.name.replace(/\s*\(\d+\)$/, "")) : [release.title || ""];
+      const sim = Math.max(0, ...names.map(nm => Math.max(containsSimilarity(n, norm(nm)), containsSimilarity(norm(nm), n))));
+      const various = names.some(nm => /various/i.test(nm)) || /various/i.test(c.text);
+      details.push({ code: c, sim, matchedValue: `${c.type === "artist" ? "Artiest" : "Titel"}: ${names.join(", ")}`, info: false });
+      if (!various && sim < 0.8) mismatch[c.type] = true;
+      continue;
+    }
+    const filt = typeFilter(c.type);
+    let best = 0, bestVal = null;
+    if (c.type === "catno") {
+      // Catalogue number from the printed label: compare with the release's catalogue numbers.
+      for (const cn of catnos) {
+        const m = norm(cn), letters = x => x.replace(/[^A-Z]/g, "");
+        // Same number with or without a short suffix/prefix digit ("990 2281" ~ "9902281", "GRACD 208-2"),
+        // but the letter prefix must agree ("VMD 79332-2" is not "79332-2").
+        const sim = m === n ? 1 : (m.length >= 5 && (n.includes(m) || m.includes(n)) && letters(m) === letters(n)) ? 0.95 : containsSimilarity(n, m) * 0.85;
+        if (sim > best) { best = sim; bestVal = `Catalogusnr.: ${cn}`; }
+      }
+      details.push({ code: c, sim: best, matchedValue: best >= 0.5 ? bestVal : null, info: false });
+      if (!catnos.length) continue;
+      if (best < 0.95 && c.confidence !== "low") mismatch.catno = true;
+      const w = weights.catno * (c.confidence === "low" ? 0.6 : 1);
+      total += w; got += w * (best >= 0.95 ? best : 0);
+      continue;
+    }
+    for (const id of ids) {
+      // Prefer identifiers of the right type; others count at a discount.
+      const factor = filt(id.type) ? 1 : 0.85;
+      const s = containsSimilarity(n, norm(id.value)) * factor;
+      if (s > best) { best = s; bestVal = `${id.type}${id.description ? " (" + id.description + ")" : ""}: ${id.value}`; }
+    }
+    // Text without digits ("MASTERED BY DADC AUSTRIA", "Sony DADC") is printed on thousands of discs:
+    // shown for information, never counted.
+    const info = !/\d/.test(c.text);
+    details.push({ code: c, sim: best, matchedValue: best >= 0.5 ? bestVal : null, info });
+    if (info) continue;
+    // An identifier that is absent on Discogs is weak evidence (many entries are incomplete),
+    // so only count codes whose type Discogs actually lists for this release, or matrix codes.
+    const typeListed = ids.some(id => filt(id.type));
+    if (c.type === "label_code" && typeListed && best < 0.95 && c.confidence !== "low") mismatch.label_code = true;
+    if (!typeListed && c.type !== "matrix") continue;
+    const w = (weights[c.type] ?? 1) * (c.confidence === "low" ? 0.6 : 1);
+    // Near misses earn little: 0.95+ counts fully, 0.80 → 0, in between linear up to half.
+    let credit = best >= 0.95 ? best : best >= 0.8 ? 0.5 * (best - 0.8) / 0.15 : 0;
+    // Token evidence can lift a matrix code that was read with a few wrong characters.
+    if (c.type === "matrix" && exact) credit = Math.max(credit, tokenScore * (c.confidence !== "high" ? 0.85 : 0.8));
+    total += w;
+    got += w * credit;
+  }
+  let score = total ? Math.round(100 * got / total) : 0;
+  // Key tokens of the matrix code (catalogue number like "GRACD208", job number like "10373831"):
+  // they must be on the release. A misread digit or two in a long number still counts as "near".
+  if (tokens.length) {
+    if (!exact) score = Math.min(score, 30);              // none of its own numbers on the release
+    else if (exact < tokens.length) score = Math.min(score, 85);
+  }
+  // Contradictions from the printed label: another catalogue number, label code or artist means
+  // another release, however well a (short) matrix number happens to match.
+  if (mismatch.artist) score = Math.min(score, 25);
+  else if (mismatch.catno || mismatch.label_code) score = Math.min(score, 55);
+  else if (mismatch.title) score = Math.min(score, 70);
+  return { score, details, tokens, exact };
+}
+
+// Tokens worth checking in a matrix code: 4+ characters with at least one digit.
+function matrixTokens(text) {
+  return String(text || "").toUpperCase().split(/[\s\/·•|@*&,;:()]+/)
+    .map(t => norm(t).replace(/O/g, "0"))
+    .filter(t => t.length >= 4 && /\d/.test(t));
+}
+// 1 = exactly on the release, 0.6 = near (a digit or two off), 0 = absent.
+function tokenCredit(tok, hayTokens, hayJoined) {
+  // Letters+digits ("GRACD208") may be split on Discogs ("GRACD 208"): look in the joined value.
+  // Pure numbers must match a whole number on the release, not a piece of a longer one.
+  if (/[A-Z]/.test(tok) ? hayJoined.includes(tok) : hayTokens.includes(tok)) return 1;
+  let best = 0;
+  for (const h of hayTokens) {
+    if (Math.abs(h.length - tok.length) > 2) continue;
+    best = Math.max(best, 1 - levenshtein(fuzzyNorm(tok), fuzzyNorm(h)) / Math.max(tok.length, h.length));
+  }
+  return best >= 0.95 ? 1 : best >= 0.7 && tok.length >= 6 ? 0.6 : 0;
+}
+
+// Build the list of search strings sent to Discogs' "barcode" (identifier) search.
+function buildQueries(codes) {
+  const qs = [];
+  const add = (q, weight, from, fallbackOnly = false) => {
+    q = q.trim().replace(/\s+/g, " ");
+    if (q.length < 4) return;
+    if (!qs.some(x => x.q.toUpperCase() === q.toUpperCase())) qs.push({ q, weight, from, fallbackOnly });
+  };
+  const order = { matrix: 0, other: 1, mould_sid: 2, mastering_sid: 2, label_code: 3 };
+  const sorted = [...codes].sort((a, b) => (order[a.type] ?? 9) - (order[b.type] ?? 9));
+  for (const c of sorted) {
+    const t = (c.text || "").trim();
+    if (!t || c.type === "artist" || c.type === "title") continue; // searched separately, see searchDiscogs
+    if (c.type === "catno") {
+      // Printed catalogue number: searched with Discogs' catno field, only when the codes found nothing.
+      if (norm(t).length >= 3) qs.push({ q: t, weight: 1, from: c, fallbackOnly: true, catno: true });
+    } else if (c.type === "matrix" || c.type === "other") {
+      // Text without digits ("Sony DADC") matches thousands of releases: use it only for scoring.
+      if (!/\d/.test(t)) continue;
+      add(t, 3, c);
+      // Tokens that look like catalogue numbers / pressing codes (letters+digits, ≥5 chars)
+      const tokens = t.split(/[\s@·•|\/]+/).filter(x => norm(x).length >= 5 && /\d/.test(x));
+      for (const tok of tokens) {
+        add(tok, 2, c);
+        // Core catalogue part before punctuation, e.g. "755960774-2.2" → "755960774"
+        const core = tok.match(/^[A-Za-z]*\d[A-Za-z0-9]{5,}/);
+        if (core && core[0] !== tok) add(core[0], 1, c);
+      }
+      // Without spaces, e.g. "DIDX 1234" → "DIDX1234"
+      if (/\s/.test(t)) add(t.replace(/\s+/g, ""), 1, c);
+    } else {
+      add(t, 1, c, true);
+    }
+  }
+  return qs;
+}
+/* ===== END MATCHING LOGIC ===== */

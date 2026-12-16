@@ -59,6 +59,7 @@ listen("menu", (e) => {
     case "view-rip": showPage("page-rip"); break;
     case "view-overview": showPage("page-overview"); break;
     case "view-scan": openScanPage(); break;
+    case "view-cd": showPage("page-cd"); break;
     case "settings": openSettings(); break;
     case "cancel-project": cancelProject(); break;
     case "about": log("CD-Ripper – bitperfect rippen met AccurateRip, CTDB en Discogs."); break;
@@ -97,6 +98,8 @@ function openSettings() {
     (settings.scanner_id ? `<option value="${esc(settings.scanner_id)}" selected>${esc(settings.scanner_id)}</option>` : "");
   $("scan-dpi").value = String(settings.scan_dpi || 1200);
   $("scan-area").value = settings.scan_area_mm || 130;
+  $("ollama-model").value = settings.ollama_model || "";
+  $("ollama-status").textContent = "";
   $("discogs-token").value = settings.discogs_token;
   $("folder-found").innerHTML = folderOptions([], settings.folder_found);
   $("folder-unsure").innerHTML = folderOptions([], settings.folder_unsure);
@@ -153,12 +156,20 @@ $("btn-settings-save").onclick = async () => {
   settings.scanner_id = $("scanner-id").value;
   settings.scan_dpi = Number($("scan-dpi").value) || 1200;
   settings.scan_area_mm = Number($("scan-area").value) || 130;
+  settings.ollama_model = $("ollama-model").value.trim();
   settings.discogs_token = $("discogs-token").value.trim();
   settings.folder_found = Number($("folder-found").value) || 0;
   settings.folder_unsure = Number($("folder-unsure").value) || 0;
   settings.drive = $("drive").value;
   await invoke("save_settings", { settings });
   $("settings").classList.add("hidden");
+};
+$("btn-ollama").onclick = async () => {
+  settings.ollama_model = $("ollama-model").value.trim();
+  await invoke("save_settings", { settings });
+  $("ollama-status").textContent = "Controleren…";
+  const st = await invoke("ollama_status").catch((e) => ({ message: String(e) }));
+  $("ollama-status").textContent = st.message;
 };
 $("drive").onchange = async () => {
   present = false;
@@ -388,6 +399,7 @@ function verdict(found, v) {
 
 function ripDone(done) {
   const r = done.result;
+  cdFacts[done.disc] = { disc, result: r, discs: done.discs };
   ripping = false;
   lastStage = "";
   lastResult = r;
@@ -426,7 +438,7 @@ function ripDone(done) {
     log(`Album klaar: ${done.discs} cd's geript. Nu scannen.`);
   } else {
     linkable = true;
-    status(`${quality}. Nu scannen; koppelen aan Discogs kan met Zoeken of de Matrix Reader.`);
+    status(`${quality}. Nu scannen.`);
   }
   refreshProject();
   updateButtons();
@@ -478,7 +490,7 @@ function renderScan() {
   if (!p || !p.list.length) text = "Rip eerst een cd; daarna scan je hem hier.";
   else if (st === "none") text = `Cd ${scanDisc}: leg de cd met de speelkant (de glimmende kant) naar beneden ergens op de glasplaat en klik op Scan now.`;
   else if (st === "half") text = `Cd ${scanDisc}: draai de cd om op dezelfde plek (bedrukte kant naar beneden) en klik op Scan now.`;
-  else if (p.list.every((d) => scanState(d) === "done") && p.ripped_all) text = `Alle cd's zijn gescand. Leg de volgende cd in de lade. (Codes lezen en zoeken komt in de volgende versie.)`;
+  else if (p.list.every((d) => scanState(d) === "done") && p.ripped_all) text = `Alle cd's zijn gescand. De codes worden gelezen; kijk op de cd-pagina.`;
   else if (p.list.every((d) => scanState(d) === "done")) text = `Cd ${scanDisc} is gescand. Leg cd ${p.list.length + 1} in de lade om verder te rippen.`;
   else text = `Cd ${scanDisc} is gescand.`;
   $("scan-instruction").textContent = text;
@@ -547,7 +559,9 @@ async function loadScan(path) {
 /** Overzichtsscan van de hele glasplaat; geeft het gebied (mm) rond de cd terug. */
 async function findDiscOnGlass() {
   scanStatus("Overzichtsscan van de glasplaat (de cd zoeken)…");
+  scanSteps.step("pre");
   const pre = await invoke("scan_now", { disc: scanDisc, preview: true });
+  scanSteps.step("find");
   const { bmp } = await loadScan(pre.path);
   try {
     const pxPerMm = pre.dpi / 25.4;
@@ -614,6 +628,8 @@ async function handleScan(res) {
   log(`Cd ${k} gescand: speelkant en labelkant opgeslagen in de map Scans van de cd.`);
   scanStatus(note + warn, !cur.found);
   await loadScanProject();
+  // Beide kanten gescand: codes lezen en de uitgave zoeken (op de achtergrond verder scannen kan).
+  setTimeout(() => identifyDisc(k), 0);
 }
 
 async function doScan(fromFile) {
@@ -627,16 +643,30 @@ async function doScan(fromFile) {
   renderScan();
   try {
     let res;
+    const dpi = settings.scan_dpi || 1200;
+    scanSteps.start(fromFile
+      ? [{ id: "import", label: "Bestand overnemen", secs: 2 }, { id: "check", label: "Scan bekijken", secs: 5 }]
+      : [
+          { id: "pre", label: "Overzichtsscan (lamp warmt op)", secs: 60 },
+          { id: "find", label: "Cd zoeken", secs: 3 },
+          { id: "scan" + dpi, label: `Scherpe scan op ${dpi} dpi`, secs: dpi >= 1200 ? 120 : 45 },
+          { id: "check", label: "Scan bekijken", secs: 5 },
+        ]);
     if (fromFile) {
       scanStatus("Bestand overnemen…");
+      scanSteps.step("import");
       res = await invoke("scan_import", { disc: scanDisc, source });
     } else {
       const region = await findDiscOnGlass();
-      scanStatus(`Cd gevonden. Scannen op ${settings.scan_dpi || 1200} dpi… (dat duurt even)`);
+      scanStatus(`Cd gevonden. Scannen op ${dpi} dpi… (dat duurt even)`);
+      scanSteps.step("scan" + dpi);
       res = await invoke("scan_now", { disc: scanDisc, preview: false, region });
     }
+    scanSteps.step("check");
     await handleScan(res);
+    scanSteps.done("Scan klaar");
   } catch (e) {
+    scanSteps.fail("Scannen mislukt");
     const noCd = String(e).startsWith("Geen cd gevonden");
     scanStatus(noCd ? String(e) : `${e} Geen scanner beschikbaar? Gebruik 'Bestand…' of kies de scanner bij Opties > Instellingen.`, true);
   }
