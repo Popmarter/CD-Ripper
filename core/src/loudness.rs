@@ -86,6 +86,8 @@ pub struct DiscLoudness {
     pub tracks: Vec<TrackLoudness>,
     /// "Official DR value": gemiddelde van de tracks, afgerond.
     pub dr: u32,
+    /// Gemiddelde gewogen naar tracklengte (de "unofficial improvement" van foobar2000).
+    pub dr_weighted: f64,
     pub lufs: f64,
     pub lra: f64,
     pub true_peak_db: f64,
@@ -170,8 +172,13 @@ pub fn finish(meters: Vec<TrackMeter>) -> anyhow::Result<DiscLoudness> {
     }
     let with_dr: Vec<f64> = tracks.iter().filter(|t| t.dr > 0).map(|t| t.dr_exact).collect();
     let dr = if with_dr.is_empty() { 0 } else { (with_dr.iter().sum::<f64>() / with_dr.len() as f64).round() as u32 };
+    let (wsum, wlen) = tracks
+        .iter()
+        .filter(|t| t.dr > 0)
+        .fold((0.0, 0.0), |(a, b), t| (a + t.dr_exact * t.seconds, b + t.seconds));
     Ok(DiscLoudness {
         dr,
+        dr_weighted: if wlen > 0.0 { wsum / wlen } else { 0.0 },
         lufs: EbuR128::loudness_global_multiple(states.iter())?,
         lra: EbuR128::loudness_range_multiple(states.iter())?,
         true_peak_db: tracks.iter().map(|t| t.true_peak_db).fold(f64::NEG_INFINITY, f64::max),
@@ -212,6 +219,7 @@ pub fn dr_text(d: &DiscLoudness, title: &str) -> String {
     s.push_str(line);
     s.push_str(&format!("Aantal tracks:  {}\r\n", d.tracks.len()));
     s.push_str(&format!("DR van de cd:   DR{}\r\n", d.dr));
+    s.push_str(&format!("Gewogen naar tracklengte: DR{} ({:.2})\r\n", d.dr_weighted.round(), d.dr_weighted));
     s.push_str("\r\nDR = verschil tussen de piek en het luidste deel van de muziek. Hoger is dynamischer;\r\nonder DR8 is meestal sterk gecomprimeerd (loudness war).\r\n");
     s
 }
