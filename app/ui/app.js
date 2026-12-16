@@ -260,16 +260,33 @@ async function eject() {
 // --- Lade bewaken: cd erin = meteen inlezen, cd eruit = alles leeg ---
 // Begint op false: ligt er bij het starten al een cd in, dan wordt die ingelezen.
 let present = false;
+let slowDrive = false;
 async function watchDrive() {
-  if (!ripping && !reading && $("drive").value) {
-    try {
-      const now = await invoke("disc_present", { driveLetter: $("drive").value });
-      if (present === false && now) {
-        log("Cd geplaatst.");
-        readDisc(5);
+  try {
+    if (!ripping && !reading && $("drive").value) {
+      const letter = $("drive").value;
+      // Een station dat niet antwoordt mag het bewaken niet stilzetten.
+      const now = await Promise.race([
+        invoke("disc_present", { driveLetter: letter }),
+        sleep(15000).then(() => "timeout"),
+      ]);
+      if (now === "timeout") {
+        if (!slowDrive) status(`Station ${letter} reageert niet. Klik op Start rip als er een cd in ligt.`);
+        slowDrive = true;
+      } else {
+        if (slowDrive) status("Gereed. Leg een cd in de lade.");
+        slowDrive = false;
+        if (present === false && now) {
+          log("Cd geplaatst.");
+          readDisc(5);
+        }
+        present = now;
       }
-      present = now;
-    } catch (_) {}
+    } else if (!$("drive").value && !ripping) {
+      status("Geen cd-station gevonden. Kies het station bovenaan of sluit het aan.");
+    }
+  } catch (_) {
+    // volgende ronde opnieuw
   }
   setTimeout(watchDrive, 2000);
 }
@@ -922,6 +939,7 @@ listen("rip-failed", (e) => ripFailed(e.payload));
 loadSettings().then(async () => {
   await refreshProject();
   log("CD-Ripper gestart. Plaats een cd en kies Inlezen.");
+  status("Gereed. Leg een cd in de lade.");
   if (!settings.discogs_token) log("Tip: vul je Discogs-token in via Opties > Instellingen.");
   updateButtons();
   watchDrive();
