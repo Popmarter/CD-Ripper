@@ -212,7 +212,7 @@ fn salvage(content: &str, schema: &Value) -> Option<Value> {
             out.insert(key.clone(), Value::String(body[..end].to_string()));
         }
     }
-    (!out.is_empty()).then(|| Value::Object(out))
+    if out.is_empty() { None } else { Some(Value::Object(out)) }
 }
 
 /// Laadt het visiemodel in het geheugen (de eerste keer kan dat minuten duren),
