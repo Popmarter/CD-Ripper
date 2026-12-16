@@ -375,6 +375,7 @@ function summaryText(f, info, best, plant) {
   }
   if (plant) parts.push(`Geperst bij ${plant.name}.`);
   if (info.linked) parts.push("Gekoppeld: de bestanden zijn getagd en hernoemd.");
+  if (!r && info.state === "done") parts.push("Deze cd is niet geript (scannen zonder rip), dus koppelen kan hier niet.");
   return parts.join(" ");
 }
 

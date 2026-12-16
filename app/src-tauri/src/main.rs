@@ -37,8 +37,9 @@ struct Settings {
     folder_unsure: u64,
     /// Matrix Reader: map voor gearchiveerde scans die (nog) niet bij een rip horen.
     scan_archive_dir: String,
-    /// WIA-scanner (leeg = de eerste die Windows kent).
+    /// WIA-scanner (leeg = de eerste die Windows kent) en zijn naam.
     scanner_id: String,
+    scanner_name: String,
     /// Resolutie en grootte (vierkant rond de gevonden cd) van een scan.
     scan_dpi: u32,
     scan_area_mm: f64,
@@ -246,6 +247,25 @@ fn new_project(state: State<'_, AppState>, discs: u32) -> Res<Project> {
     let p = Project { id: chrono::Local::now().format("%Y-%m-%d %H.%M").to_string(), discs, ripped: Vec::new() };
     *state.project.lock().unwrap() = Some(p.clone());
     Ok(p)
+}
+
+/// Scannen (en codes lezen) zonder eerst te rippen: een project van één cd
+/// zonder rip, met de scans in het scanarchief.
+#[tauri::command]
+fn scan_only_project(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("Er loopt al een rip.".into());
+    }
+    let id = chrono::Local::now().format("%Y-%m-%d %H.%M.%S").to_string();
+    let dir = PathBuf::from(load_settings(&app).scan_archive_dir).join(format!("Zonder rip {id}"));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let p = Project {
+        id,
+        discs: 1,
+        ripped: vec![RippedDisc { cddb: String::new(), accurate: false, image_dir: dir.clone(), tracks_dir: dir }],
+    };
+    *state.project.lock().unwrap() = Some(p);
+    Ok(())
 }
 
 /// Het lopende project, als er nog cd's van geript moeten worden.
@@ -929,6 +949,11 @@ fn scan_name() -> String {
 }
 
 #[tauri::command]
+fn scan_cancel() {
+    scanner::cancel();
+}
+
+#[tauri::command]
 async fn scanner_list() -> Res<Vec<scanner::Scanner>> {
     scanner::list().await
 }
@@ -1145,6 +1170,7 @@ fn main() {
                 .text("rip", "&Rippen")
                 .text("eject", "&Lade openen")
                 .separator()
+                .text("scan-only", "&Scannen zonder rip")
                 .text("cancel-project", "Project a&fbreken")
                 .separator()
                 .text("quit", "&Afsluiten")
@@ -1198,6 +1224,8 @@ fn main() {
             cancel_project,
             scan_project,
             scanner_list,
+            scan_cancel,
+            scan_only_project,
             scan_now,
             ollama_status,
             ollama_read,

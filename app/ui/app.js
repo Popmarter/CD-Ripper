@@ -62,6 +62,7 @@ listen("menu", (e) => {
     case "view-cd": showPage("page-cd"); break;
     case "settings": openSettings(); break;
     case "cancel-project": cancelProject(); break;
+    case "scan-only": scanWithoutRip(); break;
     case "about": log("CD-Ripper – bitperfect rippen met AccurateRip, CTDB en Discogs."); break;
   }
 });
@@ -95,7 +96,7 @@ function openSettings() {
   $("tracks-dir").value = settings.tracks_dir;
   $("scan-archive-dir").value = settings.scan_archive_dir;
   $("scanner-id").innerHTML = `<option value="">(de eerste die Windows kent)</option>` +
-    (settings.scanner_id ? `<option value="${esc(settings.scanner_id)}" selected>${esc(settings.scanner_id)}</option>` : "");
+    (settings.scanner_id ? `<option value="${esc(settings.scanner_id)}" selected>${esc(settings.scanner_name || settings.scanner_id)}</option>` : "");
   $("scan-dpi").value = String(settings.scan_dpi || 1200);
   $("scan-area").value = settings.scan_area_mm || 130;
   $("ollama-model").value = settings.ollama_model || "";
@@ -154,6 +155,7 @@ $("btn-settings-save").onclick = async () => {
   settings.tracks_dir = $("tracks-dir").value.trim();
   settings.scan_archive_dir = $("scan-archive-dir").value.trim();
   settings.scanner_id = $("scanner-id").value;
+  settings.scanner_name = $("scanner-id").selectedOptions[0] ? $("scanner-id").selectedOptions[0].textContent : "";
   settings.scan_dpi = Number($("scan-dpi").value) || 1200;
   settings.scan_area_mm = Number($("scan-area").value) || 130;
   settings.ollama_model = $("ollama-model").value.trim();
@@ -459,6 +461,23 @@ function scanState(d) {
   return "none";
 }
 
+/** Scannen en codes lezen zonder te rippen (bijvoorbeeld om te testen). */
+async function scanWithoutRip() {
+  if (ripping) return;
+  try {
+    await invoke("scan_only_project");
+    for (const k of Object.keys(firstScan)) delete firstScan[k];
+    for (const k of Object.keys(previews)) delete previews[k];
+    for (const k of Object.keys(cdFacts)) delete cdFacts[k];
+    for (const k of Object.keys(cdInfo)) delete cdInfo[k];
+    scanDisc = 1;
+    log("Scannen zonder rip: de scans komen in het scanarchief.");
+    await openScanPage();
+  } catch (e) {
+    log(`Fout: ${e}`);
+  }
+}
+
 async function openScanPage() {
   showPage("page-scan");
   await loadScanProject();
@@ -487,7 +506,7 @@ function renderScan() {
   const cur = p && p.list.find((d) => d.disc === scanDisc);
   const st = cur ? scanState(cur) : null;
   let text = "";
-  if (!p || !p.list.length) text = "Rip eerst een cd; daarna scan je hem hier.";
+  if (!p || !p.list.length) text = "Rip eerst een cd, of kies Bestand > Scannen zonder rip.";
   else if (st === "none") text = `Cd ${scanDisc}: leg de cd met de speelkant (de glimmende kant) naar beneden ergens op de glasplaat en klik op Scan now.`;
   else if (st === "half") text = `Cd ${scanDisc}: draai de cd om op dezelfde plek (bedrukte kant naar beneden) en klik op Scan now.`;
   else if (p.list.every((d) => scanState(d) === "done") && p.ripped_all) text = `Alle cd's zijn gescand. De codes worden gelezen; kijk op de cd-pagina.`;
@@ -514,6 +533,7 @@ function renderScan() {
   $("btn-scan-file").disabled = !can || st === "done";
   $("btn-scan-swap").disabled = !can || st !== "done";
   $("btn-scan-redo").disabled = !can || st === "none";
+  $("btn-scan-stop").disabled = !scanBusy;
   drawScanPreviews(cur, st);
 }
 
@@ -657,6 +677,7 @@ async function doScan(fromFile) {
       scanSteps.step("import");
       res = await invoke("scan_import", { disc: scanDisc, source });
     } else {
+      await ensureScanner();
       const region = await findDiscOnGlass();
       scanStatus(`Cd gevonden. Scannen op ${dpi} dpi… (dat duurt even)`);
       scanSteps.step("scan" + dpi);
@@ -674,7 +695,29 @@ async function doScan(fromFile) {
   renderScan();
 }
 
+/** Nog geen scanner gekozen: zelf zoeken. Eén scanner (of één Epson/Perfection): die
+ *  kiezen en onthouden. Anders vragen. */
+async function ensureScanner() {
+  if (settings.scanner_id) return;
+  scanStatus("Scanner zoeken…");
+  const list = await invoke("scanner_list");
+  if (!list.length) throw "Windows kent geen scanner (WIA). Staat de scanner aan en aangesloten?";
+  const pick = list.length === 1 ? list[0] : list.filter((x) => /perfection|epson|scan/i.test(x.name)).length === 1 ? list.find((x) => /perfection|epson|scan/i.test(x.name)) : null;
+  if (!pick) {
+    openSettings();
+    throw "Er zijn meerdere scanners. Kies je scanner bij Instellingen (knop Zoeken) en klik op OK.";
+  }
+  settings.scanner_id = pick.id;
+  settings.scanner_name = pick.name;
+  await invoke("save_settings", { settings });
+  log(`Scanner gekozen en onthouden: ${pick.name || pick.id}.`);
+}
+
 $("btn-scan").onclick = () => doScan(false);
+$("btn-scan-stop").onclick = () => {
+  invoke("scan_cancel");
+  scanStatus("Stoppen…");
+};
 $("btn-scan-file").onclick = () => doScan(true);
 $("btn-scan-swap").onclick = async () => {
   const cur = scanProj && scanProj.list.find((d) => d.disc === scanDisc);

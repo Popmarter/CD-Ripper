@@ -122,11 +122,36 @@ fn powershell() -> PathBuf {
     if p.is_file() { p } else { PathBuf::from("powershell.exe") }
 }
 
+/// Eén scanneropdracht tegelijk (scannen of zoeken); WIA kan er niet meer aan.
+static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Gezet door "Stoppen": de lopende opdracht wordt afgebroken.
+static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Breekt de lopende scan (of het zoeken naar scanners) af.
+pub fn cancel() {
+    CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn lock() -> Res<std::sync::MutexGuard<'static, ()>> {
+    match BUSY.try_lock() {
+        Ok(g) => {
+            CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+            Ok(g)
+        }
+        Err(std::sync::TryLockError::Poisoned(p)) => Ok(p.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            Err("De scanner is nog bezig. Wacht even of klik op Stoppen.".into())
+        }
+    }
+}
+
 /// Draait een script (verborgen venster) en geeft stdout terug.
 fn run_ps(script: &str, args: &[String], timeout: Duration) -> Res<String> {
     let dir = std::env::temp_dir().join("cd-ripper");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let file = dir.join(format!("wia-{}.ps1", std::process::id()));
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let file = dir.join(format!("wia-{}-{n}.ps1", std::process::id()));
     std::fs::write(&file, script).map_err(|e| e.to_string())?;
     let mut cmd = Command::new(powershell());
     cmd.args(["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File"])
@@ -157,10 +182,17 @@ fn run_ps(script: &str, args: &[String], timeout: Duration) -> Res<String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
+            Ok(None) if CANCEL.load(std::sync::atomic::Ordering::SeqCst) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&file);
+                return Err("Scannen gestopt.".into());
+            }
             Ok(None) if start.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("De scanner reageerde niet op tijd.".into());
+                let _ = std::fs::remove_file(&file);
+                return Err("De scanner reageerde niet op tijd. Staat hij aan, en is Epson Scan 2 dicht?".into());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(e) => return Err(e.to_string()),
@@ -198,6 +230,7 @@ pub struct Scanner {
 
 pub async fn list() -> Res<Vec<Scanner>> {
     tauri::async_runtime::spawn_blocking(|| {
+        let _busy = lock()?;
         let out = run_ps(LIST_PS, &[], Duration::from_secs(60))?;
         let t = out.trim();
         if t.is_empty() {
@@ -244,7 +277,8 @@ pub fn scan(device: &str, dpi: u32, region: Option<Region>, out: &Path, keep_ori
     if keep_original {
         args.extend(["-OrigFile".into(), out.with_extension("orig.png").display().to_string()]);
     }
-    let stdout = run_ps(SCAN_PS, &args, Duration::from_secs(300))?;
+    let _busy = lock()?;
+    let stdout = run_ps(SCAN_PS, &args, Duration::from_secs(if region.is_none() && dpi < 300 { 240 } else { 420 }))?;
     // De scanner kan een andere resolutie gekozen hebben dan gevraagd.
     let dpi = serde_json::from_str::<serde_json::Value>(stdout.trim().lines().last().unwrap_or(""))
         .ok()
