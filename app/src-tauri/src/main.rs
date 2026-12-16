@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+mod matrix;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -31,6 +33,8 @@ struct Settings {
     folder_found: u64,
     /// Collectiemap voor cd's waarvan de uitgave niet gevonden is.
     folder_unsure: u64,
+    /// Matrix Reader: map voor gearchiveerde scans die (nog) niet bij een rip horen.
+    scan_archive_dir: String,
 }
 
 /// De laatste rip die nog aan Discogs gekoppeld moet worden.
@@ -82,6 +86,9 @@ fn load_settings(app: &AppHandle) -> Settings {
     }
     if s.tracks_dir.is_empty() {
         s.tracks_dir = default_dir(app, "Tracks");
+    }
+    if s.scan_archive_dir.is_empty() {
+        s.scan_archive_dir = default_dir(app, "Scanarchief");
     }
     let drives = drive::list();
     if s.drive.is_empty() || !drives.contains(&s.drive) {
@@ -581,7 +588,7 @@ async fn variant_detail(app: AppHandle, id: u64) -> Res<Release> {
     .await
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Chosen {
     image_dir: PathBuf,
     tracks_dir: PathBuf,
@@ -659,9 +666,9 @@ fn choose(app: &AppHandle, c: &Client, pending: &Pending, id: Option<u64>) -> an
     })
 }
 
-#[tauri::command]
-async fn choose_variant(app: AppHandle, id: Option<u64>) -> Res<Chosen> {
-    let c = client(&app)?;
+/// Koppelt de wachtende rip aan uitgave `id` (of `None`: niet gevonden).
+async fn link(app: &AppHandle, id: Option<u64>) -> Res<Chosen> {
+    let c = client(app)?;
     let pending = app.state::<AppState>().pending.lock().unwrap().take().ok_or("Er is geen rip om te koppelen.")?;
     let app2 = app.clone();
     let (result, pending) = tauri::async_runtime::spawn_blocking(move || {
@@ -675,6 +682,91 @@ async fn choose_variant(app: AppHandle, id: Option<u64>) -> Res<Chosen> {
         *app.state::<AppState>().pending.lock().unwrap() = Some(pending);
     }
     result.map_err(err)
+}
+
+#[tauri::command]
+async fn choose_variant(app: AppHandle, id: Option<u64>) -> Res<Chosen> {
+    let chosen = link(&app, id).await?;
+    let _ = app.emit("rip-linked", (id, chosen.clone()));
+    Ok(chosen)
+}
+
+// ---------------------------------------------------------------- Matrix Reader
+
+/// Opent het venster van de Matrix Reader (of haalt het naar voren).
+fn show_matrix(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(w) = app.get_webview_window("matrix") {
+        let _ = w.unminimize();
+        return w.set_focus();
+    }
+    WebviewWindowBuilder::new(app, "matrix", WebviewUrl::App("matrix.html".into()))
+        .title("CD-Ripper – Matrix Reader")
+        .inner_size(1280.0, 900.0)
+        .min_inner_size(900.0, 600.0)
+        .build()?;
+    Ok(())
+}
+
+#[tauri::command]
+fn open_matrix(app: AppHandle) -> Res<()> {
+    show_matrix(&app).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+struct RipCandidate {
+    id: u64,
+    hint: String,
+}
+
+/// Wat de Matrix Reader over de wachtende rip moet weten.
+#[derive(Serialize, Default)]
+struct RipStatus {
+    pending: bool,
+    tracks: usize,
+    cddb: String,
+    accurate: bool,
+    /// Varianten die de ripper al vond (via disc-ID, CTDB, barcode, master).
+    candidates: Vec<RipCandidate>,
+}
+
+#[tauri::command]
+fn mx_rip_status(state: State<'_, AppState>) -> RipStatus {
+    let p = state.pending.lock().unwrap();
+    let Some(p) = p.as_ref() else { return RipStatus::default() };
+    let s = state.search.lock().unwrap();
+    RipStatus {
+        pending: true,
+        tracks: p.result.tracks.len(),
+        cddb: format!("{:08X}", p.info.ids.cddb),
+        accurate: p.result.accurate,
+        candidates: s.candidates.iter().map(|c| RipCandidate { id: c.version.id, hint: c.hint.clone() }).collect(),
+    }
+}
+
+/// De Matrix Reader heeft de persing gevonden: koppel de wachtende rip eraan
+/// (taggen, hernoemen, collectiemap), net als "Dit is mijn cd".
+#[tauri::command]
+async fn mx_link_rip(app: AppHandle, id: u64) -> Res<Chosen> {
+    let chosen = link(&app, Some(id)).await?;
+    let _ = app.emit("rip-linked", (Some(id), chosen.clone()));
+    Ok(chosen)
+}
+
+/// Archiveert een bestand van de Matrix Reader. `base`: image-map van de
+/// zojuist gekoppelde rip; leeg = het scanarchief uit Instellingen.
+#[tauri::command]
+fn mx_archive(app: AppHandle, dir: String, name: String, data: String, base: Option<String>) -> Res<matrix::Archived> {
+    let root = match base.filter(|b| !b.trim().is_empty()) {
+        Some(b) => {
+            let p = PathBuf::from(b);
+            if !p.is_dir() {
+                return Err("de map van de rip bestaat niet".into());
+            }
+            p
+        }
+        None => PathBuf::from(load_settings(&app).scan_archive_dir),
+    };
+    matrix::archive(&root, &dir, &name, &data)
 }
 
 // ---------------------------------------------------------------- Overzicht
@@ -696,6 +788,12 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
+        // Hoofdvenster dicht = hele app dicht (ook als de Matrix Reader nog open staat).
+        .on_window_event(|w, e| {
+            if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {
+                w.app_handle().exit(0);
+            }
+        })
         .setup(|app| {
             use tauri::menu::{MenuBuilder, SubmenuBuilder};
             let h = app.handle();
@@ -709,6 +807,8 @@ fn main() {
             let view = SubmenuBuilder::new(h, "Bee&ld")
                 .text("view-rip", "&Rippen")
                 .text("view-overview", "&Overzicht")
+                .separator()
+                .text("view-matrix", "&Matrix Reader (scans)...")
                 .build()?;
             let opts = SubmenuBuilder::new(h, "&Opties").text("settings", "&Instellingen...").build()?;
             let help = SubmenuBuilder::new(h, "&Help").text("about", "&Over CD-Ripper").build()?;
@@ -718,6 +818,8 @@ fn main() {
                 let id = event.id().0.as_str();
                 if id == "quit" {
                     app.exit(0);
+                } else if id == "view-matrix" {
+                    let _ = show_matrix(app);
                 } else {
                     let _ = app.emit("menu", id);
                 }
@@ -742,7 +844,17 @@ fn main() {
             variant_detail,
             choose_variant,
             rips,
-            remove_rip
+            remove_rip,
+            open_matrix,
+            mx_rip_status,
+            mx_link_rip,
+            mx_archive,
+            matrix::mx_status,
+            matrix::mx_upload,
+            matrix::mx_fetch,
+            matrix::mx_read,
+            matrix::mx_list_scans,
+            matrix::mx_read_scan
         ])
         .run(tauri::generate_context!())
         .expect("CD-Ripper kon niet starten");

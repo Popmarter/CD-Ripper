@@ -1,0 +1,1668 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CD-Ripper – Matrix Reader</title>
+<style>
+  :root { --bg:#111418; --panel:#1b2027; --line:#2c333d; --text:#e8ecf1; --muted:#9aa5b1; --accent:#4fb3ff; --ok:#3ccf8e; --warn:#ffb84f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:16px; }
+  header h1 { font-size:18px; margin:0; font-weight:600; }
+  header .spacer { flex:1; }
+  main { display:grid; grid-template-columns: minmax(380px, 1fr) minmax(380px, 1fr); gap:16px; padding:16px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  h2 { font-size:15px; margin:0 0 10px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  button { background:#2a3340; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:8px 12px; font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); color:#06121d; border-color:var(--accent); font-weight:600; }
+  button:disabled { opacity:.45; cursor:default; }
+  input, select { background:#10141a; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:7px 9px; font:inherit; }
+  label { color:var(--muted); font-size:13px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
+  .viewport { position:relative; aspect-ratio: 4/3; background:#000; border-radius:8px; overflow:hidden; }
+  .viewport video { width:100%; height:100%; object-fit:cover; transform-origin:center; }
+  .viewport .guide { position:absolute; inset:0; pointer-events:none; }
+  .thumbs { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+  .thumbs figure { margin:0; position:relative; }
+  .thumbs img { width:110px; height:82px; object-fit:cover; border-radius:6px; border:1px solid var(--line); display:block; }
+  .thumbs button { position:absolute; top:3px; right:3px; padding:0 6px; font-size:12px; }
+  table { width:100%; border-collapse:collapse; }
+  td, th { padding:5px 6px; border-bottom:1px solid var(--line); text-align:left; vertical-align:middle; }
+  th { color:var(--muted); font-weight:500; font-size:13px; }
+  td input[type=text] { width:100%; font-family: ui-monospace, Consolas, monospace; }
+  .status { color:var(--muted); font-size:13px; min-height:1.4em; white-space:pre-wrap; }
+  .status.err { color:#ff7a7a; }
+  .result { display:flex; gap:12px; padding:10px; border:1px solid var(--line); border-radius:8px; margin-bottom:10px; }
+  .result img { width:84px; height:84px; object-fit:cover; border-radius:5px; background:#000; }
+  .result .meta { flex:1; min-width:0; }
+  .result a { color:var(--accent); text-decoration:none; font-weight:600; }
+  .score { font-weight:700; font-size:18px; }
+  .result .side { display:flex; flex-direction:column; align-items:flex-end; gap:8px; }
+  .result button.add { white-space:nowrap; font-size:13px; padding:6px 10px; }
+  .photo { font-size:13px; margin-top:6px; }
+  #photoCheck { margin:6px 0 10px; color:var(--text); }
+  .ripbox { margin:12px 20px 0; padding:10px 14px; border:1px solid var(--accent); border-radius:10px; background:#14202c; font-size:14px; }
+  .ripbox.idle { border-color:var(--line); background:var(--panel); color:var(--muted); }
+  .result button.link { white-space:nowrap; font-size:13px; padding:6px 10px; }
+  .riptag { font-size:12.5px; }
+  .tie { border:1px solid var(--warn); border-radius:8px; padding:8px 10px; margin-bottom:10px; font-size:13px; color:var(--text); }
+  .hit { color:var(--ok); } .partial { color:var(--warn); } .miss { color:var(--muted); }
+  .ids { font-family: ui-monospace, Consolas, monospace; font-size:12px; color:var(--muted); margin-top:4px; }
+  .ids div { overflow-wrap:anywhere; }
+  dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; width:min(520px, 92vw); }
+  dialog input { width:100%; }
+  .hint { color:var(--muted); font-size:12.5px; }
+  a { color:var(--accent); }
+  .col { display:flex; flex-direction:column; gap:16px; min-width:0; }
+  .previews { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .previews figure { margin:0; background:#000; border-radius:8px; padding:6px; text-align:center; }
+  .previews figcaption { color:var(--muted); font-size:13px; margin-bottom:4px; }
+  .previews canvas { width:100%; max-height:340px; object-fit:contain; cursor:crosshair; display:block; }
+  .previews .empty { color:var(--muted); font-size:13px; padding:40px 0; }
+  .disc .sides { display:flex; gap:4px; }
+  .queue { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
+  .disc { display:flex; gap:10px; align-items:center; padding:6px; border:1px solid var(--line); border-radius:8px; cursor:pointer; }
+  .disc.active { border-color:var(--accent); background:#16202b; }
+  .disc img { width:56px; height:56px; border-radius:50%; object-fit:cover; background:#000; }
+  .disc .meta { flex:1; min-width:0; font-size:13px; }
+  .disc .meta b { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  details > summary { cursor:pointer; color:var(--muted); font-weight:600; text-transform:uppercase; font-size:15px; letter-spacing:.04em; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Matrix Reader</h1>
+  <span class="hint">Cd scannen → codes laten uitlezen → juiste persing op Discogs vinden → koppelen aan de rip</span>
+  <span class="spacer"></span>
+  <button id="btnSettings">Instellingen</button>
+</header>
+<div id="ripBox" class="ripbox idle">CD-Ripper: geen rip die op koppeling wacht.</div>
+
+<main>
+  <div class="col">
+  <!-- 1a. Scanner -->
+  <section>
+    <h2>1. Scannen</h2>
+    <div class="row">
+      <button id="btnWatch" class="primary">📂 Scanmap bewaken…</button>
+      <input type="file" id="scanInput" accept="image/jpeg,image/png" multiple hidden>
+      <button id="btnOpenScan">Scan openen…</button>
+      <label><input type="checkbox" id="autoRun" checked> automatisch uitlezen en zoeken</label>
+    </div>
+    <div class="row">
+      <span class="hint">Kant wordt herkend. Lukt dat niet, dan geldt:</span>
+      <label><input type="radio" name="side" id="sidePlay" checked> speelkant</label>
+      <label><input type="radio" name="side" id="sideLabel"> labelkant</label>
+    </div>
+    <div id="sideHint" class="hint">Leg de cd's met de leeskant (spiegelkant) naar beneden en scan.</div>
+    <div id="scanStatus" class="status"></div>
+    <div id="scanPreviews" class="previews" hidden>
+      <figure><figcaption id="capPlay">Speelkant</figcaption><canvas id="prevPlay" title="Klik op het midden van een cd die niet gevonden is"></canvas><div id="emptyPlay" class="empty">nog niet gescand</div></figure>
+      <figure><figcaption id="capLabel">Labelkant</figcaption><canvas id="prevLabel" title="Klik op het midden van een cd die niet gevonden is"></canvas><div id="emptyLabel" class="empty">nog niet gescand</div></figure>
+    </div>
+    <div id="discQueue" class="queue"></div>
+    <p class="hint">Scan elke cd twee keer: eerst de speelkant, dan dezelfde cd's op dezelfde plek omgedraaid. Nieuwe scans in de bewaakte map worden vanzelf opgepikt; elke cd wordt gevonden, de binnenring wordt uitgeknipt en 'ontrold' tot rechte regels tekst. Mist er een cd, klik dan in de voorbeeldscan op het midden ervan.</p>
+  </section>
+
+  <!-- 1b. Camera -->
+  <section>
+  <details>
+    <summary>Of: camera</summary>
+    <div class="row">
+      <select id="camSelect" title="Camera"></select>
+      <button id="btnStart">Camera starten</button>
+      <label>Zoom <input id="zoom" type="range" min="1" max="4" step="0.1" value="1"></label>
+      <button id="btnRotate" title="Beeld 90° draaien">⟳ 90°</button>
+    </div>
+    <div class="viewport">
+      <video id="video" autoplay playsinline muted></video>
+      <svg class="guide" viewBox="0 0 100 75" preserveAspectRatio="none"><rect x="10" y="7.5" width="80" height="60" fill="none" stroke="rgba(79,179,255,.35)" stroke-dasharray="2 2" stroke-width=".3"/></svg>
+    </div>
+    <div class="row">
+      <button id="btnCapture" class="primary" disabled>📸 Foto maken (spatie)</button>
+      <label><input type="file" id="fileInput" accept="image/*" multiple hidden><button id="btnUpload" type="button">Foto's uploaden…</button></label>
+      <button id="btnClearShots">Wissen</button>
+    </div>
+    <p class="hint">Tip: draai de cd na elke foto een stukje (bijv. 4 foto's per rondje), zodat de hele ring in beeld komt. Schuin licht en geen spiegeling van de LED op de tekst werkt het best.</p>
+  </details>
+  </section>
+  </div>
+
+  <!-- 2 + 3 -->
+  <section>
+    <h2>2. Codes uitlezen</h2>
+    <div id="thumbs" class="thumbs"></div>
+    <div class="row">
+      <button id="btnRead" class="primary" disabled>Codes uitlezen met AI</button>
+      <button id="btnAddCode">+ Code handmatig</button>
+    </div>
+    <div id="readStatus" class="status"></div>
+    <table id="codesTable" hidden>
+      <thead><tr><th style="width:140px">Soort</th><th>Tekst (corrigeer gerust)</th><th style="width:60px">Zeker</th><th style="width:30px"></th></tr></thead>
+      <tbody></tbody>
+    </table>
+
+    <h2 style="margin-top:18px">3. Zoeken op Discogs</h2>
+    <div class="row">
+      <button id="btnSearch" class="primary" disabled>Zoek release</button>
+      <label><input type="checkbox" id="onlyCD" checked> alleen CD</label>
+      <button id="btnArchive" title="Beide scans en een rapport van deze cd opslaan in het scanarchief (zie Opties > Instellingen in CD-Ripper)">💾 Archiveren</button>
+      <button id="btnPhotos" disabled title="Laat Claude de foto's die bij de kandidaten op Discogs staan vergelijken met jouw scan">🖼 Vergelijk met Discogs-foto's</button>
+    </div>
+    <div id="searchStatus" class="status"></div>
+    <div id="photoCheck" class="status"></div>
+    <div id="results"></div>
+  </section>
+</main>
+
+<dialog id="settings">
+  <form method="dialog">
+    <h2>Instellingen</h2>
+    <p class="hint">Deze instellingen horen bij de Matrix Reader. Laat je het Discogs-token leeg, dan gebruikt hij het token van CD-Ripper (Opties &gt; Instellingen).</p>
+    <p><label>Codes uitlezen via<br><select id="engine" style="width:100%">
+      <option value="claude-code">Claude Code op deze pc (je Claude-abonnement)</option>
+      <option value="api">Anthropic API key (betalen per gebruik)</option>
+    </select></label></p>
+    <p data-engine="claude-code"><label>Model voor Claude Code (leeg = je standaardmodel)<br><input id="ccModel" type="text" placeholder="bijv. opus of sonnet"></label></p>
+    <p data-engine="claude-code"><label>Pad naar claude.exe (leeg = zelf zoeken)<br><input id="ccPath" type="text" placeholder="bijv. C:\Users\Bas\.local\bin\claude.exe"></label><br><span class="hint" id="ccFound"></span></p>
+    <p data-engine="api"><label>Anthropic API key<br><input id="anthropicKey" type="password" placeholder="sk-ant-…"></label><br>
+      <span class="hint">Aan te maken op <a href="https://console.anthropic.com/settings/keys" target="_blank">console.anthropic.com</a>.</span></p>
+    <p data-engine="api"><label>Model<br><input id="modelName" type="text"></label></p>
+    <p><label>Discogs persoonlijke token<br><input id="discogsToken" type="password" placeholder="leeg = token van CD-Ripper"></label><br>
+      <span class="hint">Gratis: <a href="https://www.discogs.com/settings/developers" target="_blank">discogs.com/settings/developers</a> → "Generate new token".</span></p>
+    <p><label>Scanresolutie (dpi)<br><input id="scanDpi" type="number" min="150" max="6400" step="1"></label><br>
+      <span class="hint">Alleen gebruikt als het scanbestand zelf geen resolutie vermeldt. Zet je scanprofiel op dezelfde waarde (advies: 600, of 1200 met een kleiner scangebied).</span></p>
+    <div class="row"><button value="save" class="primary">Opslaan</button><button value="cancel">Annuleren</button></div>
+  </form>
+</dialog>
+
+<script>
+/* ===== MATCHING LOGIC (pure functions, also used by tests) ===== */
+const CodeTypes = {
+  matrix: "Matrix / Runout",
+  mastering_sid: "Mastering SID",
+  mould_sid: "Mould SID",
+  label_code: "Label Code",
+  catno: "Catalogusnr. (label)",
+  artist: "Artiest (label)",
+  title: "Titel (label)",
+  other: "Overig",
+};
+
+// Uppercase, strip everything except letters/digits. Used for comparing identifiers.
+function norm(s) {
+  return (s || "").toUpperCase().normalize("NFKD").replace(/[^A-Z0-9]/g, "");
+}
+
+// Normalise the look-alike characters that OCR / etching often confuses.
+function fuzzyNorm(s) {
+  return norm(s).replace(/O/g, "0").replace(/[IL]/g, "1").replace(/S/g, "5").replace(/B/g, "8").replace(/Z/g, "2");
+}
+
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  const m = a.length, n = b.length;
+  if (!m) return n; if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+
+// Best similarity (0..1) of needle inside haystack: exact/substring = 1, otherwise
+// best sliding-window edit similarity.
+function containsSimilarity(needle, haystack) {
+  if (!needle || !haystack) return 0;
+  if (haystack.includes(needle)) return 1;
+  const fn = fuzzyNorm(needle), fh = fuzzyNorm(haystack);
+  if (fh.includes(fn)) return 0.95;
+  if (fn.includes(fh) && fh.length >= 4) return 0.8 * fh.length / fn.length + 0.1;
+  let best = 0;
+  const L = fn.length;
+  for (let len = Math.max(1, L - 2); len <= L + 2; len++) {
+    for (let i = 0; i + len <= fh.length; i++) {
+      const d = levenshtein(fn, fh.slice(i, i + len));
+      best = Math.max(best, 1 - d / Math.max(L, len));
+    }
+  }
+  if (fh.length < L - 2) best = Math.max(best, 1 - levenshtein(fn, fh) / L);
+  return best;
+}
+
+// Which Discogs identifier types are relevant for a code type.
+function typeFilter(codeType) {
+  switch (codeType) {
+    case "mastering_sid": return t => /mastering sid/i.test(t);
+    case "mould_sid": return t => /mould sid/i.test(t);
+    case "label_code": return t => /label code/i.test(t);
+    case "catno": return () => false;
+    case "matrix": return t => /matrix|runout/i.test(t);
+    default: return () => true;
+  }
+}
+
+// Score one release (Discogs /releases/{id} JSON) against the read codes.
+// Returns { score 0..100, details:[{code, sim, matchedValue, info}] }
+// Strict on purpose: a release only scores high when the disc's own numbers are on it.
+function scoreRelease(release, codes) {
+  const ids = (release.identifiers || []).map(i => ({ type: i.type || "", value: i.value || "", description: i.description || "" }));
+  const weights = { matrix: 3, mastering_sid: 1.5, mould_sid: 1.5, label_code: 0.5, catno: 1.5, other: 1 };
+  const catnos = (release.labels || []).map(l => l.catno || "").filter(c => c && !/none/i.test(c));
+  const mismatch = {};
+  // Key tokens of the matrix code (catalogue number like "GRACD208", job number like "10373831"):
+  // they must be on the release. A misread digit or two in a long number still counts as "near".
+  const hayVals = ids.map(i => i.value).concat((release.labels || []).map(l => l.catno || ""));
+  const hayTokens = hayVals.flatMap(matrixTokens);
+  const hayJoined = hayVals.map(v => norm(v).replace(/O/g, "0")).join("|");
+  hayTokens.push(...hayVals.flatMap(v => String(v).toUpperCase().replace(/O/g, "0").match(/\d{4,}/g) || []));
+  const tokens = codes.filter(c => c.type === "matrix").flatMap(c => matrixTokens(c.text));
+  const tokenCredits = tokens.map(t => tokenCredit(t, hayTokens, hayJoined));
+  const exact = tokenCredits.filter(x => x === 1).length;
+  const tokenScore = tokens.length ? tokenCredits.reduce((a, b) => a + b, 0) / tokens.length : 0;
+  let total = 0, got = 0;
+  const details = [];
+  for (const c of codes) {
+    const n = norm(c.text);
+    if (n.length < 2) continue;
+    if (c.type === "artist" || c.type === "title") {
+      // Artist / title from the printed label: no points, but a clear mismatch means another album.
+      const names = c.type === "artist" ? (release.artists || []).map(a => a.name.replace(/\s*\(\d+\)$/, "")) : [release.title || ""];
+      const sim = Math.max(0, ...names.map(nm => Math.max(containsSimilarity(n, norm(nm)), containsSimilarity(norm(nm), n))));
+      const various = names.some(nm => /various/i.test(nm)) || /various/i.test(c.text);
+      details.push({ code: c, sim, matchedValue: `${c.type === "artist" ? "Artiest" : "Titel"}: ${names.join(", ")}`, info: false });
+      if (!various && sim < 0.8) mismatch[c.type] = true;
+      continue;
+    }
+    const filt = typeFilter(c.type);
+    let best = 0, bestVal = null;
+    if (c.type === "catno") {
+      // Catalogue number from the printed label: compare with the release's catalogue numbers.
+      for (const cn of catnos) {
+        const m = norm(cn), letters = x => x.replace(/[^A-Z]/g, "");
+        // Same number with or without a short suffix/prefix digit ("990 2281" ~ "9902281", "GRACD 208-2"),
+        // but the letter prefix must agree ("VMD 79332-2" is not "79332-2").
+        const sim = m === n ? 1 : (m.length >= 5 && (n.includes(m) || m.includes(n)) && letters(m) === letters(n)) ? 0.95 : containsSimilarity(n, m) * 0.85;
+        if (sim > best) { best = sim; bestVal = `Catalogusnr.: ${cn}`; }
+      }
+      details.push({ code: c, sim: best, matchedValue: best >= 0.5 ? bestVal : null, info: false });
+      if (!catnos.length) continue;
+      if (best < 0.95 && c.confidence !== "low") mismatch.catno = true;
+      const w = weights.catno * (c.confidence === "low" ? 0.6 : 1);
+      total += w; got += w * (best >= 0.95 ? best : 0);
+      continue;
+    }
+    for (const id of ids) {
+      // Prefer identifiers of the right type; others count at a discount.
+      const factor = filt(id.type) ? 1 : 0.85;
+      const s = containsSimilarity(n, norm(id.value)) * factor;
+      if (s > best) { best = s; bestVal = `${id.type}${id.description ? " (" + id.description + ")" : ""}: ${id.value}`; }
+    }
+    // Text without digits ("MASTERED BY DADC AUSTRIA", "Sony DADC") is printed on thousands of discs:
+    // shown for information, never counted.
+    const info = !/\d/.test(c.text);
+    details.push({ code: c, sim: best, matchedValue: best >= 0.5 ? bestVal : null, info });
+    if (info) continue;
+    // An identifier that is absent on Discogs is weak evidence (many entries are incomplete),
+    // so only count codes whose type Discogs actually lists for this release, or matrix codes.
+    const typeListed = ids.some(id => filt(id.type));
+    if (c.type === "label_code" && typeListed && best < 0.95 && c.confidence !== "low") mismatch.label_code = true;
+    if (!typeListed && c.type !== "matrix") continue;
+    const w = (weights[c.type] ?? 1) * (c.confidence === "low" ? 0.6 : 1);
+    // Near misses earn little: 0.95+ counts fully, 0.80 → 0, in between linear up to half.
+    let credit = best >= 0.95 ? best : best >= 0.8 ? 0.5 * (best - 0.8) / 0.15 : 0;
+    // Token evidence can lift a matrix code that was read with a few wrong characters.
+    if (c.type === "matrix" && exact) credit = Math.max(credit, tokenScore * (c.confidence !== "high" ? 0.85 : 0.8));
+    total += w;
+    got += w * credit;
+  }
+  let score = total ? Math.round(100 * got / total) : 0;
+  // Key tokens of the matrix code (catalogue number like "GRACD208", job number like "10373831"):
+  // they must be on the release. A misread digit or two in a long number still counts as "near".
+  if (tokens.length) {
+    if (!exact) score = Math.min(score, 30);              // none of its own numbers on the release
+    else if (exact < tokens.length) score = Math.min(score, 85);
+  }
+  // Contradictions from the printed label: another catalogue number, label code or artist means
+  // another release, however well a (short) matrix number happens to match.
+  if (mismatch.artist) score = Math.min(score, 25);
+  else if (mismatch.catno || mismatch.label_code) score = Math.min(score, 55);
+  else if (mismatch.title) score = Math.min(score, 70);
+  return { score, details, tokens, exact };
+}
+
+// Tokens worth checking in a matrix code: 4+ characters with at least one digit.
+function matrixTokens(text) {
+  return String(text || "").toUpperCase().split(/[\s\/·•|@*&,;:()]+/)
+    .map(t => norm(t).replace(/O/g, "0"))
+    .filter(t => t.length >= 4 && /\d/.test(t));
+}
+// 1 = exactly on the release, 0.6 = near (a digit or two off), 0 = absent.
+function tokenCredit(tok, hayTokens, hayJoined) {
+  // Letters+digits ("GRACD208") may be split on Discogs ("GRACD 208"): look in the joined value.
+  // Pure numbers must match a whole number on the release, not a piece of a longer one.
+  if (/[A-Z]/.test(tok) ? hayJoined.includes(tok) : hayTokens.includes(tok)) return 1;
+  let best = 0;
+  for (const h of hayTokens) {
+    if (Math.abs(h.length - tok.length) > 2) continue;
+    best = Math.max(best, 1 - levenshtein(fuzzyNorm(tok), fuzzyNorm(h)) / Math.max(tok.length, h.length));
+  }
+  return best >= 0.95 ? 1 : best >= 0.7 && tok.length >= 6 ? 0.6 : 0;
+}
+
+// Build the list of search strings sent to Discogs' "barcode" (identifier) search.
+function buildQueries(codes) {
+  const qs = [];
+  const add = (q, weight, from, fallbackOnly = false) => {
+    q = q.trim().replace(/\s+/g, " ");
+    if (q.length < 4) return;
+    if (!qs.some(x => x.q.toUpperCase() === q.toUpperCase())) qs.push({ q, weight, from, fallbackOnly });
+  };
+  const order = { matrix: 0, other: 1, mould_sid: 2, mastering_sid: 2, label_code: 3 };
+  const sorted = [...codes].sort((a, b) => (order[a.type] ?? 9) - (order[b.type] ?? 9));
+  for (const c of sorted) {
+    const t = (c.text || "").trim();
+    if (!t || c.type === "artist" || c.type === "title") continue; // searched separately, see searchDiscogs
+    if (c.type === "catno") {
+      // Printed catalogue number: searched with Discogs' catno field, only when the codes found nothing.
+      if (norm(t).length >= 3) qs.push({ q: t, weight: 1, from: c, fallbackOnly: true, catno: true });
+    } else if (c.type === "matrix" || c.type === "other") {
+      // Text without digits ("Sony DADC") matches thousands of releases: use it only for scoring.
+      if (!/\d/.test(t)) continue;
+      add(t, 3, c);
+      // Tokens that look like catalogue numbers / pressing codes (letters+digits, ≥5 chars)
+      const tokens = t.split(/[\s@·•|\/]+/).filter(x => norm(x).length >= 5 && /\d/.test(x));
+      for (const tok of tokens) {
+        add(tok, 2, c);
+        // Core catalogue part before punctuation, e.g. "755960774-2.2" → "755960774"
+        const core = tok.match(/^[A-Za-z]*\d[A-Za-z0-9]{5,}/);
+        if (core && core[0] !== tok) add(core[0], 1, c);
+      }
+      // Without spaces, e.g. "DIDX 1234" → "DIDX1234"
+      if (/\s/.test(t)) add(t.replace(/\s+/g, ""), 1, c);
+    } else {
+      add(t, 1, c, true);
+    }
+  }
+  return qs;
+}
+/* ===== END MATCHING LOGIC ===== */
+</script>
+
+<script>
+/* ===== SCAN LOGIC: find discs in a flatbed scan, crop the hub, unwrap the ring ===== */
+// All sizes in millimetres; CD geometry per the Red Book (hole Ø15, data starts at Ø46).
+const CD_GEOM = { holeR: 7.5, outerR: 60, ringMin: 7.8, ringMax: 24.5, hubHalf: 25.5 };
+
+// Resolution stored in the file itself (JPEG JFIF density or PNG pHYs). 0 if unknown.
+function readDpi(b) {
+  if (b[0] === 0xFF && b[1] === 0xD8) {
+    let i = 2;
+    while (i + 14 < b.length && b[i] === 0xFF) {
+      const marker = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+      if (marker === 0xE0 && b[i + 4] === 0x4A && b[i + 5] === 0x46 && b[i + 6] === 0x49 && b[i + 7] === 0x46) {
+        const units = b[i + 11], xd = (b[i + 12] << 8) | b[i + 13];
+        return units === 1 ? xd : units === 2 ? xd * 2.54 : 0;
+      }
+      if (marker === 0xDA) break;
+      i += 2 + len;
+    }
+  } else if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) {
+    let i = 8;
+    while (i + 12 <= b.length) {
+      const len = ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+      const type = String.fromCharCode(b[i + 4], b[i + 5], b[i + 6], b[i + 7]);
+      if (type === "pHYs") {
+        const ppm = ((b[i + 8] << 24) | (b[i + 9] << 16) | (b[i + 10] << 8) | b[i + 11]) >>> 0;
+        return b[i + 16] === 1 ? ppm * 0.0254 : 0;
+      }
+      if (type === "IDAT" || type === "IEND") break;
+      i += 12 + len;
+    }
+  }
+  return 0;
+}
+
+function boxBlur(src, w, h, r) {
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h), n = 2 * r + 1;
+  for (let y = 0; y < h; y++) {
+    let s = 0;
+    for (let x = -r; x <= r; x++) s += src[y * w + Math.min(w - 1, Math.max(0, x))];
+    for (let x = 0; x < w; x++) {
+      tmp[y * w + x] = s / n;
+      s += src[y * w + Math.min(w - 1, x + r + 1)] - src[y * w + Math.max(0, x - r)];
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let s = 0;
+    for (let y = -r; y <= r; y++) s += tmp[Math.min(h - 1, Math.max(0, y)) * w + x];
+    for (let y = 0; y < h; y++) {
+      out[y * w + x] = s / n;
+      s += tmp[Math.min(h - 1, y + r + 1) * w + x] - tmp[Math.max(0, y - r) * w + x];
+    }
+  }
+  return out;
+}
+
+// Radial-symmetry voting: every strong edge votes along its gradient line at distances dMin..dMax (px).
+// All the concentric circles of a CD (hole, stacking ring, mirror band, outer edge) vote for the same point.
+function radialVotes(gray, w, h, dMin, dMax, edgeFrac = 0.12) {
+  const g = boxBlur(gray, w, h, 1);
+  const gx = new Float32Array(w * h), gy = new Float32Array(w * h), mag = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x;
+    const a = g[i - w - 1], b = g[i - w], c = g[i - w + 1], d = g[i - 1], f = g[i + 1], p = g[i + w - 1], q = g[i + w], r = g[i + w + 1];
+    gx[i] = (c + 2 * f + r) - (a + 2 * d + p);
+    gy[i] = (p + 2 * q + r) - (a + 2 * b + c);
+    mag[i] = Math.hypot(gx[i], gy[i]);
+  }
+  // Threshold: keep the strongest edgeFrac of pixels (estimated from a sample).
+  const sample = [];
+  const step = Math.max(1, Math.floor((w * h) / 40000));
+  for (let i = 0; i < w * h; i += step) sample.push(mag[i]);
+  sample.sort((a, b) => a - b);
+  const thr = Math.max(1e-3, sample[Math.floor(sample.length * (1 - edgeFrac))]);
+  const acc = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x, m = mag[i];
+    if (m < thr) continue;
+    const ux = gx[i] / m, uy = gy[i] / m;
+    for (let s = -1; s <= 1; s += 2) {
+      for (let dd = dMin; dd <= dMax; dd++) {
+        const vx = Math.round(x + s * ux * dd), vy = Math.round(y + s * uy * dd);
+        if (vx < 0 || vy < 0 || vx >= w || vy >= h) break;
+        acc[vy * w + vx] += 1;
+      }
+    }
+  }
+  return boxBlur(acc, w, h, 2);
+}
+
+// Coarse disc centres in a grayscale image at pxPerMm. Returns [{x, y, score}] in that image's pixels.
+function findDiscCenters(gray, w, h, pxPerMm, maxDiscs = 6, minRel = 0.35) {
+  const acc = radialVotes(gray, w, h, Math.round(6 * pxPerMm), Math.round(61 * pxPerMm));
+  const sup = 105 * pxPerMm; // centres of two CDs are at least 120 mm apart
+  const found = [];
+  const work = acc.slice();
+  for (let k = 0; k < maxDiscs; k++) {
+    let best = -1, bi = -1;
+    for (let i = 0; i < work.length; i++) if (work[i] > best) { best = work[i]; bi = i; }
+    if (best <= 0 || (found.length && best < minRel * found[0].score)) break;
+    const x = bi % w, y = Math.floor(bi / w);
+    found.push({ x, y, score: best });
+    const r = Math.ceil(sup);
+    for (let yy = Math.max(0, y - r); yy < Math.min(h, y + r); yy++)
+      for (let xx = Math.max(0, x - r); xx < Math.min(w, x + r); xx++)
+        if ((xx - x) ** 2 + (yy - y) ** 2 < sup * sup) work[yy * w + xx] = 0;
+  }
+  return found;
+}
+
+// Precise centre within a crop that is centred on the coarse guess (searches ±maxShiftMm).
+function refineCenter(gray, w, h, pxPerMm, maxShiftMm = 5) {
+  const acc = radialVotes(gray, w, h, Math.round(6 * pxPerMm), Math.round(25 * pxPerMm), 0.1);
+  const cx = w / 2, cy = h / 2, R = maxShiftMm * pxPerMm;
+  let best = -1, bx = cx, by = cy;
+  for (let y = Math.max(0, Math.floor(cy - R)); y < Math.min(h, cy + R); y++)
+    for (let x = Math.max(0, Math.floor(cx - R)); x < Math.min(w, cx + R); x++) {
+      const v = acc[y * w + x];
+      if (v > best) { best = v; bx = x; by = y; }
+    }
+  return { x: bx, y: by };
+}
+
+// Cut the ring open: rows run from the outer radius (top) to the inner radius (bottom), columns run clockwise.
+// Text written clockwise with its top facing outwards (the usual way) comes out upright.
+function unwrapRing(src, sw, sh, cx, cy, srcPxPerMm, rMin, rMax, a0, a1, outPxPerMm) {
+  const W = Math.round(rMax * (a1 - a0) * outPxPerMm), H = Math.round((rMax - rMin) * outPxPerMm);
+  const out = new Uint8ClampedArray(W * H * 4);
+  for (let j = 0; j < H; j++) {
+    const r = (rMax - (j + 0.5) / outPxPerMm) * srcPxPerMm;
+    for (let i = 0; i < W; i++) {
+      const a = a0 + (i + 0.5) / W * (a1 - a0);
+      const x = cx + r * Math.cos(a), y = cy + r * Math.sin(a);
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+      const o = (j * W + i) * 4;
+      if (x0 < 0 || y0 < 0 || x0 + 1 >= sw || y0 + 1 >= sh) { out[o + 3] = 255; continue; }
+      for (let c = 0; c < 3; c++) {
+        const p = (yy, xx) => src[(yy * sw + xx) * 4 + c];
+        out[o + c] = (p(y0, x0) * (1 - fx) + p(y0, x0 + 1) * fx) * (1 - fy) + (p(y0 + 1, x0) * (1 - fx) + p(y0 + 1, x0 + 1) * fx) * fy;
+      }
+      out[o + 3] = 255;
+    }
+  }
+  return { data: out, width: W, height: H };
+}
+
+// Grayscale + stretch the 1st..99th percentile to full range: makes etched text stand out.
+function stretchGray(img) {
+  const d = img.data, n = d.length / 4, hist = new Uint32Array(256), lum = new Uint8Array(n);
+  for (let i = 0; i < n; i++) { const v = (d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11) | 0; lum[i] = v; hist[v]++; }
+  let lo = 0, hi = 255, s = 0;
+  for (; lo < 255 && (s += hist[lo]) < n * 0.01; lo++);
+  s = 0;
+  for (; hi > 0 && (s += hist[hi]) < n * 0.01; hi--);
+  const k = 255 / Math.max(1, hi - lo);
+  for (let i = 0; i < n; i++) { const v = (lum[i] - lo) * k; d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; }
+  return img;
+}
+
+// Local contrast: stretch each row using the brightness range of the rows around it (±win),
+// so faint text in the dark mirror band and in the bright clear hub both stand out.
+function localStretchGray(img, win = 20) {
+  const { width: W, height: H, data: d } = img, lum = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) lum[i] = (d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11) | 0;
+  const hist = new Uint32Array(256);
+  let count = 0;
+  const addRow = (y, s) => { for (let x = 0; x < W; x++) hist[lum[y * W + x]] += s; count += s * W; };
+  for (let y = 0; y < Math.min(H, win); y++) addRow(y, 1);
+  for (let y = 0; y < H; y++) {
+    if (y + win < H) addRow(y + win, 1);
+    if (y - win - 1 >= 0) addRow(y - win - 1, -1);
+    let lo = 0, hi = 255, acc = 0;
+    for (; lo < 255 && (acc += hist[lo]) < count * 0.02; lo++);
+    acc = 0;
+    for (; hi > 0 && (acc += hist[hi]) < count * 0.02; hi--);
+    const k = 255 / Math.max(70, hi - lo);
+    for (let x = 0; x < W; x++) {
+      const v = Math.max(0, Math.min(255, (lum[y * W + x] - lo) * k)), o = (y * W + x) * 4;
+      d[o] = d[o + 1] = d[o + 2] = v; d[o + 3] = 255;
+    }
+  }
+  return img;
+}
+
+/* --- Browser part (canvas) --- */
+function grayFromBitmap(bmp, sx, sy, sw, sh, scale) {
+  const w = Math.max(1, Math.round(sw * scale)), h = Math.max(1, Math.round(sh * scale));
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#808080"; ctx.fillRect(0, 0, w, h);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) g[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
+  return { g, w, h };
+}
+
+function locateDiscs(bmp, pxPerMm) {
+  const coarse = Math.min(1, 4 / pxPerMm);
+  const { g, w, h } = grayFromBitmap(bmp, 0, 0, bmp.width, bmp.height, coarse);
+  return findDiscCenters(g, w, h, pxPerMm * coarse).map(c => refineDisc(bmp, pxPerMm, c.x / coarse, c.y / coarse));
+}
+
+function refineDisc(bmp, pxPerMm, x, y) {
+  const half = 30 * pxPerMm, fine = Math.min(1, 12 / pxPerMm);
+  const { g, w, h } = grayFromBitmap(bmp, x - half, y - half, 2 * half, 2 * half, fine);
+  const r = refineCenter(g, w, h, pxPerMm * fine);
+  return { x: x - half + r.x / fine, y: y - half + r.y / fine };
+}
+
+function canvasToShot(c, label) {
+  const dataUrl = c.toDataURL("image/jpeg", 0.92);
+  return { dataUrl, base64: dataUrl.split(",")[1], mediaType: "image/jpeg", label };
+}
+
+// Images for one disc: an overview of the hub and four overlapping unwrapped strips of the ring.
+function discImages(bmp, pxPerMm, cx, cy) {
+  const half = CD_GEOM.hubHalf * pxPerMm;
+  const hubPx = Math.min(1500, Math.round(2 * half));
+  const hubScale = hubPx / (2 * half);
+  const hub = document.createElement("canvas"); hub.width = hub.height = hubPx;
+  const hctx = hub.getContext("2d", { willReadFrequently: true });
+  hctx.fillStyle = "#000"; hctx.fillRect(0, 0, hubPx, hubPx);
+  hctx.imageSmoothingQuality = "high";
+  hctx.drawImage(bmp, cx - half, cy - half, 2 * half, 2 * half, 0, 0, hubPx, hubPx);
+  const shots = [canvasToShot(hub, "Overzicht van de hub (zoals gescand)")];
+
+  // Sample the strips from a crop at (up to) 40 px/mm.
+  const srcScale = Math.min(1, 40 / pxPerMm), sp = Math.round(2 * half * srcScale);
+  const src = document.createElement("canvas"); src.width = src.height = sp;
+  const sctx = src.getContext("2d", { willReadFrequently: true });
+  sctx.imageSmoothingQuality = "high";
+  sctx.drawImage(bmp, cx - half, cy - half, 2 * half, 2 * half, 0, 0, sp, sp);
+  const sd = sctx.getImageData(0, 0, sp, sp).data;
+  const outPx = Math.min(28, pxPerMm * srcScale);
+  const seg = Math.PI / 2, overlap = 10 * Math.PI / 180;
+  for (let k = 0; k < 4; k++) {
+    const a0 = -Math.PI / 2 + k * seg - overlap / 2;
+    const img = localStretchGray(unwrapRing(sd, sp, sp, sp / 2, sp / 2, pxPerMm * srcScale, CD_GEOM.ringMin, CD_GEOM.ringMax, a0, a0 + seg + overlap, outPx));
+    // Top: the strip as scanned. Bottom: the same strip mirrored left-right, because some plants
+    // (PDO, for one) engrave the text mirrored as seen from the playing side.
+    const gap = 10, c = document.createElement("canvas"); c.width = img.width; c.height = 2 * img.height + gap;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#c00"; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+    const tmp = document.createElement("canvas"); tmp.width = img.width; tmp.height = img.height;
+    tmp.getContext("2d").putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+    ctx.save(); ctx.translate(img.width, img.height + gap); ctx.scale(-1, 1); ctx.drawImage(tmp, 0, 0); ctx.restore();
+    shots.push(canvasToShot(c, `Ontrolde ring, deel ${k + 1} van 4 (vanaf ${["12", "3", "6", "9"][k]} uur met de klok mee; bovenkant = buitenrand; boven: zoals gescand, onder de rode lijn: gespiegeld)`));
+  }
+  return shots;
+}
+// The whole disc (one side) as a square crop, for reading the label and for the archive.
+function fullDiscImage(bmp, pxPerMm, cx, cy, maxPx, label) {
+  const half = (CD_GEOM.outerR + 1.5) * pxPerMm, px = Math.min(maxPx, Math.round(2 * half));
+  const c = document.createElement("canvas"); c.width = c.height = px;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, px, px);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bmp, cx - half, cy - half, 2 * half, 2 * half, 0, 0, px, px);
+  return canvasToShot(c, label);
+}
+/* ===== END SCAN LOGIC ===== */
+</script>
+
+<script type="module">
+
+const $ = id => document.getElementById(id);
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+let ripperSettings = {};
+try { ripperSettings = await invoke("get_settings"); } catch { /* ripper settings unavailable */ }
+const settings = {
+  get anthropicKey() { return localStorage.getItem("cdm.anthropicKey") || ""; },
+  get engine() { return localStorage.getItem("cdm.engine") || "claude-code"; },
+  get ccModel() { return localStorage.getItem("cdm.ccModel") || ""; },
+  get ccPath() { return localStorage.getItem("cdm.ccPath") || ""; },
+  get readerReady() { return this.engine === "api" ? !!this.anthropicKey : true; },
+  get discogsToken() { return localStorage.getItem("cdm.discogsToken") || ripperSettings.discogs_token || ""; },
+  get model() { return localStorage.getItem("cdm.model") || "claude-opus-5-5"; },
+  get scanDpi() { return parseFloat(localStorage.getItem("cdm.scanDpi")) || 600; },
+};
+
+/* ---------- Settings dialog ---------- */
+$("btnSettings").onclick = () => {
+  $("anthropicKey").value = settings.anthropicKey;
+  $("engine").value = settings.engine;
+  $("ccModel").value = settings.ccModel;
+  $("ccPath").value = settings.ccPath;
+  showEngineFields();
+  $("discogsToken").value = localStorage.getItem("cdm.discogsToken") || "";
+  $("modelName").value = settings.model;
+  $("scanDpi").value = settings.scanDpi;
+  $("settings").showModal();
+};
+$("settings").addEventListener("close", () => {
+  if ($("settings").returnValue !== "save") return;
+  localStorage.setItem("cdm.anthropicKey", $("anthropicKey").value.trim());
+  localStorage.setItem("cdm.engine", $("engine").value);
+  localStorage.setItem("cdm.ccModel", $("ccModel").value.trim());
+  localStorage.setItem("cdm.ccPath", $("ccPath").value.trim().replace(/^"|"$/g, ""));
+  checkHelper();
+  localStorage.setItem("cdm.discogsToken", $("discogsToken").value.trim());
+  localStorage.setItem("cdm.model", $("modelName").value.trim() || "claude-opus-5-5");
+  if (parseFloat($("scanDpi").value) >= 150) localStorage.setItem("cdm.scanDpi", $("scanDpi").value);
+  refreshButtons();
+});
+
+function showEngineFields() {
+  document.querySelectorAll("[data-engine]").forEach(el => el.hidden = el.dataset.engine !== $("engine").value);
+}
+$("engine").onchange = showEngineFields;
+
+/* ---------- Camera ---------- */
+let stream = null, rotation = 0;
+const shots = []; // {dataUrl, base64, mediaType}
+
+async function listCameras() {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const cams = devices.filter(d => d.kind === "videoinput");
+  const sel = $("camSelect"), prev = sel.value || localStorage.getItem("cdm.camera");
+  sel.innerHTML = cams.map((c, i) => `<option value="${c.deviceId}">${c.label || "Camera " + (i + 1)}</option>`).join("");
+  if (prev && cams.some(c => c.deviceId === prev)) sel.value = prev;
+}
+
+async function startCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  const deviceId = $("camSelect").value;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { deviceId: deviceId ? { exact: deviceId } : undefined, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false,
+    });
+  } catch (e) {
+    setStatus("readStatus", "Camera starten mislukt: " + e.message, true);
+    return;
+  }
+  $("video").srcObject = stream;
+  localStorage.setItem("cdm.camera", deviceId);
+  await listCameras(); // labels become available after permission
+  refreshButtons();
+}
+
+function applyView() {
+  $("video").style.transform = `rotate(${rotation}deg) scale(${$("zoom").value})`;
+}
+$("zoom").oninput = applyView;
+$("btnRotate").onclick = () => { rotation = (rotation + 90) % 360; applyView(); };
+$("btnStart").onclick = startCamera;
+$("camSelect").onchange = () => stream && startCamera();
+
+function capture() {
+  const v = $("video");
+  if (!v.videoWidth) return;
+  const zoom = parseFloat($("zoom").value);
+  // Crop the centre according to the digital zoom so the model gets full-resolution pixels of the text.
+  const sw = v.videoWidth / zoom, sh = v.videoHeight / zoom;
+  const sx = (v.videoWidth - sw) / 2, sy = (v.videoHeight - sh) / 2;
+  const rot = rotation % 180 !== 0;
+  const c = document.createElement("canvas");
+  c.width = rot ? sh : sw; c.height = rot ? sw : sh;
+  const ctx = c.getContext("2d");
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate(rotation * Math.PI / 180);
+  ctx.drawImage(v, sx, sy, sw, sh, -sw / 2, -sh / 2, sw, sh);
+  addShot(c.toDataURL("image/jpeg", 0.92));
+}
+
+function addShot(dataUrl) {
+  const [head, base64] = dataUrl.split(",");
+  const mediaType = head.match(/data:(.*?);/)[1];
+  shots.push({ dataUrl, base64, mediaType });
+  renderThumbs();
+}
+
+function renderThumbs() {
+  $("thumbs").innerHTML = "";
+  shots.forEach((s, i) => {
+    const f = document.createElement("figure");
+    f.innerHTML = `<img src="${s.dataUrl}" title="${esc(s.label || "Foto " + (i + 1))}"><button title="Verwijderen">✕</button>`;
+    f.querySelector("button").onclick = () => { shots.splice(i, 1); renderThumbs(); };
+    f.querySelector("img").onclick = () => window.open().document.write(`<img src="${s.dataUrl}" style="max-width:100%">`);
+    $("thumbs").appendChild(f);
+  });
+  refreshButtons();
+}
+
+$("btnCapture").onclick = capture;
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" && document.activeElement.tagName !== "INPUT" && stream) { e.preventDefault(); capture(); }
+});
+$("btnUpload").onclick = () => $("fileInput").click();
+$("fileInput").onchange = async e => {
+  for (const file of e.target.files) {
+    const url = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(file); });
+    // Re-encode to JPEG and cap size (API limit is per image ~5 MB).
+    const img = new Image(); img.src = url; await img.decode();
+    const scale = Math.min(1, 2400 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    addShot(c.toDataURL("image/jpeg", 0.92));
+  }
+  e.target.value = "";
+};
+$("btnClearShots").onclick = () => { shots.length = 0; renderThumbs(); };
+
+/* ---------- Codes table ---------- */
+let codes = []; // {type, text, confidence}
+
+function renderCodes() {
+  const tb = $("codesTable").querySelector("tbody");
+  tb.innerHTML = "";
+  $("codesTable").hidden = codes.length === 0;
+  codes.forEach((c, i) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td><select>${Object.entries(CodeTypes).map(([k, v]) => `<option value="${k}" ${k === c.type ? "selected" : ""}>${v}</option>`).join("")}</select></td>
+      <td><input type="text"></td>
+      <td class="${c.confidence === "high" ? "hit" : c.confidence === "low" ? "miss" : "partial"}">${{ high: "hoog", medium: "mid", low: "laag" }[c.confidence] || ""}</td>
+      <td><button title="Verwijderen">✕</button></td>`;
+    const inp = tr.querySelector("input");
+    inp.value = c.text;
+    inp.oninput = () => { c.text = inp.value; c.confidence = "high"; refreshButtons(); };
+    tr.querySelector("select").onchange = e => c.type = e.target.value;
+    tr.querySelector("button").onclick = () => { codes.splice(i, 1); renderCodes(); };
+    tb.appendChild(tr);
+  });
+  refreshButtons();
+}
+$("btnAddCode").onclick = () => { codes.push({ type: "matrix", text: "", confidence: "high" }); renderCodes(); };
+
+/* ---------- Read codes with Claude ---------- */
+const SYSTEM_PROMPT = `You read the text in the mirror band / inner ring of an audio CD from photos.
+All photos show the SAME disc, often rotated between shots so each photo shows part of the ring. Combine them into one list.
+Images from a flatbed scan come as one overview of the hub plus four "unwrapped" strips: the ring cut open and straightened, outer edge at the top, running clockwise. Each strip image has two panels separated by a red line: on top the strip as scanned, below it the SAME strip mirrored left-right. Some plants (e.g. PDO, often dot-matrix text) engrave the text mirrored as seen from the playing side: such text is readable only in the lower, mirrored panel. Read whichever panel shows normal letters; never report the same code twice because it appears in both panels. Text written clockwise appears upright; text written the other way (often a small mould code in the clear hub) appears upside down, so also read the panels rotated 180°.
+Dot-matrix text (letters made of small dots) is common: read it carefully character by character, and compare overlapping strips to settle unclear digits. The strips overlap by about 10°: a code that appears at the end of one strip and the start of the next is ONE code, list it once. Use the overview to check spacing and context.
+Typical codes:
+- Matrix / runout: the main pressing code, e.g. "DIDX-012345 1", "602537812345 01 * 53426881", "01 52312-2 31  1  A0101  4", often with a plant name like "Sony DADC", "PMDC", "MPO", "EMI Uden", "Optimal Media".
+- Mastering SID code: starts with "IFPI L" followed by 3-4 characters, e.g. "IFPI L553".
+- Mould SID code: "IFPI" followed by 4 characters with no L, e.g. "IFPI 0110" or "IFPI 94A1". Often tiny and in the clear plastic hub.
+- Label code (LC xxxxx) or other stamped/etched text.
+If an image of the LABEL SIDE (the printed side) is included, also read from it, as separate entries:
+- type "artist": the performing artist as printed on the label (e.g. "Joan Baez"); for a compilation of many artists use "Various".
+- type "title": the album title as printed on the label (not a song title).
+- type "catno": the catalogue number printed on the label (e.g. "GRACD 208", "EPC 463390 2"). Only the catalogue number, not the barcode.
+- type "label_code": the label code (LC 0000) if printed.
+- type "other": the record label name, the rights society (e.g. "BIEM/STEMRA", "GEMA", "MCPS"), "Made in ..." text and the pressing plant, each as its own entry.
+Do not repeat song titles, artist name or legal small print.
+Rules:
+- Transcribe exactly what is visible, keeping spaces, dashes and symbols like @, *, ® as they appear. Never invent characters to "complete" a code.
+- If one character is unclear, write your best reading and lower the confidence; put the alternatives in "uncertain".
+- Text can be laser-engraved (clean) or hand-etched (scratchy); both count. Ignore reflections and dust.
+- Separate distinct codes into separate entries; do not merge a matrix code with a SID code.
+Language: the user is Dutch. Write "notes" and "uncertain" in Dutch (Nederlands). Codes themselves stay exactly as printed.`;
+
+const SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["codes", "notes"],
+  properties: {
+    codes: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["type", "text", "confidence", "uncertain"],
+        properties: {
+          type: { type: "string", enum: ["matrix", "mastering_sid", "mould_sid", "label_code", "catno", "artist", "title", "other"] },
+          text: { type: "string" },
+          confidence: { type: "string", enum: ["high", "medium", "low"] },
+          uncertain: { type: "string", description: "In Dutch: which characters are unclear and their possible alternatives; empty if none." },
+        },
+      },
+    },
+    notes: { type: "string", description: "Short remarks in Dutch for the user, e.g. that part of the ring is out of frame or too blurry." },
+  },
+};
+
+// Ask Claude about a set of images. Each image: {label, base64 + mediaType} or {label, url}.
+// Goes through the Anthropic API or through Claude Code on this PC, depending on Settings.
+async function askClaude(images, system, task, schema) {
+  return settings.engine === "api" ? askViaApi(images, system, task, schema) : askViaClaudeCode(images, system, task, schema);
+}
+
+async function askViaApi(images, system, task, schema) {
+  const { default: Anthropic } = await import("https://esm.sh/@anthropic-ai/sdk");
+  const client = new Anthropic({ apiKey: settings.anthropicKey, dangerouslyAllowBrowser: true });
+  const content = [];
+  images.forEach((s, i) => {
+    content.push({ type: "text", text: `Beeld ${i + 1}${s.label ? " – " + s.label : ""}:` });
+    content.push({ type: "image", source: s.url ? { type: "url", url: s.url } : { type: "base64", media_type: s.mediaType, data: s.base64 } });
+  });
+  content.push({ type: "text", text: task });
+  const response = await client.beta.messages.create({
+    model: settings.model,
+    max_tokens: 16000,
+    system,
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: "default",
+    output_config: { effort: "high", format: { type: "json_schema", schema } },
+    messages: [{ role: "user", content }],
+  });
+  if (response.stop_reason === "refusal") throw new Error("Het model weigerde dit verzoek.");
+  if (response.stop_reason === "max_tokens") throw new Error("Antwoord afgekapt (max_tokens).");
+  return JSON.parse(response.content.find(b => b.type === "text").text);
+}
+
+// Via Claude Code on this PC: the app saves the images in a temp folder and runs `claude -p` there.
+async function askViaClaudeCode(images, system, task, schemaObj) {
+  const job = "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const names = [];
+  let failedUrls = 0;
+  for (const [i, s] of images.entries()) {
+    const name = `beeld${i + 1}.${s.mediaType === "image/png" ? "png" : "jpg"}`;
+    try {
+      if (s.url) await invoke("mx_fetch", { job, name, url: s.url });
+      else await invoke("mx_upload", { job, name, data: s.base64 });
+    } catch (e) {
+      if (s.url) { failedUrls++; continue; } // a Discogs photo that fails is skipped
+      throw new Error(`beeld opslaan mislukt: ${e}`);
+    }
+    names.push(`${names.length + 1}. ${name}${s.label ? " – " + s.label : ""}`);
+  }
+  const urlCount = images.filter(s => s.url).length;
+  if (urlCount && failedUrls === urlCount) throw new Error("De foto's van Discogs konden niet worden gedownload.");
+  const prompt = `${system}
+
+The images are files in the current folder. Look at EVERY one of them with the Read tool, in this order:
+${names.join("\n")}
+
+${task}
+Give your answer as the structured output.`;
+  const schema = JSON.stringify(schemaObj, (k, v) => (k === "description" ? undefined : v));
+  const res = await invoke("mx_read", { job, prompt, schema, model: settings.ccModel, claudePath: settings.ccPath });
+  let out = null;
+  try { out = JSON.parse(res.stdout); } catch { /* not JSON: show the raw output below */ }
+  if (out?.structured_output) return out.structured_output;
+  const why = out?.result || res.stderr || res.stdout || `exitcode ${res.exitCode}`;
+  throw new Error("Claude Code gaf geen bruikbaar antwoord: " + String(why).slice(0, 400));
+}
+
+async function readCodes() {
+  if (!settings.readerReady) { $("btnSettings").click(); return; }
+  setStatus("readStatus", `Bezig met uitlezen van ${shots.length} beeld(en)${settings.engine === "api" ? "" : " via Claude Code (duurt meestal 30–90 seconden)"}…`);
+  $("btnRead").disabled = true;
+  try {
+    const data = await askClaude(shots, SYSTEM_PROMPT, "Read every code in the inner ring of this CD.", SCHEMA);
+    codes = data.codes.map(c => ({ type: c.type, text: c.text, confidence: c.confidence, uncertain: c.uncertain }));
+    renderCodes();
+    const unsure = codes.filter(c => c.uncertain).map(c => `• ${c.text}: ${c.uncertain}`).join("\n");
+    setStatus("readStatus", [`${codes.length} code(s) gevonden. Controleer ze en verbeter waar nodig.`, data.notes, unsure].filter(Boolean).join("\n"));
+  } catch (e) {
+    setStatus("readStatus", "Uitlezen mislukt: " + (e.message || e), true);
+  } finally {
+    refreshButtons();
+  }
+}
+$("btnRead").onclick = readCodes;
+
+/* ---------- Discogs ---------- */
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let lastCall = 0;
+async function discogs(path, params = {}, method = "GET") {
+  // Stay well under the 60 requests/minute limit for authenticated calls.
+  const wait = lastCall + 1100 - Date.now();
+  if (wait > 0) await sleep(wait);
+  lastCall = Date.now();
+  const url = new URL("https://api.discogs.com" + path);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  url.searchParams.set("token", settings.discogsToken);
+  const res = await fetch(url, { method });
+  if (res.status === 429) { await sleep(5000); return discogs(path, params, method); }
+  if (!res.ok) throw new Error(`Discogs ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  return res.json();
+}
+
+async function searchDiscogs() {
+  if (!settings.discogsToken) { $("btnSettings").click(); return; }
+  const active = codes.filter(c => norm(c.text).length >= 3);
+  if (!active.length) return;
+  $("btnSearch").disabled = true;
+  renderResults([]);
+  try {
+    const queries = buildQueries(active);
+    const cand = new Map(); // id -> {hits, summary}
+    for (const [i, q] of queries.entries()) {
+      // SID codes are shared by many releases: only search on them when the matrix found nothing.
+      if (q.fallbackOnly && cand.size) continue;
+      setStatus("searchStatus", `Zoeken ${i + 1}/${queries.length}: "${q.q}"…`);
+      const params = q.catno ? { catno: q.q, type: "release", per_page: 50 } : { barcode: q.q, type: "release", per_page: 50 };
+      if ($("onlyCD").checked) params.format = "CD";
+      const data = await discogs("/database/search", params);
+      for (const r of data.results || []) {
+        const e = cand.get(r.id) || { hits: 0, summary: r };
+        e.hits += q.weight;
+        cand.set(r.id, e);
+      }
+      // Once the full matrix code gives a small, clear set, the looser queries add only noise.
+      if (i === 0 && data.results?.length && data.results.length <= 5) break;
+    }
+    // Extra route: artist (and title) from the label. The search results already carry the identifier
+    // texts ("barcode") and catalogue number, so they can be pre-matched without fetching every release.
+    const artist = active.find(c => c.type === "artist")?.text?.trim();
+    const title = active.find(c => c.type === "title")?.text?.trim();
+    if (artist && !/^various/i.test(artist)) {
+      const params = { artist, type: "release", per_page: 100 };
+      if (title) params.release_title = title;
+      if ($("onlyCD").checked) params.format = "CD";
+      setStatus("searchStatus", `Zoeken binnen ${artist}${title ? " – " + title : ""}…`);
+      let data = await discogs("/database/search", params);
+      if (title && !data.results?.length) { delete params.release_title; data = await discogs("/database/search", params); }
+      const toks = active.filter(c => c.type === "matrix").flatMap(c => matrixTokens(c.text));
+      const cats = active.filter(c => c.type === "catno").map(c => norm(c.text));
+      for (const r of data.results || []) {
+        const vals = [...(r.barcode || []), r.catno || ""];
+        const hayTokens = vals.flatMap(matrixTokens), hayJoined = vals.map(v => norm(v).replace(/O/g, "0")).join("|");
+        const pre = toks.filter(t => tokenCredit(t, hayTokens, hayJoined) === 1).length + (cats.includes(norm(r.catno || "")) ? 2 : 0);
+        const e = cand.get(r.id) || { hits: 0, summary: r };
+        e.hits += 0.5 + 2 * pre;
+        cand.set(r.id, e);
+      }
+    }
+    // Releases that CD-Ripper found for the ripped disc (disc-ID, CTDB, barcode) are strong candidates too.
+    if (ripState.pending) {
+      for (const c of ripState.candidates) {
+        if (!c.hint && !cand.has(c.id)) continue; // whole master lists only count when the codes also hit them
+        const e = cand.get(c.id) || { hits: 0, summary: null };
+        e.hits += c.hint ? 1.5 : 1;
+        cand.set(c.id, e);
+      }
+    }
+    if (!cand.size) {
+      setStatus("searchStatus", "Geen releases gevonden. Probeer de matrix-code korter te maken (alleen het catalogusnummer-deel) of controleer de tekens.", true);
+      return;
+    }
+    const top = [...cand.entries()].sort((a, b) => b[1].hits - a[1].hits).slice(0, 12);
+    const scored = [];
+    for (const [i, [id, e]] of top.entries()) {
+      setStatus("searchStatus", `Details ophalen ${i + 1}/${top.length}…`);
+      const rel = await discogs(`/releases/${id}`);
+      const s = scoreRelease(rel, active);
+      scored.push({ rel, summary: e.summary, ...s });
+      renderResults(scored);
+    }
+    const best = scored.sort((a, b) => b.score - a.score)[0];
+    renderResults(scored);
+    setStatus("searchStatus", `${cand.size} kandidaten gevonden, ${scored.length} vergeleken. Beste match: ${best.score}%.` +
+      (best.score < 70 ? "\nGeen sterke match: controleer de codes of voeg een foto toe." : ""));
+  } catch (e) {
+    setStatus("searchStatus", "Zoeken mislukt: " + (e.message || e), true);
+  } finally {
+    refreshButtons();
+  }
+}
+$("btnSearch").onclick = searchDiscogs;
+
+/* ---------- Compare with the photos on Discogs ---------- */
+// When several candidates score (almost) the same, the photos users uploaded to Discogs
+// (disc, back cover) often show codes that are missing from the identifiers text.
+const PHOTO_SYSTEM = `You help a record collector pick the exact Discogs release of a CD he owns.
+You get scans of HIS disc first: an overview of the hub, unwrapped strips of the inner ring (each strip has a mirrored copy below a red line) and, when available, a scan of the printed label side.
+Then, per candidate release, photos that Discogs users uploaded for that release: covers, back/tray inlay, disc label and sometimes the disc's mirror band.
+Tasks:
+1. On the candidate photos, look for every code you can read: matrix/runout text, IFPI mastering (IFPI Lxxx) and mould (IFPI xxxx) SID codes, catalogue numbers, barcodes, "Made in ..." and pressing plant.
+2. Compare them with what is on his disc and with the identifiers text listed per candidate. Note codes that are on the photos but missing from the text.
+3. Compare the label side too: design, colours, catalogue number, label, rights society, "Made in" text and small print.
+4. Decide which candidate is his disc. With several candidates, only pick one if the photos give real evidence (something on his disc that matches one candidate and contradicts another). With one candidate, pick it unless the photos show a real difference. Otherwise answer best_release_id 0.
+In each note, say briefly what matches and what differs (or that the photos do not show it).
+Never invent codes; say "onleesbaar" when a photo is too small or blurry.
+Language: the collector is Dutch. Write every "note" and the "summary" in Dutch (Nederlands). Codes themselves stay exactly as printed.`;
+
+const PHOTO_SCHEMA = {
+  type: "object", additionalProperties: false,
+  required: ["best_release_id", "confidence", "per_release", "summary"],
+  properties: {
+    best_release_id: { type: "integer", description: "Discogs release id that matches the disc, 0 if the photos do not decide it." },
+    confidence: { type: "string", enum: ["high", "medium", "low"] },
+    per_release: {
+      type: "array",
+      items: {
+        type: "object", additionalProperties: false,
+        required: ["release_id", "codes_on_photos", "matches_disc", "note"],
+        properties: {
+          release_id: { type: "integer" },
+          codes_on_photos: { type: "array", items: { type: "string" } },
+          matches_disc: { type: "string", enum: ["yes", "no", "unknown"] },
+          note: { type: "string", description: "Short, in Dutch: what the photos show for this release." },
+        },
+      },
+    },
+    summary: { type: "string", description: "One or two sentences in Dutch for the collector." },
+  },
+};
+
+// Candidates worth comparing: those close to the best score.
+function photoCandidates(list) {
+  const sorted = [...list].sort((a, b) => b.score - a.score);
+  if (!sorted.length || sorted[0].score < 40) return [];
+  return sorted.filter(r => r.score >= 40 && sorted[0].score - r.score <= 15).slice(0, 3);
+}
+function needsPhotoCheck(list) {
+  return photoCandidates(list).length >= 2 && !list.photoCheck;
+}
+
+async function compareWithPhotos() {
+  const list = lastScored, cands = photoCandidates(list);
+  if (cands.length < 1) { setStatus("photoCheck", "Geen kandidaten om te vergelijken."); return; }
+  if (!settings.readerReady) { $("btnSettings").click(); return; }
+  const discImgs = shots.map(s => ({ ...s, label: "JOUW CD – " + (s.label || "scan") }));
+  const photos = [];
+  for (const r of cands) {
+    const imgs = [...(r.rel.images || [])].sort((a, b) => (a.type === "primary") - (b.type === "primary")).slice(0, 5);
+    imgs.forEach((im, k) => photos.push({ url: im.uri, label: `Kandidaat release ${r.rel.id} (${r.rel.country || "?"}, ${(r.rel.labels || []).map(l => l.catno).join(" / ")}) – Discogs-foto ${k + 1}` }));
+  }
+  if (!photos.length) { list.photoCheck = "🖼 Bij deze release(s) staan geen foto's op Discogs om mee te vergelijken."; setStatus("photoCheck", list.photoCheck); return; }
+  const context = cands.map(r => `Release ${r.rel.id}: ${(r.rel.artists || []).map(a => a.name).join(", ")} – ${r.rel.title}, ${r.rel.country || "?"} ${r.rel.released || r.rel.year || ""}, catno ${(r.rel.labels || []).map(l => `${l.name} ${l.catno}`).join("; ")}
+  Identifiers on Discogs: ${(r.rel.identifiers || []).map(i => `${i.type}${i.description ? " (" + i.description + ")" : ""}: ${i.value}`).join(" | ") || "none"}`).join("\n");
+  const discCodes = codes.map(c => `${CodeTypes[c.type] || c.type}: ${c.text}`).join(" | ");
+  const task = `Codes already read from his disc: ${discCodes || "none"}
+
+Candidates:
+${context}
+
+${cands.length === 1 ? "Check whether the photos of this release match his disc (both sides) and report what matches and what differs." : "Compare the candidate photos with his disc and decide which release it is."}`;
+  $("btnPhotos").disabled = true;
+  setStatus("photoCheck", cands.length === 1 ? `Foto's van de gevonden release controleren (${photos.length} foto's)… dit duurt even.` : `Foto's van ${cands.length} kandidaten vergelijken (${photos.length} foto's)… dit duurt even.`);
+  try {
+    const res = await askClaude([...discImgs, ...photos], PHOTO_SYSTEM, task, PHOTO_SCHEMA);
+    for (const r of list) {
+      const pr = (res.per_release || []).find(p => p.release_id === r.rel.id);
+      if (pr) r.photo = pr;
+      r.photoBest = res.best_release_id === r.rel.id && res.best_release_id !== 0;
+    }
+    const best = list.find(r => r.photoBest);
+    list.photoReport = res;
+    list.photoCheck = cands.length === 1
+      ? `🖼 Controle met de foto's op Discogs: ${best ? "komt overeen" : "geen bevestiging"} (zekerheid ${{ high: "hoog", medium: "mid", low: "laag" }[res.confidence] || res.confidence}). ${res.summary || ""}`
+      : `🖼 Discogs-foto's: ${best ? `waarschijnlijk ${(best.rel.labels || []).map(l => l.catno).join(" / ")} (${best.rel.country || "?"}), zekerheid ${{ high: "hoog", medium: "mid", low: "laag" }[res.confidence] || res.confidence}. ` : "geven geen doorslag. "}${res.summary || ""}`;
+    renderResults(list);
+  } catch (e) {
+    setStatus("photoCheck", "Vergelijken mislukt: " + (e.message || e), true);
+  } finally {
+    $("btnPhotos").disabled = photoCandidates(lastScored).length < 1;
+    refreshButtons();
+  }
+}
+$("btnPhotos").onclick = compareWithPhotos;
+
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+let lastScored = [];
+function renderResults(list) {
+  lastScored = list;
+  setStatus("photoCheck", list.photoCheck || "");
+  if ($("btnPhotos")) $("btnPhotos").disabled = photoCandidates(list).length < 1;
+  const sorted = [...list].sort((a, b) => b.score - a.score || (b.photoBest ? 1 : 0) - (a.photoBest ? 1 : 0));
+  // Candidates without any code match are noise from the text search: fold them away.
+  const shown = sorted.filter((r, i) => r.score >= 15 || i < 1), rest = sorted.slice(shown.length);
+  // Several releases with the same top score share the same codes (e.g. UK and Europe editions).
+  const top = sorted.length ? sorted[0].score : 0;
+  const tied = sorted.filter(r => r.score === top && top >= 50);
+  const tieHint = tied.length > 1
+    ? `<div class="tie">Deze ${tied.length} releases hebben dezelfde codes. Kijk op de achterkant van het doosje of op het label welk catalogusnummer erop staat:<br>${tied.map(r => `<b>${esc((r.rel.labels || []).map(l => l.catno).filter(Boolean).join(" / ") || "?")}</b> (${esc(r.rel.country || "?")} ${esc(r.rel.released || r.rel.year || "")})`).join(" · ")}<br>en voeg die toe.</div>`
+    : "";
+  $("results").innerHTML = tieHint + shown.map(renderResult).join("") +
+    (rest.length ? `<details><summary class="hint" style="text-transform:none;font-size:13px">${rest.length} andere kandidaat/kandidaten zonder codematch</summary>${rest.map(renderResult).join("")}</details>` : "");
+}
+
+function renderResult({ rel, summary, score, details, photo, photoBest }) {
+  {
+    const artist = (rel.artists || []).map(a => a.name).join(", ");
+    const fmt = (rel.formats || []).map(f => [f.name, ...(f.descriptions || [])].join(", ")).join(" + ");
+    const label = (rel.labels || []).map(l => `${l.name} – ${l.catno}`).join("; ");
+    const thumb = summary?.thumb || rel.thumb || "";
+    const ripIds = new Set(ripState.candidates.map(c => c.id));
+    const nTracks = (rel.tracklist || []).filter(t => !t.type_ || t.type_ === "track").length;
+    const ripTag = !ripState.pending ? "" :
+      (ripIds.has(rel.id) ? `<div class="riptag hit">💿 Staat in de lijst van de geripte cd${ripState.candidates.find(c => c.id === rel.id)?.hint ? ` (${esc(ripState.candidates.find(c => c.id === rel.id).hint)})` : ""}</div>`
+        : ripIds.size ? `<div class="riptag partial">⚠ Niet in de lijst van de geripte cd (ander album?)</div>` : "") +
+      (nTracks && ripState.tracks && nTracks !== ripState.tracks ? `<div class="riptag partial">⚠ ${nTracks} tracks op Discogs, de rip heeft er ${ripState.tracks}</div>` : "");
+    const cls = score >= 80 ? "hit" : score >= 50 ? "partial" : "miss";
+    const det = details.map(d => `<div class="${d.info ? "miss" : d.sim >= 0.95 ? "hit" : d.sim >= 0.8 ? "partial" : "miss"}">${d.info ? "ⓘ" : d.sim >= 0.95 ? "✓" : d.sim >= 0.8 ? "≈" : "✗"} ${esc(d.code.text)}${d.matchedValue ? " → " + esc(d.matchedValue) : ""}${d.info ? " (telt niet mee)" : ""}</div>`).join("");
+    return `<div class="result">
+      ${thumb ? `<img src="${esc(thumb)}" alt="">` : `<img alt="">`}
+      <div class="meta">
+        <a href="${esc(rel.uri)}" target="_blank">${esc(artist)} – ${esc(rel.title)}</a><br>
+        <span class="hint">${esc(rel.country || "")} ${esc(rel.released || rel.year || "")} · ${esc(label)} · ${esc(fmt)}</span>
+        <div class="ids">${det}</div>
+        ${ripTag}
+        ${photo ? `<div class="photo ${photo.matches_disc === "yes" ? "hit" : photo.matches_disc === "no" ? "miss" : "partial"}">🖼 ${esc(photo.note)}${photo.codes_on_photos?.length ? `<br><span class="ids">Op de foto's: ${esc(photo.codes_on_photos.join(" · "))}</span>` : ""}</div>` : ""}
+      </div>
+      <div class="side">
+        <div class="score ${cls}">${score}%</div>
+        ${photoBest ? `<span class="hit" title="Gekozen op basis van de foto's op Discogs">🖼 Aanbevolen</span>` : ""}
+        ${linkedIds.has(rel.id) ? `<span class="hit">✓ Gekoppeld aan rip</span>`
+          : ripState.pending ? `<button class="link primary" data-link="${rel.id}" title="De rip taggen en opslaan als deze uitgave, in je Discogs-collectiemap zetten en de scans bij de rip bewaren">💿 Dit is de geripte cd</button>`
+          : addedIds.has(rel.id) ? `<span class="hit">✓ In collectie</span>` : `<button class="add" data-add="${rel.id}">+ Collectie</button>`}
+      </div>
+    </div>`;
+  }
+}
+
+/* ---------- Archive: both scans + report per disc, saved by the app ---------- */
+function reportText(d, r) {
+  const rel = r?.rel;
+  const lines = [
+    `CD Matrix Reader – archiefrapport (${new Date().toLocaleString("nl-NL")})`, "",
+    rel ? `Release: ${(rel.artists || []).map(a => a.name).join(", ")} – ${rel.title}` : "Release: niet vastgesteld",
+    rel ? `Discogs: ${rel.uri}  (release ${rel.id})` : "",
+    rel ? `Uitgave: ${rel.country || "?"} ${rel.released || rel.year || ""} · ${(rel.labels || []).map(l => `${l.name} – ${l.catno}`).join("; ")}` : "",
+    r ? `Score op codes: ${r.score}%` : "", "",
+    "Gelezen van de cd:",
+    ...d.codes.map(c => `  ${CodeTypes[c.type] || c.type}: ${c.text}${c.confidence !== "high" ? ` (zekerheid ${c.confidence})` : ""}`), "",
+    `Scans: speelkant uit ${d.archive.playScan || "?"}, labelkant uit ${d.archive.labelScan || "niet gescand"}`,
+  ];
+  const pr = d.results?.photoReport;
+  if (pr) {
+    lines.push("", "Controle met de foto's op Discogs:", `  ${d.results.photoCheck || ""}`);
+    for (const p of pr.per_release || []) lines.push(`  Release ${p.release_id}: ${p.matches_disc === "yes" ? "klopt" : p.matches_disc === "no" ? "wijkt af" : "onbekend"} – ${p.note}${p.codes_on_photos?.length ? ` [op foto's: ${p.codes_on_photos.join(" · ")}]` : ""}`);
+  }
+  return lines.filter(l => l !== undefined).join("\r\n");
+}
+
+// base = image folder of the rip this disc was linked to (scans go into its "Scans" subfolder);
+// otherwise the scan archive from the CD-Ripper settings.
+async function archiveDisc(d, r, base = null) {
+  const rel = r?.rel;
+  const raw = base ? "Scans" : rel
+    ? `${(rel.artists || []).map(a => a.name).join(", ")} - ${rel.title} (${rel.country || ""} ${(rel.labels || [])[0]?.catno || ""}) [r${rel.id}]`
+    : `onbekend ${new Date().toISOString().slice(0, 16).replace(/[T:]/g, "-")} ${d.name}`;
+  const dir = raw.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7e]/g, "-").replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 120);
+  const put = (name, data) => invoke("mx_archive", { dir, name, data, base });
+  const text = t => {
+    const bytes = new TextEncoder().encode(t);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  };
+  let out;
+  if (d.archive.play) out = await put("speelkant.jpg", d.archive.play.base64);
+  if (d.archive.label) out = await put("labelkant.jpg", d.archive.label.base64);
+  out = await put("rapport.txt", text("﻿" + reportText(d, r)));
+  await put("gegevens.json", text(JSON.stringify({ release_id: rel?.id || null, score: r?.score ?? null, codes: d.codes, photo_check: d.results?.photoReport || null, scans: { play: d.archive.playScan, label: d.archive.labelScan } }, null, 2)));
+  d.archived = out?.path || dir;
+  renderQueue();
+  setStatus("searchStatus", `${$("searchStatus").textContent}\nGearchiveerd in ${d.archived}`);
+}
+$("btnArchive").onclick = async () => {
+  if (!currentDisc) return;
+  const best = [...(currentDisc.results || [])].sort((a, b) => b.score - a.score)[0];
+  const chosen = currentDisc.added ? currentDisc.results.find(r => r.rel.id === currentDisc.added) : best;
+  try { await archiveDisc(currentDisc, chosen, currentDisc.linkedDir || null); } catch (e) { setStatus("searchStatus", "Archiveren mislukt: " + (e.message || e), true); }
+};
+
+/* ---------- Link to the rip in CD-Ripper ---------- */
+const linkedIds = new Set();
+let ripState = { pending: false, candidates: [], tracks: 0 };
+async function refreshRip() {
+  const before = JSON.stringify(ripState);
+  try { ripState = await invoke("mx_rip_status"); } catch { return; }
+  const box = $("ripBox");
+  box.classList.toggle("idle", !ripState.pending);
+  box.textContent = ripState.pending
+    ? `CD-Ripper: geripte cd (${ripState.tracks} tracks, ${ripState.accurate ? "accuraat" : "niet volledig bevestigd"}) wacht op koppeling. ` +
+      (ripState.candidates.length ? `CD-Ripper vond ${ripState.candidates.length} variant(en); die tellen mee bij het zoeken. ` : "CD-Ripper zoekt nog op Discogs of vond niets. ") +
+      `Scan de cd en klik bij de juiste release op "Dit is de geripte cd".`
+    : "CD-Ripper: geen rip die op koppeling wacht. Je kunt hier gewoon scannen en zoeken; koppelen kan zodra een cd geript is.";
+  if (JSON.stringify(ripState) !== before && lastScored.length) renderResults(lastScored);
+}
+listen("rip-done", () => setTimeout(refreshRip, 500));
+listen("rip-linked", e => { const [id] = e.payload || []; if (id) linkedIds.add(id); refreshRip(); });
+setInterval(refreshRip, 4000);
+refreshRip();
+
+$("results").addEventListener("click", async e => {
+  const btn = e.target.closest("button[data-link]");
+  if (!btn) return;
+  const id = Number(btn.dataset.link);
+  btn.disabled = true;
+  btn.textContent = "Koppelen…";
+  try {
+    const chosen = await invoke("mx_link_rip", { id });
+    linkedIds.add(id);
+    addedIds.add(id);
+    setStatus("searchStatus", `Rip gekoppeld: ${chosen.artist} – ${chosen.album}.\n${chosen.discogs}\nOpgeslagen in ${chosen.image_dir}`);
+    if (currentDisc) {
+      currentDisc.added = id;
+      currentDisc.linkedDir = chosen.image_dir;
+      renderQueue();
+      try { await archiveDisc(currentDisc, lastScored.find(r => r.rel.id === id), chosen.image_dir); }
+      catch (err) { setStatus("searchStatus", $("searchStatus").textContent + "\nScans bewaren mislukt: " + (err.message || err), true); }
+    }
+    await refreshRip();
+    renderResults(lastScored);
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "💿 Dit is de geripte cd";
+    setStatus("searchStatus", "Koppelen mislukt: " + (err.message || err), true);
+  }
+});
+
+/* ---------- Add to Discogs collection ---------- */
+const addedIds = new Set(); // releases added in this session
+let discogsUser = "";
+async function discogsUsername() {
+  if (!discogsUser) discogsUser = (await discogs("/oauth/identity")).username;
+  return discogsUser;
+}
+$("results").addEventListener("click", async e => {
+  const btn = e.target.closest("button[data-add]");
+  if (!btn) return;
+  const id = Number(btn.dataset.add);
+  btn.disabled = true;
+  try {
+    const user = await discogsUsername();
+    // First click: warn if this release is already in the collection; a second click adds it anyway.
+    if (btn.dataset.confirmed !== "1") {
+      btn.textContent = "Controleren…";
+      const have = await discogs(`/users/${encodeURIComponent(user)}/collection/releases/${id}`).catch(() => ({ releases: [] }));
+      if (have.releases?.length) {
+        btn.textContent = `Staat er al in (${have.releases.length}×) – toch nog een keer toevoegen?`;
+        btn.dataset.confirmed = "1";
+        btn.disabled = false;
+        return;
+      }
+    }
+    btn.textContent = "Toevoegen…";
+    await discogs(`/users/${encodeURIComponent(user)}/collection/folders/1/releases/${id}`, {}, "POST");
+    addedIds.add(id);
+    if (currentDisc) { currentDisc.added = id; renderQueue(); archiveDisc(currentDisc, lastScored.find(r => r.rel.id === id)).catch(() => {}); }
+    btn.outerHTML = `<span class="hit">✓ In collectie</span>`;
+    setStatus("searchStatus", `Toegevoegd aan de collectie van ${user} (map Uncategorized).`);
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "+ Collectie";
+    setStatus("searchStatus", "Toevoegen mislukt: " + (err.message || err), true);
+  }
+});
+
+/* ---------- Scanner: scans → discs → queue ---------- */
+const discs = []; // {id, name, thumb, images, codes, results, state, note}
+let currentDisc = null, queueBusy = false, lastScan = null, discSeq = 0;
+const shownScans = { play: null, label: null }; // the scans shown side by side above the list
+const STATE = { label: "wacht op labelkant", photos: "foto's controleren…", new: "wacht", read: "uitlezen…", search: "zoeken…", done: "klaar", error: "fout", manual: "klaar om uit te lezen" };
+
+// Both sides of every disc are scanned: first the playing side (all discs face down),
+// then the same discs flipped in place (label side down). Discs are paired by position on the glass.
+let nextSide = "play";
+function setNextSide(side) {
+  nextSide = side;
+  $("sidePlay").checked = side === "play";
+  $("sideLabel").checked = side === "label";
+  const waiting = discs.filter(d => d.state === "label").length;
+  $("sideHint").textContent = side === "label"
+    ? `Draai nu ${waiting === 1 ? "de cd" : `de ${waiting} cd's`} om op dezelfde plek (bedrukte kant naar beneden) en scan opnieuw.`
+    : "Leg de cd's met de leeskant (spiegelkant) naar beneden en scan.";
+}
+
+async function handleScanFile(file) {
+  setStatus("scanStatus", `Scan "${file.name}" verwerken…`);
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const fileDpi = readDpi(bytes);
+    const dpi = fileDpi >= 150 ? fileDpi : settings.scanDpi;
+    const bmp = await createImageBitmap(new Blob([bytes]));
+    const pxPerMm = dpi / 25.4;
+    await sleep(20); // let the status repaint before the heavy work
+    // Number the discs top to bottom, then left to right, as they lie on the glass.
+    const found = locateDiscs(bmp, pxPerMm).sort((a, b) => Math.abs(a.y - b.y) > 60 * pxPerMm ? a.y - b.y : a.x - b.x);
+    // Which side lies on the glass? Recognised per disc; the expected order is only the fallback.
+    setStatus("scanStatus", `${file.name}: ${found.length} cd('s) gevonden, kant herkennen…`);
+    const detected = found.length ? await detectSides(bmp, pxPerMm, found) : null;
+    const sides = found.map((c, i) => detected?.[i] || nextSide);
+    lastScan = { bmp, pxPerMm, name: file.name, side: sides.includes("label") && !sides.includes("play") ? "label" : "play", discs: [] };
+    // Labels first, so they pair with discs from an earlier scan and not with a playing side in this same scan.
+    found.forEach((c, i) => sides[i] === "label" && attachLabel(c.x, c.y));
+    found.forEach((c, i) => sides[i] === "play" && addDisc(c.x, c.y));
+    if (sides.includes("play")) { shownScans.play = lastScan; if (!sides.includes("label")) shownScans.label = null; }
+    if (sides.includes("label")) shownScans.label = lastScan;
+    setNextSide(discs.some(d => d.state === "label") ? "label" : "play");
+    drawPreview();
+    const nPlay = sides.filter(x => x === "play").length, nLabel = sides.length - nPlay;
+    const sideTxt = [nPlay && `${nPlay}× speelkant`, nLabel && `${nLabel}× labelkant`].filter(Boolean).join(", ");
+    setStatus("scanStatus", `${file.name}: ${found.length} cd('s) gevonden${found.length ? ` (${sideTxt}, ${detected ? "herkend" : "niet herkend: volgorde aangehouden"})` : ""} – ${Math.round(dpi)} dpi${fileDpi >= 150 ? "" : " uit Instellingen"}.` +
+      (found.length ? "" : "\nKlik in de voorbeeldscan op het midden van de cd."), !found.length);
+    renderQueue();
+    runQueue();
+  } catch (e) {
+    setStatus("scanStatus", `Scan "${file.name}" verwerken mislukt: ${e.message || e}`, true);
+  }
+}
+
+// Ask Claude which side each disc shows, from one small overview image. Returns ["play"|"label", ...] or null.
+const SIDE_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["discs"],
+  properties: { discs: { type: "array", items: { type: "object", additionalProperties: false, required: ["number", "side"],
+    properties: { number: { type: "integer" }, side: { type: "string", enum: ["play", "label"] } } } } },
+};
+async function detectSides(bmp, pxPerMm, found) {
+  if (!settings.readerReady) return null;
+  const cell = 420, c = document.createElement("canvas");
+  c.width = cell * found.length; c.height = cell;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+  const half = (CD_GEOM.outerR + 2) * pxPerMm;
+  found.forEach((d, i) => {
+    ctx.drawImage(bmp, d.x - half, d.y - half, 2 * half, 2 * half, i * cell, 0, cell, cell);
+    ctx.fillStyle = "#e00"; ctx.font = "bold 44px sans-serif"; ctx.fillText(String(i + 1), i * cell + 8, 46);
+  });
+  try {
+    const res = await askClaude([canvasToShot(c, "overzicht van de gevonden cd's, genummerd")],
+      `You look at CDs lying on a flatbed scanner, seen from below through the glass. For every numbered disc decide which side faces the glass:
+- "play": the playing/data side: shiny metallic (silver, gold or bluish), often with a rainbow sheen or radial streaks, no artwork; only tiny engraved codes near the centre hole.
+- "label": the printed side: artwork, text, logos, or a plain printed colour or white/silver print.`,
+      "For each numbered disc, give its number and side.", SIDE_SCHEMA);
+    const out = found.map((_, i) => res.discs?.find(x => x.number === i + 1)?.side || null);
+    return out.every(Boolean) ? out : null;
+  } catch (e) {
+    console.warn("Kant herkennen mislukt:", e);
+    return null;
+  }
+}
+
+function addDisc(x, y) {
+  const s = lastScan;
+  const images = discImages(s.bmp, s.pxPerMm, x, y);
+  const d = {
+    id: ++discSeq, name: `${s.name} · cd ${s.discs.length + 1}`, thumb: images[0].dataUrl, images, codes: [], results: [],
+    state: "label", note: "", pos: { x: x / s.pxPerMm, y: y / s.pxPerMm },
+    archive: { play: fullDiscImage(s.bmp, s.pxPerMm, x, y, 4000, "speelkant"), playScan: s.name },
+    num: s.discs.length + 1, thumbPlay: fullDiscImage(s.bmp, s.pxPerMm, x, y, 160, "").dataUrl, thumbLabel: null,
+  };
+  s.discs.push({ x, y, d });
+  discs.push(d);
+  renderQueue();
+  return d;
+}
+
+// Label side: pair with the waiting disc that lay at (about) the same spot. Flipping a disc over
+// left-right or top-bottom keeps its centre in place, so the nearest centre within 30 mm is the same disc.
+function attachLabel(x, y) {
+  const s = lastScan, mm = { x: x / s.pxPerMm, y: y / s.pxPerMm };
+  const waiting = discs.filter(d => d.state === "label");
+  if (!waiting.length) return null;
+  const dist = d => Math.hypot(d.pos.x - mm.x, d.pos.y - mm.y);
+  let d = waiting.reduce((a, b) => (dist(a) <= dist(b) ? a : b));
+  if (dist(d) > 30) d = waiting[0]; // moved: fall back to scan order
+  const shot = fullDiscImage(s.bmp, s.pxPerMm, x, y, 1600, "LABELKANT (bedrukte kant) van dezelfde cd");
+  d.images = [...d.images.filter(i => !i.labelSide), { ...shot, labelSide: true }];
+  d.archive.label = fullDiscImage(s.bmp, s.pxPerMm, x, y, 4000, "labelkant");
+  d.archive.labelScan = s.name;
+  d.thumbLabel = fullDiscImage(s.bmp, s.pxPerMm, x, y, 160, "").dataUrl;
+  d.state = "new";
+  s.discs.push({ x, y, d });
+  return d;
+}
+
+// Both scans side by side (playing side left, label side right), each disc circled with its number.
+function drawPreview() {
+  $("scanPreviews").hidden = !shownScans.play && !shownScans.label;
+  for (const [slot, cid] of [["play", "prevPlay"], ["label", "prevLabel"]]) {
+    const s = shownScans[slot], c = $(cid);
+    const empty = slot === "play" ? $("emptyPlay") : $("emptyLabel");
+    $(slot === "play" ? "capPlay" : "capLabel").textContent = `${slot === "play" ? "Speelkant" : "Labelkant"}${s ? " · " + s.name : ""}`;
+    c.hidden = !s; empty.hidden = !!s;
+    if (!s) continue;
+    const scale = Math.min(1, 900 / Math.max(s.bmp.width, s.bmp.height));
+    c.width = Math.round(s.bmp.width * scale); c.height = Math.round(s.bmp.height * scale);
+    const ctx = c.getContext("2d");
+    ctx.drawImage(s.bmp, 0, 0, c.width, c.height);
+    ctx.font = "bold 42px system-ui";
+    s.discs.forEach(({ x, y, d }) => {
+      const sel = d === currentDisc;
+      ctx.lineWidth = sel ? 8 : 3; ctx.strokeStyle = sel ? "#ffb84f" : "#4fb3ff";
+      ctx.beginPath(); ctx.arc(x * scale, y * scale, CD_GEOM.outerR * s.pxPerMm * scale, 0, 2 * Math.PI); ctx.stroke();
+      ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(x * scale - 30, y * scale - 30, 60, 60);
+      ctx.fillStyle = sel ? "#ffb84f" : "#4fb3ff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(String(d.num), x * scale, y * scale);
+    });
+  }
+}
+
+function previewClick(slot) {
+  return e => {
+    const s = shownScans[slot];
+    if (!s) return;
+    const c = e.currentTarget, rect = c.getBoundingClientRect();
+    // object-fit: contain → work out where the image actually sits inside the element
+    const k = Math.min(rect.width / c.width, rect.height / c.height);
+    const ox = (rect.width - c.width * k) / 2, oy = (rect.height - c.height * k) / 2;
+    const scale = c.width / s.bmp.width;
+    const x = (e.clientX - rect.left - ox) / k / scale, y = (e.clientY - rect.top - oy) / k / scale;
+    if (x < 0 || y < 0 || x > s.bmp.width || y > s.bmp.height) return;
+    // Clicking a disc that is already known selects it; clicking elsewhere adds a missed disc.
+    const hit = s.discs.find(o => Math.hypot(o.x - x, o.y - y) < CD_GEOM.outerR * s.pxPerMm);
+    if (hit) { selectDisc(hit.d); return; }
+    lastScan = s;
+    const p = refineDisc(s.bmp, s.pxPerMm, x, y);
+    if (slot === "label") { attachLabel(p.x, p.y); if (!discs.some(d => d.state === "label")) setNextSide("play"); }
+    else { addDisc(p.x, p.y); setNextSide("label"); }
+    drawPreview();
+    renderQueue();
+    runQueue();
+  };
+}
+$("prevPlay").onclick = previewClick("play");
+$("prevLabel").onclick = previewClick("label");
+
+function renderQueue() {
+  $("discQueue").innerHTML = "";
+  for (const d of [...discs].reverse()) {
+    const el = document.createElement("div");
+    el.className = "disc" + (d === currentDisc ? " active" : "");
+    const best = d.results.length ? [...d.results].sort((a, b) => b.score - a.score)[0] : null;
+    const bestTxt = best ? `${best.score < 50 ? "Geen zekere match · " : best.score < 80 ? "Waarschijnlijk · " : ""}${(best.rel.artists || []).map(a => a.name).join(", ")} – ${best.rel.title} (${best.score}%)` : d.note;
+    el.innerHTML = `<div class="sides"><img src="${d.thumbPlay || d.thumb}" alt="" title="speelkant">${d.thumbLabel ? `<img src="${d.thumbLabel}" alt="" title="labelkant">` : `<img alt="" title="labelkant nog niet gescand" style="opacity:.25">`}</div><div class="meta"><b>cd ${d.num} · ${esc(bestTxt || "Nog niet uitgelezen")}</b><span class="hint">${esc(d.name)} · ${STATE[d.state]}${d.added ? " · ✓ in collectie" : ""}${d.archived ? " · 💾 gearchiveerd" : ""}</span>${d.state === "label" ? ` <button class="skip" title="Verder zonder scan van de labelkant">zonder labelkant</button>` : ""}</div><button title="Verwijderen">✕</button>`;
+    el.onclick = () => selectDisc(d);
+    el.querySelector(".skip")?.addEventListener("click", ev => {
+      ev.stopPropagation();
+      d.state = "new";
+      if (!discs.some(x => x.state === "label")) setNextSide("play");
+      renderQueue(); runQueue();
+    });
+    el.querySelector("button").onclick = ev => {
+      ev.stopPropagation();
+      if (queueBusy && ["read", "search", "photos"].includes(d.state)) return;
+      discs.splice(discs.indexOf(d), 1);
+      if (currentDisc === d) currentDisc = null;
+      renderQueue();
+    };
+    $("discQueue").appendChild(el);
+  }
+}
+
+function saveCurrentDisc() {
+  if (!currentDisc) return;
+  currentDisc.codes = codes;
+  currentDisc.results = lastScored;
+}
+
+function selectDisc(d) {
+  if (queueBusy && d !== currentDisc) { setStatus("scanStatus", "Even wachten: er wordt nog een cd verwerkt."); return; }
+  saveCurrentDisc();
+  currentDisc = d;
+  if (d.state === "new" && !$("autoRun").checked) d.state = "manual";
+  shots.length = 0; shots.push(...d.images); renderThumbs();
+  codes = d.codes; renderCodes();
+  renderResults(d.results);
+  setStatus("readStatus", d.note || "");
+  setStatus("searchStatus", "");
+  renderQueue();
+  if (shownScans.play || shownScans.label) drawPreview();
+}
+
+async function runQueue() {
+  const noKeys = !settings.readerReady || !settings.discogsToken;
+  if (noKeys && $("autoRun").checked) setStatus("scanStatus", $("scanStatus").textContent + "\nAutomatisch uitlezen staat aan, maar je sleutels ontbreken nog (Instellingen).", true);
+  if (queueBusy || !$("autoRun").checked || noKeys) {
+    const first = discs.find(d => d.state === "new");
+    if (!queueBusy && first && !currentDisc) { first.state = "manual"; selectDisc(first); }
+    return;
+  }
+  queueBusy = true;
+  try {
+    let d;
+    while ((d = discs.find(x => x.state === "new"))) {
+      queueBusy = false; selectDisc(d); queueBusy = true;
+      d.state = "read"; renderQueue();
+      codes = []; renderCodes();
+      await readCodes();
+      d.codes = codes;
+      if ($("readStatus").classList.contains("err") || !codes.length) { d.state = "error"; d.note = $("readStatus").textContent; renderQueue(); continue; }
+      d.state = "search"; renderQueue();
+      await searchDiscogs();
+      d.results = lastScored;
+      // Always check the photos on Discogs of the found release(s) against both scans.
+      if (photoCandidates(d.results).length && !d.results.photoCheck) { d.state = "photos"; renderQueue(); await compareWithPhotos(); }
+      d.note = $("searchStatus").textContent.split("\n")[0];
+      d.state = $("searchStatus").classList.contains("err") ? "error" : "done";
+      renderQueue();
+    }
+  } finally {
+    queueBusy = false;
+    refreshButtons();
+  }
+}
+$("autoRun").onchange = () => $("autoRun").checked && runQueue();
+$("sidePlay").onchange = () => setNextSide("play");
+$("sideLabel").onchange = () => setNextSide("label");
+
+$("btnOpenScan").onclick = () => $("scanInput").click();
+$("scanInput").onchange = async e => {
+  for (const f of e.target.files) await handleScanFile(f);
+  e.target.value = "";
+};
+
+/* Folder watching: new image files in the chosen folder are processed automatically. */
+let watchDir = null, watchTimer = null, polling = false;
+const seen = new Map(); // name -> "old" | "done" | size:mtime (waiting until the file stops growing)
+async function startWatching(dir, quiet = false) {
+  let files;
+  try { files = await invoke("mx_list_scans", { dir }); }
+  catch (e) { if (!quiet) setStatus("scanStatus", String(e), true); return; }
+  watchDir = dir;
+  localStorage.setItem("cdm.scanDir", dir);
+  seen.clear();
+  for (const f of files) seen.set(f.name, "old");
+  clearInterval(watchTimer);
+  watchTimer = setInterval(pollFolder, 1500);
+  const short = dir.split(/[\\/]/).filter(Boolean).pop() || dir;
+  $("btnWatch").textContent = `📂 Bewaakt: ${short}`;
+  setStatus("scanStatus", `Map "${dir}" wordt bewaakt. Bestanden die er al stonden worden overgeslagen; maak nu een scan.`);
+}
+$("btnWatch").onclick = async () => {
+  const dir = await window.__TAURI__.dialog.open({ directory: true, defaultPath: watchDir || localStorage.getItem("cdm.scanDir") || undefined });
+  if (dir) startWatching(dir);
+};
+async function pollFolder() {
+  if (polling || !watchDir) return;
+  polling = true;
+  try {
+    for (const f of await invoke("mx_list_scans", { dir: watchDir })) {
+      const prev = seen.get(f.name);
+      if (prev === "old" || prev === "done") continue;
+      const key = f.size + ":" + f.modified;
+      if (prev !== key) { seen.set(f.name, key); continue; } // still being written: check again next round
+      seen.set(f.name, "done");
+      const b64 = await invoke("mx_read_scan", { dir: watchDir, name: f.name });
+      const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      await handleScanFile(new File([bytes], f.name, { lastModified: f.modified }));
+    }
+  } catch (e) {
+    setStatus("scanStatus", "Map lezen mislukt: " + (e.message || e) + ". Kies de map opnieuw.", true);
+    clearInterval(watchTimer);
+  } finally {
+    polling = false;
+  }
+}
+// Keep watching the folder from last time.
+if (localStorage.getItem("cdm.scanDir")) startWatching(localStorage.getItem("cdm.scanDir"), true);
+
+/* ---------- UI helpers ---------- */
+function setStatus(id, msg, err = false) { $(id).textContent = msg; $(id).classList.toggle("err", err); }
+function refreshButtons() {
+  $("btnCapture").disabled = !stream;
+  $("btnRead").disabled = shots.length === 0;
+  $("btnSearch").disabled = !codes.some(c => norm(c.text).length >= 3);
+}
+
+if (!navigator.mediaDevices?.getUserMedia) {
+  setStatus("readStatus", "Deze browser geeft geen toegang tot de camera. Gebruik Chrome of Edge.", true);
+} else {
+  listCameras();
+}
+async function checkHelper() {
+  if (settings.engine !== "claude-code") return;
+  const st = await invoke("mx_status", { claudePath: settings.ccPath }).catch(() => ({ claude: null }));
+  if ($("ccFound")) $("ccFound").textContent = st.claude ? `Gevonden: ${st.claude}` : "Niet gevonden.";
+  if (!st.claude) setStatus("readStatus", "Claude Code is niet gevonden. Installeer Claude Code (en log één keer in met 'claude'), of vul bij Instellingen het pad naar claude.exe in.", true);
+}
+document.addEventListener("click", e => {
+  const a = e.target.closest("a[href^='https://']");
+  if (!a) return;
+  e.preventDefault();
+  (window.__TAURI__.opener?.openUrl ? window.__TAURI__.opener.openUrl(a.href) : invoke("open_url", { url: a.href })).catch(() => {});
+});
+if (!settings.readerReady || !settings.discogsToken) setStatus("readStatus", "Vul eerst je Discogs-token in via Instellingen (rechtsboven).");
+checkHelper();
+refreshButtons();
+</script>
+</body>
+</html>

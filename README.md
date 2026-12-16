@@ -14,10 +14,30 @@ Windows-app die een audio-cd bitperfect ript, net zo zorgvuldig als EAC.
 Volgende stappen: CTDB, taggen en mapstructuur via Discogs, Discogs-collectie,
 volledig automatisch met de lade en dubbel-cd's.
 
+## Matrix Reader (vanaf 0.5.0)
+
+Ingebouwd venster (Beeld > Matrix Reader, of de knop *Matrix Reader…* bij Discogs) dat de
+juiste persing vindt aan de hand van scans van de cd (Epson V800, beide kanten):
+
+- Bewaakt een scanmap, vindt de cd's op de scan, knipt de binnenring uit en laat
+  **Claude Code op deze pc** (`claude -p`, via je Claude-abonnement) de matrix-, IFPI-,
+  label- en catalogusgegevens uitlezen. Een Anthropic API key kan ook (Instellingen in het venster).
+- Zoekt op Discogs; de varianten die CD-Ripper al vond voor de geripte cd (disc-ID, CTDB,
+  barcode) tellen mee, en afwijkingen (ander album, ander aantal tracks) worden gemeld.
+- **Dit is de geripte cd** koppelt de rip aan die uitgave (taggen, hernoemen, collectiemap,
+  net als *Dit is mijn cd*) en bewaart de scans plus rapport in `<image-map>/Scans`.
+  Zonder rip gaan scans naar het scanarchief (Opties > Instellingen).
+- Het Discogs-token komt uit de instellingen van CD-Ripper.
+
+Claude Code wordt gezocht in PATH, `%USERPROFILE%\.local\bin\claude.exe` en
+`%APPDATA%\npm\claude.cmd`; anders het pad invullen bij Instellingen in het venster.
+De oude losse versie (index.html + cdhelper.ps1) is niet meer nodig.
+
 ## Opbouw
 
 - `core/` – rip-kern (Rust-crate `cdrip`).
 - `app/` – Tauri 2-app (`src-tauri/`) met de schermen in `ui/` (HTML/CSS/JS, klassiek Windows-uiterlijk met menubalk).
+  `ui/matrix.html` is de Matrix Reader, `src-tauri/src/matrix.rs` doet wat vroeger de PowerShell-helper deed.
 
 ## Testen zonder cd-station
 

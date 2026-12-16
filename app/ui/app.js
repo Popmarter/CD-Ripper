@@ -3,7 +3,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
-let settings = { image_dir: "", tracks_dir: "", drive: "", discogs_token: "", folder_found: 0, folder_unsure: 0 };
+let settings = { image_dir: "", tracks_dir: "", drive: "", discogs_token: "", folder_found: 0, folder_unsure: 0, scan_archive_dir: "" };
 let disc = null; // ingelezen cd
 let lastResult = null; // laatste rip
 let saved = null; // na koppelen aan Discogs
@@ -89,6 +89,7 @@ function folderOptions(folders, selected) {
 function openSettings() {
   $("image-dir").value = settings.image_dir;
   $("tracks-dir").value = settings.tracks_dir;
+  $("scan-archive-dir").value = settings.scan_archive_dir;
   $("discogs-token").value = settings.discogs_token;
   $("folder-found").innerHTML = folderOptions([], settings.folder_found);
   $("folder-unsure").innerHTML = folderOptions([], settings.folder_unsure);
@@ -124,6 +125,7 @@ for (const btn of document.querySelectorAll("[data-pick]")) {
 $("btn-settings-save").onclick = async () => {
   settings.image_dir = $("image-dir").value.trim();
   settings.tracks_dir = $("tracks-dir").value.trim();
+  settings.scan_archive_dir = $("scan-archive-dir").value.trim();
   settings.discogs_token = $("discogs-token").value.trim();
   settings.folder_found = Number($("folder-found").value) || 0;
   settings.folder_unsure = Number($("folder-unsure").value) || 0;
@@ -474,7 +476,9 @@ $("btn-not-found").onclick = async () => {
   if (ok) choose(null);
 };
 
+let choosingHere = false;
 async function choose(id) {
+  choosingHere = true;
   linkable = false;
   updateButtons();
   status("Taggen, opslaan en toevoegen aan Discogs…");
@@ -491,8 +495,26 @@ async function choose(id) {
     log(`Fout: ${e}`);
     status("Koppelen mislukt");
   }
+  choosingHere = false;
   updateButtons();
 }
+
+// --- Matrix Reader ---
+$("btn-matrix").onclick = () => invoke("open_matrix");
+// The Matrix Reader linked the rip to the release it found from the scans.
+listen("rip-linked", (e) => {
+  if (choosingHere) return;
+  const [id, chosen] = e.payload;
+  saved = chosen;
+  linkable = false;
+  log(`Matrix Reader koos Discogs-uitgave ${id}.`);
+  log(`Opgeslagen als ${chosen.artist} – ${chosen.album}.`);
+  log(`Image: ${chosen.image_dir}`);
+  log(`Tracks: ${chosen.tracks_dir}`);
+  log(chosen.discogs);
+  status("Klaar (via Matrix Reader). Plaats de volgende cd.");
+  updateButtons();
+});
 
 // --- Overzicht ---
 let overview = [];

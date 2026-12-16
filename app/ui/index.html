@@ -79,6 +79,7 @@
           <button id="btn-choose" disabled>Dit is mijn cd</button>
           <button id="btn-not-found" disabled>Niet gevonden</button>
           <button id="btn-discogs-page" disabled>Op Discogs</button>
+          <button id="btn-matrix" title="Scans van de cd uitlezen (matrixcodes) en zo de juiste persing vinden">Matrix Reader…</button>
         </div>
       </div>
     </fieldset>
@@ -136,6 +137,13 @@
             <label>Map bij niet gevonden:</label><select id="folder-unsure"></select>
           </div>
           <div id="settings-error" class="err hidden" style="margin-top:6px"></div>
+        </fieldset>
+        <fieldset>
+          <legend>Matrix Reader</legend>
+          <div class="form">
+            <label>Scanarchief (scans zonder rip):</label>
+            <div class="row"><input id="scan-archive-dir" type="text" class="grow"><button data-pick="scan-archive-dir" style="min-width:30px">...</button></div>
+          </div>
         </fieldset>
       </div>
       <div class="dialog-foot">

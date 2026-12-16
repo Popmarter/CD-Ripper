@@ -422,9 +422,10 @@ dependencies = [
 
 [[package]]
 name = "cd-ripper"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "cdrip",
  "chrono",
  "serde",
@@ -433,6 +434,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
+ "ureq",
 ]
 
 [[package]]
