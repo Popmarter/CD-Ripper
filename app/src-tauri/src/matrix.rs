@@ -98,7 +98,7 @@ pub fn mx_status(claude_path: String) -> Status {
 }
 
 #[tauri::command]
-pub fn mx_upload(job: String, name: String, data: String) -> Res<()> {
+pub async fn mx_upload(job: String, name: String, data: String) -> Res<()> {
     if !valid_name(&name, &["jpg", "png"]) {
         return Err("ongeldige bestandsnaam".into());
     }
@@ -226,7 +226,7 @@ pub struct ScanFile {
 
 /// JPEG/PNG-bestanden in de scanmap.
 #[tauri::command]
-pub fn mx_list_scans(dir: String) -> Res<Vec<ScanFile>> {
+pub async fn mx_list_scans(dir: String) -> Res<Vec<ScanFile>> {
     let mut list = Vec::new();
     for e in std::fs::read_dir(&dir).map_err(|e| format!("Map lezen mislukt: {e}"))?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -248,7 +248,7 @@ pub fn mx_list_scans(dir: String) -> Res<Vec<ScanFile>> {
 
 /// Eén scan uit de scanmap, als base64.
 #[tauri::command]
-pub fn mx_read_scan(dir: String, name: String) -> Res<String> {
+pub async fn mx_read_scan(dir: String, name: String) -> Res<String> {
     if name.contains(['/', '\\']) || name.contains("..") {
         return Err("ongeldige bestandsnaam".into());
     }

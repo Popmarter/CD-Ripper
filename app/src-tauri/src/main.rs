@@ -138,12 +138,12 @@ fn load_settings(app: &AppHandle) -> Settings {
 }
 
 #[tauri::command]
-fn get_settings(app: AppHandle) -> Settings {
+async fn get_settings(app: AppHandle) -> Settings {
     load_settings(&app)
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, settings: Settings) -> Res<()> {
+async fn save_settings(app: AppHandle, settings: Settings) -> Res<()> {
     let dir = config_dir(&app)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
@@ -151,7 +151,7 @@ fn save_settings(app: AppHandle, settings: Settings) -> Res<()> {
 }
 
 #[tauri::command]
-fn drives() -> Vec<String> {
+async fn drives() -> Vec<String> {
     drive::list()
 }
 
@@ -364,7 +364,7 @@ fn cancel_rip(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn eject(drive_letter: String) -> Res<()> {
+async fn eject(drive_letter: String) -> Res<()> {
     let mut d = drive::open(&drive_letter).map_err(err)?;
     d.eject().map_err(err)
 }
@@ -379,7 +379,7 @@ async fn disc_present(state: State<'_, AppState>, drive_letter: String) -> Res<b
 }
 
 #[tauri::command]
-fn open_folder(app: AppHandle, path: String) -> Res<()> {
+async fn open_folder(app: AppHandle, path: String) -> Res<()> {
     use tauri_plugin_opener::OpenerExt;
     app.opener().open_path(path, None::<&str>).map_err(|e| e.to_string())
 }
@@ -896,7 +896,7 @@ async fn scan_now(app: AppHandle, disc: u32) -> Res<scanner::ScanResult> {
 
 /// Neemt een bestaande scan (JPEG of PNG) over voor cd `disc`.
 #[tauri::command]
-fn scan_import(state: State<'_, AppState>, disc: u32, source: String) -> Res<scanner::ScanResult> {
+async fn scan_import(state: State<'_, AppState>, disc: u32, source: String) -> Res<scanner::ScanResult> {
     let d = project_disc(&state, disc)?;
     let src = PathBuf::from(&source);
     let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -920,7 +920,7 @@ fn check_scan_path(state: &AppState, path: &Path) -> Res<()> {
 
 /// Een scan als base64 (om te tonen en de kant te herkennen).
 #[tauri::command]
-fn scan_read(state: State<'_, AppState>, path: String) -> Res<String> {
+async fn scan_read(state: State<'_, AppState>, path: String) -> Res<String> {
     use base64::Engine as _;
     let p = PathBuf::from(&path);
     check_scan_path(&state, &p)?;
@@ -931,7 +931,7 @@ fn scan_read(state: State<'_, AppState>, path: String) -> Res<String> {
 /// Legt vast welke scan de speelkant en welke de labelkant is
 /// (speelkant.jpg / labelkant.jpg in de map Scans van de cd).
 #[tauri::command]
-fn scan_assign(state: State<'_, AppState>, disc: u32, play: Option<String>, label: Option<String>) -> Res<()> {
+async fn scan_assign(state: State<'_, AppState>, disc: u32, play: Option<String>, label: Option<String>) -> Res<()> {
     let d = project_disc(&state, disc)?;
     let dir = scans_dir(&d);
     // Eerst naar tijdelijke namen, zodat omwisselen ook werkt.
@@ -1019,7 +1019,7 @@ async fn mx_link_rip(app: AppHandle, id: u64) -> Res<Chosen> {
 /// Archiveert een bestand van de Matrix Reader. `base`: image-map van de
 /// zojuist gekoppelde rip; leeg = het scanarchief uit Instellingen.
 #[tauri::command]
-fn mx_archive(app: AppHandle, dir: String, name: String, data: String, base: Option<String>) -> Res<matrix::Archived> {
+async fn mx_archive(app: AppHandle, dir: String, name: String, data: String, base: Option<String>) -> Res<matrix::Archived> {
     let root = match base.filter(|b| !b.trim().is_empty()) {
         Some(b) => {
             let p = PathBuf::from(b);
@@ -1036,14 +1036,14 @@ fn mx_archive(app: AppHandle, dir: String, name: String, data: String, base: Opt
 // ---------------------------------------------------------------- Overzicht
 
 #[tauri::command]
-fn rips(app: AppHandle) -> Res<Vec<history::Entry>> {
+async fn rips(app: AppHandle) -> Res<Vec<history::Entry>> {
     let mut all = history::load(&history_path(&app)?);
     all.reverse();
     Ok(all)
 }
 
 #[tauri::command]
-fn remove_rip(app: AppHandle, id: String) -> Res<()> {
+async fn remove_rip(app: AppHandle, id: String) -> Res<()> {
     history::remove(&history_path(&app)?, &id).map_err(err)
 }
 
