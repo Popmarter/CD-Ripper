@@ -815,7 +815,7 @@ async function identifyDisc(k) {
     }
     info.codes = collapseVariants(info.codes);
     if (!info.codes.some((c) => c.type === "matrix" && !c.unconfirmed)) info.doubts.push("Op de speelkant is geen matrixcode betrouwbaar (twee keer gelijk) gelezen. Scan de speelkant eventueel opnieuw.");
-    if (info.codes.some((c) => c.unconfirmed)) info.doubts.push("Wat maar één keer gelezen is, staat als onbevestigd in de lijst. Het telt alleen mee als het precies op een uitgave staat.");
+    if (info.codes.some((c) => c.unconfirmed)) info.doubts.push("Wat niet zeker gelezen is, staat bij de aanwijzingen. Dat helpt alleen kiezen tussen de versies op Discogs en sluit niets uit.");
   } catch (e) {
     info.error = `Codes lezen lukte niet: ${e.message || e}`;
   }
