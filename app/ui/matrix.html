@@ -7,6 +7,7 @@
 <style>
   :root { --bg:#111418; --panel:#1b2027; --line:#2c333d; --text:#e8ecf1; --muted:#9aa5b1; --accent:#4fb3ff; --ok:#3ccf8e; --warn:#ffb84f; }
   * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
   body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
   header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:16px; }
   header h1 { font-size:18px; margin:0; font-weight:600; }
@@ -89,9 +90,9 @@
       <button id="btnWatch" class="primary">📂 Scanmap bewaken…</button>
       <input type="file" id="scanInput" accept="image/jpeg,image/png" multiple hidden>
       <button id="btnOpenScan">Scan openen…</button>
-      <label><input type="checkbox" id="autoRun" checked> automatisch uitlezen en zoeken</label>
+      <input type="checkbox" id="autoRun" checked hidden>
     </div>
-    <div class="row">
+    <div class="row" hidden>
       <span class="hint">Kant wordt herkend. Lukt dat niet, dan geldt:</span>
       <label><input type="radio" name="side" id="sidePlay" checked> speelkant</label>
       <label><input type="radio" name="side" id="sideLabel"> labelkant</label>
@@ -103,11 +104,11 @@
       <figure><figcaption id="capLabel">Labelkant</figcaption><canvas id="prevLabel" title="Klik op het midden van een cd die niet gevonden is"></canvas><div id="emptyLabel" class="empty">nog niet gescand</div></figure>
     </div>
     <div id="discQueue" class="queue"></div>
-    <p class="hint">Scan elke cd twee keer: eerst de speelkant, dan dezelfde cd's op dezelfde plek omgedraaid. Nieuwe scans in de bewaakte map worden vanzelf opgepikt; elke cd wordt gevonden, de binnenring wordt uitgeknipt en 'ontrold' tot rechte regels tekst. Mist er een cd, klik dan in de voorbeeldscan op het midden ervan.</p>
+    <p class="hint">Scan elke cd twee keer: eerst de speelkant, dan dezelfde cd's op dezelfde plek omgedraaid. De rest gaat vanzelf: uitlezen, zoeken op Discogs en controleren met de foto's daar. Mist er een cd, klik dan in de voorbeeldscan op het midden ervan.</p>
   </section>
 
-  <!-- 1b. Camera -->
-  <section>
+  <!-- 1b. Camera (old workflow, hidden) -->
+  <section hidden>
   <details>
     <summary>Of: camera</summary>
     <div class="row">
@@ -132,22 +133,25 @@
 
   <!-- 2 + 3 -->
   <section>
-    <h2>2. Codes uitlezen</h2>
+    <h2>2. Gelezen codes</h2>
     <div id="thumbs" class="thumbs"></div>
     <div class="row">
-      <button id="btnRead" class="primary" disabled>Codes uitlezen met AI</button>
-      <button id="btnAddCode">+ Code handmatig</button>
+      <button id="btnRead" class="primary" disabled hidden>Codes uitlezen met AI</button>
     </div>
     <div id="readStatus" class="status"></div>
     <table id="codesTable" hidden>
       <thead><tr><th style="width:140px">Soort</th><th>Tekst (corrigeer gerust)</th><th style="width:60px">Zeker</th><th style="width:30px"></th></tr></thead>
       <tbody></tbody>
     </table>
-
-    <h2 style="margin-top:18px">3. Zoeken op Discogs</h2>
     <div class="row">
+      <button id="btnAddCode" hidden>+ Code toevoegen</button>
+      <button id="btnRetry" class="primary" hidden>🔄 Opnieuw zoeken</button>
+    </div>
+
+    <h2 style="margin-top:18px">3. Uitgave op Discogs</h2>
+    <div class="row" hidden>
       <button id="btnSearch" class="primary" disabled>Zoek release</button>
-      <label><input type="checkbox" id="onlyCD" checked> alleen CD</label>
+      <input type="checkbox" id="onlyCD" checked>
       <button id="btnArchive" title="Beide scans en een rapport van deze cd opslaan in het scanarchief (zie Opties > Instellingen in CD-Ripper)">💾 Archiveren</button>
       <button id="btnPhotos" disabled title="Laat Claude de foto's die bij de kandidaten op Discogs staan vergelijken met jouw scan">🖼 Vergelijk met Discogs-foto's</button>
     </div>
@@ -700,6 +704,8 @@ $("settings").addEventListener("close", () => {
   localStorage.setItem("cdm.model", $("modelName").value.trim() || "claude-opus-5-5");
   if (parseFloat($("scanDpi").value) >= 150) localStorage.setItem("cdm.scanDpi", $("scanDpi").value);
   refreshButtons();
+  for (const d of discs) if (d.state === "manual") d.state = "new";
+  runQueue();
 });
 
 function showEngineFields() {
@@ -816,14 +822,14 @@ function renderCodes() {
       <td><button title="Verwijderen">✕</button></td>`;
     const inp = tr.querySelector("input");
     inp.value = c.text;
-    inp.oninput = () => { c.text = inp.value; c.confidence = "high"; refreshButtons(); };
-    tr.querySelector("select").onchange = e => c.type = e.target.value;
-    tr.querySelector("button").onclick = () => { codes.splice(i, 1); renderCodes(); };
+    inp.oninput = () => { c.text = inp.value; c.confidence = "high"; codesEdited(); };
+    tr.querySelector("select").onchange = e => { c.type = e.target.value; codesEdited(); };
+    tr.querySelector("button").onclick = () => { codes.splice(i, 1); renderCodes(); codesEdited(); };
     tb.appendChild(tr);
   });
   refreshButtons();
 }
-$("btnAddCode").onclick = () => { codes.push({ type: "matrix", text: "", confidence: "high" }); renderCodes(); };
+$("btnAddCode").onclick = () => { codes.push({ type: "matrix", text: "", confidence: "high" }); renderCodes(); codesEdited(); };
 
 /* ---------- Read codes with Claude ---------- */
 const SYSTEM_PROMPT = `You read the text in the mirror band / inner ring of an audio CD from photos.
@@ -1538,6 +1544,7 @@ function selectDisc(d) {
   if (queueBusy && d !== currentDisc) { setStatus("scanStatus", "Even wachten: er wordt nog een cd verwerkt."); return; }
   saveCurrentDisc();
   currentDisc = d;
+  edited = false;
   if (d.state === "new" && !$("autoRun").checked) d.state = "manual";
   shots.length = 0; shots.push(...d.images); renderThumbs();
   codes = d.codes; renderCodes();
@@ -1635,12 +1642,41 @@ async function pollFolder() {
 // Keep watching the folder from last time.
 if (localStorage.getItem("cdm.scanDir")) startWatching(localStorage.getItem("cdm.scanDir"), true);
 
+/* ---------- Retry: after correcting a code, or when a disc failed ---------- */
+let edited = false;
+function codesEdited() { edited = true; refreshButtons(); }
+$("btnRetry").onclick = async () => {
+  const d = currentDisc;
+  if (!d || queueBusy) return;
+  edited = false;
+  if (!codes.some(c => norm(c.text).length >= 3)) { d.state = "new"; d.results = []; renderQueue(); runQueue(); return; } // nothing usable: read the scan again
+  queueBusy = true;
+  refreshButtons();
+  try {
+    d.codes = codes;
+    d.state = "search"; renderQueue();
+    await searchDiscogs();
+    d.results = lastScored;
+    if (photoCandidates(d.results).length && !d.results.photoCheck) { d.state = "photos"; renderQueue(); await compareWithPhotos(); }
+    d.note = $("searchStatus").textContent.split("\n")[0];
+    d.state = $("searchStatus").classList.contains("err") ? "error" : "done";
+    renderQueue();
+  } finally {
+    queueBusy = false;
+    refreshButtons();
+  }
+};
+
 /* ---------- UI helpers ---------- */
 function setStatus(id, msg, err = false) { $(id).textContent = msg; $(id).classList.toggle("err", err); }
 function refreshButtons() {
   $("btnCapture").disabled = !stream;
   $("btnRead").disabled = shots.length === 0;
   $("btnSearch").disabled = !codes.some(c => norm(c.text).length >= 3);
+  const d = currentDisc, idle = !queueBusy && d && !["new", "read", "search", "photos", "label"].includes(d.state);
+  $("btnAddCode").hidden = !idle;
+  $("btnRetry").hidden = !(idle && (edited || ["error", "manual"].includes(d.state)));
+  $("btnRetry").textContent = codes.some(c => norm(c.text).length >= 3) ? "🔄 Opnieuw zoeken" : "🔄 Opnieuw uitlezen";
 }
 
 if (!navigator.mediaDevices?.getUserMedia) {
