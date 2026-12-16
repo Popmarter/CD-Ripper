@@ -24,7 +24,7 @@ volledig automatisch met de lade en dubbel-cd's.
    (map `<project> - N cd's/CD1`, `CD2`, …). Dezelfde cd twee keer wordt herkend en geweigerd.
 5. Bestand > Project afbreken stopt een album halverwege; geripte cd's blijven staan.
 6. Scannen (vanaf 0.7.0, Beeld > Scannen; opent vanzelf na het laatste cd van het album):
-   één cd per keer in de hoek linksboven van de glasplaat, **Scan now** voor de speelkant, cd omdraaien,
+   één cd per keer ergens op de glasplaat (de app zoekt hem met een snelle overzichtsscan), **Scan now** voor de speelkant, cd omdraaien,
    **Scan now** voor de labelkant. De app scant via Windows (WIA, scanner en resolutie bij Instellingen),
    herkent zonder AI welke kant welke is en bewaart `Scans/speelkant.jpg` en `Scans/labelkant.jpg`
    bij de image van de cd. Lukt scannen vanuit de app niet, dan kan een scanbestand met **Bestand…**.

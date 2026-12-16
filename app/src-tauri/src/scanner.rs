@@ -26,7 +26,7 @@ ConvertTo-Json -Compress -InputObject @($out)
 "#;
 
 const SCAN_PS: &str = r#"
-param([string]$DeviceId = '', [int]$Dpi = 1200, [double]$WidthMm = 130, [double]$HeightMm = 130, [string]$OutFile)
+param([string]$DeviceId = '', [int]$Dpi = 1200, [double]$XMm = 0, [double]$YMm = 0, [double]$WidthMm = 0, [double]$HeightMm = 0, [string]$OutFile)
 $ErrorActionPreference = 'Stop'
 $jpeg = '{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}'
 $step = 'start'
@@ -77,10 +77,13 @@ try {
   [void](SetProp 4104 24)     # 24 bit
   $xd = SetProp 6147 $Dpi
   $yd = SetProp 6148 $xd
-  [void](SetProp 6149 0)
-  [void](SetProp 6150 0)
-  [void](SetProp 6151 ([math]::Round($WidthMm / 25.4 * $xd)))
-  [void](SetProp 6152 ([math]::Round($HeightMm / 25.4 * $yd)))
+  # Gebied in mm; breedte/hoogte 0 = de hele glasplaat (de scanner beperkt tot het maximum).
+  $x0 = SetProp 6149 ([math]::Round($XMm / 25.4 * $xd))
+  $y0 = SetProp 6150 ([math]::Round($YMm / 25.4 * $yd))
+  $wp = 1000000; if ($WidthMm -gt 0) { $wp = [math]::Round($WidthMm / 25.4 * $xd) }
+  $hp = 1000000; if ($HeightMm -gt 0) { $hp = [math]::Round($HeightMm / 25.4 * $yd) }
+  [void](SetProp 6151 $wp)
+  [void](SetProp 6152 $hp)
   Note 'scannen'
   $img = $null
   try { $img = $item.Transfer($jpeg) } catch { $img = $null }
@@ -104,7 +107,7 @@ try {
     } finally { $bmp.Dispose() }
     Remove-Item $tmp -Force
   }
-  Write-Output ('{"dpi":' + $xd + '}')
+  Write-Output ('{"dpi":' + $xd + ',"x":' + $x0 + ',"y":' + $y0 + '}')
 } catch {
   [Console]::Error.WriteLine('[' + $step + '] ' + $_.Exception.Message)
   exit 1
@@ -210,32 +213,37 @@ pub struct ScanResult {
     pub dpi: u32,
 }
 
-/// Scant het gebied linksboven op de glasplaat naar `<map>/<naam>.jpg`.
-pub fn scan(device: &str, dpi: u32, area_mm: f64, out: &Path) -> Res<ScanResult> {
+/// Gebied op de glasplaat in mm, gemeten vanaf de oorsprong van de scanner.
+#[derive(Deserialize, Clone, Copy)]
+pub struct Region {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Scant naar `out` (JPEG): het gebied `region`, of zonder gebied de hele glasplaat.
+pub fn scan(device: &str, dpi: u32, region: Option<Region>, out: &Path) -> Res<ScanResult> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    let r = region.unwrap_or(Region { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
     // Een lege waarde valt bij powershell -File weg en verschuift de rest.
     let mut args = Vec::new();
     if !device.is_empty() {
         args.extend(["-DeviceId".to_string(), device.to_string()]);
     }
-    args.extend([
-        "-Dpi".into(),
-        dpi.to_string(),
-        "-WidthMm".into(),
-        format!("{area_mm:.1}"),
-        "-HeightMm".into(),
-        format!("{area_mm:.1}"),
-        "-OutFile".into(),
-        out.display().to_string(),
-    ]);
+    // Getallen zonder decimalen: geen gedoe met komma of punt.
+    for (name, v) in [("-XMm", r.x), ("-YMm", r.y), ("-WidthMm", r.w), ("-HeightMm", r.h)] {
+        args.extend([name.to_string(), format!("{}", v.max(0.0).round() as i64)]);
+    }
+    args.extend(["-Dpi".into(), dpi.to_string(), "-OutFile".into(), out.display().to_string()]);
     let stdout = run_ps(SCAN_PS, &args, Duration::from_secs(300))?;
     // De scanner kan een andere resolutie gekozen hebben dan gevraagd.
     let dpi = serde_json::from_str::<serde_json::Value>(stdout.trim().lines().last().unwrap_or(""))
         .ok()
         .and_then(|v| v["dpi"].as_u64())
-        .filter(|&d| (100..=12800).contains(&d))
+        .filter(|&d| (50..=12800).contains(&d))
         .map_or(dpi, |d| d as u32);
     if !out.is_file() {
         return Err("De scanner gaf geen beeld terug.".into());

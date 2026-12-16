@@ -476,7 +476,7 @@ function renderScan() {
   const st = cur ? scanState(cur) : null;
   let text = "";
   if (!p || !p.list.length) text = "Rip eerst een cd; daarna scan je hem hier.";
-  else if (st === "none") text = `Cd ${scanDisc}: leg de cd met de speelkant (de glimmende kant) naar beneden in de hoek linksboven van de glasplaat en klik op Scan now.`;
+  else if (st === "none") text = `Cd ${scanDisc}: leg de cd met de speelkant (de glimmende kant) naar beneden ergens op de glasplaat en klik op Scan now.`;
   else if (st === "half") text = `Cd ${scanDisc}: draai de cd om op dezelfde plek (bedrukte kant naar beneden) en klik op Scan now.`;
   else if (p.list.every((d) => scanState(d) === "done") && p.ripped_all) text = `Alle cd's zijn gescand. Leg de volgende cd in de lade. (Codes lezen en zoeken komt in de volgende versie.)`;
   else if (p.list.every((d) => scanState(d) === "done")) text = `Cd ${scanDisc} is gescand. Leg cd ${p.list.length + 1} in de lade om verder te rippen.`;
@@ -538,10 +538,36 @@ async function drawScanPreviews(cur, st) {
 }
 
 /** Laadt een scan, zoekt de cd en meet hoe "bedrukt" hij is. */
-async function analyseScan(path, dpi) {
+async function loadScan(path) {
   const b64 = await invoke("scan_read", { path });
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  const bmp = await createImageBitmap(new Blob([bytes]));
+  return { bytes, bmp: await createImageBitmap(new Blob([bytes])) };
+}
+
+/** Overzichtsscan van de hele glasplaat; geeft het gebied (mm) rond de cd terug. */
+async function findDiscOnGlass() {
+  scanStatus("Overzichtsscan van de glasplaat (de cd zoeken)…");
+  const pre = await invoke("scan_now", { disc: scanDisc, preview: true });
+  const { bmp } = await loadScan(pre.path);
+  try {
+    const pxPerMm = pre.dpi / 25.4;
+    let found = [];
+    try { found = locateDiscs(bmp, pxPerMm); } catch { found = []; }
+    if (!found.length) throw "Geen cd gevonden op de glasplaat. Ligt de cd erop en is de klep dicht?";
+    if (found.length > 1) log(`Er liggen ${found.length} cd's op de glasplaat; de duidelijkste wordt gescand.`);
+    const side = settings.scan_area_mm || 130;
+    const cx = found[0].x / pxPerMm, cy = found[0].y / pxPerMm;
+    const glassW = bmp.width / pxPerMm, glassH = bmp.height / pxPerMm;
+    const x = Math.max(0, Math.min(cx - side / 2, glassW - side));
+    const y = Math.max(0, Math.min(cy - side / 2, glassH - side));
+    return { x: Math.round(x), y: Math.round(y), w: side, h: side };
+  } finally {
+    bmp.close();
+  }
+}
+
+async function analyseScan(path, dpi) {
+  const { bytes, bmp } = await loadScan(path);
   try {
     const fileDpi = readDpi(bytes);
     const useDpi = dpi || (fileDpi >= 150 ? fileDpi : settings.scan_dpi || 600);
@@ -566,7 +592,7 @@ async function handleScan(res) {
   const k = scanDisc;
   scanStatus("Scan bekijken…");
   const cur = await analyseScan(res.path, res.dpi);
-  const warn = cur.found ? "" : " Let op: er is geen cd herkend op de scan. Ligt hij in de hoek linksboven?";
+  const warn = cur.found ? "" : " Let op: er is geen cd herkend op de scan. Klik op Cd opnieuw als de scan niet goed is.";
   const first = firstScan[k];
   if (!first) {
     firstScan[k] = cur;
@@ -599,12 +625,20 @@ async function doScan(fromFile) {
   }
   scanBusy = true;
   renderScan();
-  scanStatus(fromFile ? "Bestand overnemen…" : `Scannen op ${settings.scan_dpi || 1200} dpi… (dat duurt even)`);
   try {
-    const res = fromFile ? await invoke("scan_import", { disc: scanDisc, source }) : await invoke("scan_now", { disc: scanDisc });
+    let res;
+    if (fromFile) {
+      scanStatus("Bestand overnemen…");
+      res = await invoke("scan_import", { disc: scanDisc, source });
+    } else {
+      const region = await findDiscOnGlass();
+      scanStatus(`Cd gevonden. Scannen op ${settings.scan_dpi || 1200} dpi… (dat duurt even)`);
+      res = await invoke("scan_now", { disc: scanDisc, preview: false, region });
+    }
     await handleScan(res);
   } catch (e) {
-    scanStatus(`${e} Geen scanner beschikbaar? Gebruik 'Bestand…' of kies de scanner bij Opties > Instellingen.`, true);
+    const noCd = String(e).startsWith("Geen cd gevonden");
+    scanStatus(noCd ? String(e) : `${e} Geen scanner beschikbaar? Gebruik 'Bestand…' of kies de scanner bij Opties > Instellingen.`, true);
   }
   scanBusy = false;
   renderScan();

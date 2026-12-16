@@ -38,7 +38,7 @@ struct Settings {
     scan_archive_dir: String,
     /// WIA-scanner (leeg = de eerste die Windows kent).
     scanner_id: String,
-    /// Resolutie en grootte (vierkant, linksboven op de glasplaat) van een scan.
+    /// Resolutie en grootte (vierkant rond de gevonden cd) van een scan.
     scan_dpi: u32,
     scan_area_mm: f64,
 }
@@ -903,14 +903,26 @@ async fn scanner_list() -> Res<Vec<scanner::Scanner>> {
 
 /// Scant cd `disc` (één kant) naar de map Scans van die cd.
 #[tauri::command]
-async fn scan_now(app: AppHandle, disc: u32) -> Res<scanner::ScanResult> {
+async fn scan_now(
+    app: AppHandle,
+    disc: u32,
+    preview: Option<bool>,
+    region: Option<scanner::Region>,
+) -> Res<scanner::ScanResult> {
     let d = project_disc(&app.state::<AppState>(), disc)?;
     let s = load_settings(&app);
-    let out = scans_dir(&d).join(scan_name());
-    tauri::async_runtime::spawn_blocking(move || scanner::scan(&s.scanner_id, s.scan_dpi, s.scan_area_mm, &out))
+    // Overzicht: de hele glasplaat op lage resolutie, om de cd te vinden.
+    let (dpi, region, out) = if preview.unwrap_or(false) {
+        (PREVIEW_DPI, None, scans_dir(&d).join("overzicht.jpg"))
+    } else {
+        (s.scan_dpi, region, scans_dir(&d).join(scan_name()))
+    };
+    tauri::async_runtime::spawn_blocking(move || scanner::scan(&s.scanner_id, dpi, region, &out))
         .await
         .map_err(|e| e.to_string())?
 }
+
+const PREVIEW_DPI: u32 = 75;
 
 /// Neemt een bestaande scan (JPEG of PNG) over voor cd `disc`.
 #[tauri::command]
