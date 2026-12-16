@@ -258,6 +258,166 @@ function scoreRelease(release, codes) {
   return { score, details, tokens, exact, otherAlbum };
 }
 
+/* ===== 0.9.3: candidate-centred matching =====
+ * Two layers. Facts (read digitally, or read the same twice) may steer hard and rule a
+ * release out. Hints (every reading, also half-right ones) never rule anything out: per
+ * Discogs candidate we measure how much of ITS data comes back in the scanned text. */
+
+// Look-alikes that OCR and etching confuse, for comparing only.
+function hintNorm(s) {
+  return String(s || "").toUpperCase().normalize("NFKD").replace(/O/g, "0").replace(/[IL|]/g, "1");
+}
+// Normalised characters with their positions in the original text.
+function mapped(s) {
+  const t = hintNorm(s), out = [], pos = [];
+  for (let i = 0; i < t.length; i++) if (/[A-Z0-9]/.test(t[i])) { out.push(t[i]); pos.push(i); }
+  return { n: out.join(""), pos };
+}
+/** Where does `value` best occur (with typos) inside `text`? Semi-global edit distance.
+ *  Returns { sim 0..1, seen: the matching piece of the original text }. */
+function approxFind(value, text) {
+  const v = mapped(value), t = mapped(text);
+  const m = v.n.length, n = t.n.length;
+  if (!m || !n) return { sim: 0, seen: "" };
+  let prev = new Array(n + 1).fill(0), prevS = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i], curS = [0];
+    for (let j = 1; j <= n; j++) {
+      const sub = prev[j - 1] + (v.n[i - 1] === t.n[j - 1] ? 0 : 1), del = prev[j] + 1, ins = cur[j - 1] + 1;
+      if (sub <= del && sub <= ins) { cur[j] = sub; curS[j] = prevS[j - 1]; }
+      else if (del <= ins) { cur[j] = del; curS[j] = prevS[j]; }
+      else { cur[j] = ins; curS[j] = curS[j - 1]; }
+    }
+    prev = cur; prevS = curS;
+  }
+  let best = 0;
+  // Lowest distance; on a tie the piece whose length is closest to the value (a wrong last
+  // character is a misread, not a shorter code).
+  const off = (j) => Math.abs(j - prevS[j] - m);
+  for (let j = 1; j <= n; j++) if (best === 0 || prev[j] < prev[best] || (prev[j] === prev[best] && off(j) < off(best))) best = j;
+  const d = prev[best], st = prevS[best];
+  const seen = st < best ? String(text).slice(t.pos[st], t.pos[best - 1] + 1) : "";
+  return { sim: Math.max(0, 1 - d / m), seen };
+}
+/** Best place of `value` in any of the texts. */
+function bestIn(value, texts) {
+  let best = { sim: 0, seen: "", from: "" };
+  for (const t of texts || []) {
+    const r = approxFind(value, t.text ?? t);
+    if (r.sim > best.sim) best = { ...r, from: t.from || "" };
+  }
+  return best;
+}
+/** Character diff for display: which characters of a and b differ (look-alikes equal). */
+function diffMarks(a, b) {
+  const A = mapped(a), B = mapped(b), m = A.n.length, n = B.n.length;
+  const D = Array.from({ length: m + 1 }, (_, i) => { const r = new Array(n + 1).fill(0); r[0] = i; return r; });
+  for (let j = 0; j <= n; j++) D[0][j] = j;
+  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) D[i][j] = Math.min(D[i - 1][j] + 1, D[i][j - 1] + 1, D[i - 1][j - 1] + (A.n[i - 1] === B.n[j - 1] ? 0 : 1));
+  const ma = new Set(), mb = new Set();
+  let i = m, j = n;
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && D[i][j] === D[i - 1][j - 1] + (A.n[i - 1] === B.n[j - 1] ? 0 : 1)) {
+      if (A.n[i - 1] !== B.n[j - 1]) { ma.add(A.pos[i - 1]); mb.add(B.pos[j - 1]); }
+      i--; j--;
+    } else if (i > 0 && D[i][j] === D[i - 1][j] + 1) { ma.add(A.pos[i - 1]); i--; }
+    else { mb.add(B.pos[j - 1]); j--; }
+  }
+  return { a: ma, b: mb };
+}
+// Similarity → credit: exact 1, one wrong character in a long code still most of it,
+// another pressing (several characters different) only a little.
+const hintCredit = (sim) => (sim >= 0.5 ? ((sim - 0.5) / 0.5) ** 2 : 0);
+
+const MATCH_WEIGHTS = { matrix: 4, barcode: 3, catno: 2, title: 1.5, tracks: 1.5, artist: 1, sid: 0.5, label_code: 0.5, country: 0.5 };
+const COUNTRY_WORDS = { AUSTRIA: ["Austria", "Europe"], GERMANY: ["Germany", "Europe", "West Germany"], HOLLAND: ["Netherlands", "Europe"], NETHERLANDS: ["Netherlands", "Europe"], UK: ["UK", "Europe"], ENGLAND: ["UK", "Europe"], FRANCE: ["France", "Europe"], ITALY: ["Italy", "Europe"], EEC: ["Europe"], EU: ["Europe"], USA: ["US"], "U.S.A.": ["US"], JAPAN: ["Japan"], CANADA: ["Canada"] };
+
+/** Score one Discogs release against facts and hints.
+ *  ev = { facts: [codes read for sure], ring: [{text, from}], label: [{text, from}], mcn }
+ *  Returns { points, max, score, fields:[…], excluded, otherAlbum }. */
+function matchRelease(release, ev) {
+  const ids = (release.identifiers || []).map((i) => ({ type: i.type || "", value: String(i.value || "") }));
+  const of = (re) => ids.filter((i) => re.test(i.type)).map((i) => i.value).filter((v) => norm(v).length >= 3);
+  const catnos = (release.labels || []).map((l) => l.catno || "").filter((c) => norm(c).length >= 3 && !/none/i.test(c));
+  const artists = (release.artists || []).map((a) => a.name.replace(/\s*\(\d+\)$/, "")).filter((a) => !/^various$/i.test(a));
+  const tracks = (release.tracklist || []).filter((t) => !t.type_ || t.type_ === "track").map((t) => t.title).filter((t) => norm(t).length >= 4);
+  const ring = ev.ring || [], label = ev.label || [], both = ring.concat(label);
+  const facts = ev.facts || [];
+  const fields = [];
+  let points = 0, max = 0, excluded = "";
+  const W = MATCH_WEIGHTS;
+  // One field: Discogs values against the scanned texts; the best value counts.
+  const field = (kind, name, values, texts, opts = {}) => {
+    const w = W[kind];
+    if (!texts.length && !opts.factOnly) return;
+    max += w;
+    if (!values.length) { fields.push({ kind, name, absent: true, w }); return; }
+    let best = { sim: 0, seen: "", value: values[0] };
+    for (const v of values) {
+      if (!norm(v).length) continue;
+      // Short names ("U2", "ABC"): only as a whole word, no typos.
+      const r = norm(v).length < 4
+        ? (() => { const re = new RegExp(`(^|[^A-Z0-9])${String(v).toUpperCase().replace(/[^A-Z0-9 ]/g, "").trim()}($|[^A-Z0-9])`); const t = texts.find((x) => re.test(String(x.text ?? x).toUpperCase())); return t ? { sim: 1, seen: v, from: t.from || "" } : { sim: 0, seen: "" }; })()
+        : bestIn(v, texts);
+      if (r.sim > best.sim) best = { ...r, value: v };
+    }
+    const credit = hintCredit(best.sim);
+    points += w * credit;
+    fields.push({ kind, name, value: best.value, seen: best.seen, from: best.from, sim: best.sim, credit, w });
+  };
+  // Facts first: they may rule a release out.
+  const fact = (type) => facts.filter((c) => c.type === type && !c.unconfirmed);
+  if (ev.mcn) {
+    const digits = (x) => String(x).replace(/\D/g, "").replace(/^0+/, "");
+    const bars = of(/barcode/i);
+    max += W.barcode;
+    if (!bars.length) fields.push({ kind: "barcode", name: "Barcode", absent: true, w: W.barcode, fact: true });
+    else if (bars.some((b) => digits(b) === digits(ev.mcn))) { points += W.barcode; fields.push({ kind: "barcode", name: "Barcode", value: ev.mcn, seen: ev.mcn, sim: 1, credit: 1, w: W.barcode, fact: true, from: "subkanaal van de cd" }); }
+    else { excluded = `barcode in de cd (${ev.mcn}) staat niet bij deze uitgave`; fields.push({ kind: "barcode", name: "Barcode", value: bars[0], seen: ev.mcn, sim: 0, credit: 0, w: W.barcode, fact: true, against: true }); }
+  }
+  const matrixVals = of(/matrix|runout/i).filter((v) => /\d/.test(v));
+  field("matrix", "Matrix / runout", matrixVals, ring);
+  for (const c of fact("matrix")) {
+    if (norm(c.text).length < 8 || !matrixVals.length) continue;
+    const r = Math.max(...matrixVals.map((v) => Math.max(approxFind(c.text, v).sim, approxFind(v, c.text).sim)));
+    if (r < 0.7) { excluded = excluded || `matrixcode ${c.text} (zeker gelezen) staat niet bij deze uitgave`; fields.push({ kind: "matrix", name: "Matrix (feit)", value: matrixVals[0], seen: c.text, sim: r, credit: 0, w: 0, fact: true, against: true }); }
+  }
+  const sids = of(/sid/i);
+  if (both.some((t) => /IFPI/i.test(t.text ?? t))) field("sid", "SID-code", sids, both);
+  field("catno", "Catalogusnr.", catnos, both);
+  for (const c of fact("catno")) {
+    if (!catnos.length) continue;
+    const r = Math.max(...catnos.map((v) => approxFind(v, c.text).sim));
+    if (r < 0.8) excluded = excluded || `catalogusnummer ${c.text} (zeker gelezen) hoort niet bij deze uitgave`;
+  }
+  if (label.length) {
+    field("artist", "Artiest", artists, label);
+    field("title", "Titel", release.title ? [release.title] : [], label);
+  }
+  if (label.some((t) => /\bLC\s?-?\s?\d{3,5}/i.test(t.text ?? t))) field("label_code", "Labelcode", of(/label code/i), label);
+  const songLines = label.filter((t) => /^\s*\d{1,2}\s*[.)]/.test(t.text ?? t)).length;
+  if (songLines >= 3 && tracks.length) {
+    const found = tracks.filter((t) => bestIn(t, label).sim >= 0.85).length, frac = found / tracks.length;
+    const credit = Math.min(1, frac / 0.8);
+    max += W.tracks; points += W.tracks * credit;
+    fields.push({ kind: "tracks", name: "Tracklijst", value: `${tracks.length} titels`, seen: `${found} van ${tracks.length} op het label`, sim: frac, credit, w: W.tracks, summary: true });
+  }
+  const made = label.map((t) => String(t.text ?? t).match(/MADE IN ([A-Z. ]+)/i)).find(Boolean);
+  if (made) {
+    const word = made[1].trim().toUpperCase(), want = COUNTRY_WORDS[word] || [word];
+    const c = String(release.country || ""), hit = want.findIndex((x) => x.toUpperCase() === c.toUpperCase());
+    const credit = hit === 0 ? 1 : hit > 0 ? 0.6 : 0;
+    max += W.country; points += W.country * credit;
+    fields.push({ kind: "country", name: "Land", value: c || "?", seen: made[0], sim: credit, credit, w: W.country, summary: true });
+  }
+  // A different album (other artist or title than printed on the label).
+  const fa = fields.find((f) => f.kind === "artist" && !f.absent), ft = fields.find((f) => f.kind === "title" && !f.absent);
+  const otherAlbum = !!(label.length >= 3 && ((fa && fa.sim < 0.75) || (ft && ft.sim < 0.75)));
+  let score = max ? Math.round((100 * points) / max) : 0;
+  if (excluded) score = Math.min(score, 20);
+  return { points, max, score, fields, excluded, otherAlbum };
+}
+
 // Tokens worth checking in a matrix code: 4+ characters with at least one digit.
 function matrixTokens(text) {
   return String(text || "").toUpperCase().split(/[\s\/·•|@*&,;:()]+/)
