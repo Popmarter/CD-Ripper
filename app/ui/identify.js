@@ -126,17 +126,19 @@ function scoreRelease(release, codes) {
         const m = norm(cn), letters = x => x.replace(/[^A-Z]/g, "");
         // Same number with or without a short suffix/prefix digit ("990 2281" ~ "9902281", "GRACD 208-2"),
         // but the letter prefix must agree ("VMD 79332-2" is not "79332-2").
-        const sim = m === n ? 1 : (m.length >= 5 && (n.includes(m) || m.includes(n)) && letters(m) === letters(n)) ? 0.95 : containsSimilarity(n, m) * 0.85;
+        // One digit missing, extra or different ("EPC463902" for "EPC 463390 2") is a near match.
+        const near = letters(m) === letters(n) && Math.min(m.length, n.length) >= 6 && levenshtein(m, n) === 1;
+        const sim = m === n ? 1 : (m.length >= 5 && (n.includes(m) || m.includes(n)) && letters(m) === letters(n)) ? 0.95 : near ? 0.9 : containsSimilarity(n, m) * 0.85;
         if (sim > best) { best = sim; bestVal = `Catalogusnr.: ${cn}`; }
       }
       details.push({ code: c, sim: best, matchedValue: best >= 0.5 ? bestVal : null, info: false });
       if (!catnos.length) continue;
       if (c.unconfirmed) {
-        if (best >= 0.95) { total += weights.catno * 0.5; got += weights.catno * 0.5 * best; }
+        if (best >= 0.9) { total += weights.catno * 0.5; got += weights.catno * 0.5 * best; }
         continue;
       }
-      if (best < 0.95) mismatch.catno = true;
-      total += weights.catno; confirmedTotal += weights.catno; got += weights.catno * (best >= 0.95 ? best : 0);
+      if (best < 0.9) mismatch.catno = true;
+      total += weights.catno; confirmedTotal += weights.catno; got += weights.catno * (best >= 0.95 ? best : best >= 0.9 ? 0.7 : 0);
       continue;
     }
     if (c.type === "barcode") {

@@ -8,6 +8,8 @@ let disc = null; // ingelezen cd
 let lastResult = null; // laatste rip
 let saved = null; // na koppelen aan Discogs
 let ripping = false;
+let starting = false; // rip wacht nog op het inlezen
+let reading = false;
 let linkable = false; // rip wacht op een Discogs-keuze
 let variantList = null;
 let project = null; // lopend project: { id, discs, ripped: [...] }
@@ -35,11 +37,14 @@ function status(msg) {
 }
 
 function updateButtons() {
-  $("btn-read").disabled = ripping;
-  $("btn-rip").disabled = ripping;
+  // Tijdens inlezen, het starten van de rip en het rippen zelf alleen Stoppen aanbieden.
+  const busy = ripping || starting || reading;
+  $("btn-read").disabled = busy;
+  $("btn-rip").disabled = busy;
   $("btn-cancel").disabled = !ripping;
-  $("btn-eject").disabled = ripping;
-  $("drive").disabled = ripping;
+  $("btn-eject").disabled = busy;
+  $("drive").disabled = busy;
+  $("btn-matrix").disabled = busy;
   $("btn-ripLog").disabled = !lastResult;
   $("btn-image-folder").disabled = !lastResult;
   $("btn-tracks-folder").disabled = !lastResult;
@@ -201,7 +206,6 @@ function clearAll() {
   updateButtons();
 }
 
-let reading = false;
 let readPromise = null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Leest de cd in. Een net geplaatste cd draait vaak nog op: het station
@@ -210,6 +214,7 @@ function readDisc(waitSecs = 0) {
   if (ripping) return Promise.resolve(false);
   if (readPromise) return readPromise;
   reading = true;
+  updateButtons();
   disc = null;
   showPage("page-rip");
   clearAll();
@@ -232,6 +237,7 @@ function readDisc(waitSecs = 0) {
       return false;
     } finally {
       reading = false;
+      updateButtons();
       readPromise = null;
       updateButtons();
     }
@@ -327,7 +333,6 @@ $("btn-read").onclick = () => (project ? readDisc(20) : discInserted());
 $("btn-eject").onclick = eject;
 
 // --- Rippen ---
-let starting = false;
 async function startRip() {
   if (ripping || starting) return;
   showPage("page-rip");
@@ -338,11 +343,14 @@ async function startRip() {
     return;
   }
   starting = true;
+  updateButtons();
+  if (!disc) status("De cd wordt ingelezen. Het rippen begint vanzelf.");
   try {
     if (readPromise) await readPromise;
     else if (!disc) await readDisc(20);
   } finally {
     starting = false;
+    updateButtons();
   }
   if (!disc || ripping) return;
   if (linkable) log("Let op: de vorige rip is niet aan Discogs gekoppeld; hij staat als 'nog niet gekoppeld' in het overzicht.");
@@ -630,8 +638,8 @@ async function handleScan(res) {
   const first = firstScan[k];
   if (!first) {
     firstScan[k] = cur;
-    scanStatus("Eerste kant gescand." + warn, !cur.found);
-    return;
+    scanStatus("Eerste kant gescand. Draai de cd om en klik op Scan now." + warn, !cur.found);
+    return { first: true, found: cur.found };
   }
   let play = first, label = cur;
   const ratio = Math.max(first.score, cur.score) / Math.max(1e-6, Math.min(first.score, cur.score));
@@ -648,13 +656,12 @@ async function handleScan(res) {
   log(`Cd ${k} gescand: speelkant en labelkant opgeslagen in de map Scans van de cd.`);
   scanStatus(note + warn, !cur.found);
   await loadScanProject();
-  // Beide kanten gescand: codes lezen en de uitgave zoeken (op de achtergrond verder scannen kan).
-  setTimeout(() => identifyDisc(k), 0);
+  return { first: false, disc: k };
 }
 
 async function doScan(fromFile) {
   if (scanBusy) return;
-  let source = null;
+  let source = null, after = null;
   if (fromFile) {
     source = await window.__TAURI__.dialog.open({ multiple: false, filters: [{ name: "Scans", extensions: ["jpg", "jpeg", "png"] }] });
     if (!source) return;
@@ -684,8 +691,9 @@ async function doScan(fromFile) {
       res = await invoke("scan_now", { disc: scanDisc, preview: false, region });
     }
     scanSteps.step("check");
-    await handleScan(res);
-    scanSteps.done("Scan klaar");
+    const h = await handleScan(res);
+    await scanSteps.done("Scan klaar");
+    after = h;
   } catch (e) {
     scanSteps.fail("Scannen mislukt");
     const noCd = String(e).startsWith("Geen cd gevonden");
@@ -693,6 +701,14 @@ async function doScan(fromFile) {
   }
   scanBusy = false;
   renderScan();
+  if (after && after.first && after.found) {
+    try {
+      await window.__TAURI__.dialog.message("Kant 1 is gescand.\n\nDraai de cd om op dezelfde plek en klik op Scan now.", { title: "Cd omdraaien", kind: "info" });
+    } catch (_) { /* melding staat ook in de statusregel */ }
+  } else if (after && !after.first) {
+    // Beide kanten gescand (balk is vol): codes lezen en de uitgave zoeken.
+    identifyDisc(after.disc);
+  }
 }
 
 /** Nog geen scanner gekozen: zelf zoeken. Eén scanner (of één Epson/Perfection): die

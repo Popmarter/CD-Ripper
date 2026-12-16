@@ -161,3 +161,6 @@ a.link { color: #0066cc; text-decoration: underline; cursor: pointer; }
 #cd-cands td:last-child { white-space: nowrap; }
 #page-cd .btn-col { width: 140px; }
 #cd-cover:not([src]), #cd-cover[src=""] { visibility: hidden; }
+
+/* Keuze aantal cd's: grote, duidelijke knoppen. */
+#project-dialog [data-discs] { min-width: 72px; padding: 8px 14px; font-size: 15px; font-weight: 600; }

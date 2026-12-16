@@ -18,11 +18,14 @@ class Steps {
     this.bar = bar;
     this.text = text;
     this.timer = null;
+    this.bar.style.transition = "width 0.5s linear";
   }
   start(list) {
     this.list = list.map((s) => ({ ...s, secs: Number(localStorage.getItem("step." + s.id)) || s.secs }));
-    this.total = this.list.reduce((a, s) => a + s.secs, 0);
     this.i = -1;
+    this.shown = 0;
+    this.base = 0;
+    this.bar.style.width = "0%";
     clearInterval(this.timer);
     this.timer = setInterval(() => this.draw(), 250);
   }
@@ -31,6 +34,10 @@ class Steps {
     this.i = this.list.findIndex((s) => s.id === id);
     if (this.i < 0) return;
     if (label) this.list[this.i].label = label;
+    // Vanaf waar de balk nu staat het resterende deel verdelen over de resterende
+    // stappen: ging een stap sneller dan verwacht, dan springt de balk niet vooruit.
+    this.base = this.shown;
+    this.rest = this.list.slice(this.i).reduce((a, s) => a + s.secs, 0);
     this.t0 = Date.now();
     this.draw();
   }
@@ -44,22 +51,25 @@ class Steps {
     this.t0 = 0;
   }
   draw() {
-    if (!this.list || this.i < 0) return;
+    if (!this.list || this.i < 0 || !this.t0) return;
     const cur = this.list[this.i];
-    const before = this.list.slice(0, this.i).reduce((a, s) => a + s.secs, 0);
     const secs = (Date.now() - this.t0) / 1000;
     const part = Math.min(0.95, secs / cur.secs);
-    const pct = (100 * (before + part * cur.secs)) / this.total;
-    this.bar.style.width = `${pct.toFixed(1)}%`;
+    const pct = Math.max(this.shown, this.base + ((100 - this.base) * part * cur.secs) / this.rest);
+    this.shown = Math.min(99, pct);
+    this.bar.style.width = `${this.shown.toFixed(1)}%`;
     // Duurt het langer dan verwacht, dan de verstreken tijd tonen: dan zie je dat het nog loopt.
     const t = `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
-    this.text.textContent = secs > cur.secs ? `${cur.label}… ${t} (duurt langer dan verwacht)` : `${cur.label} ${pct.toFixed(0)}%`;
+    this.text.textContent = secs > cur.secs ? `${cur.label}… ${t} (duurt langer dan verwacht)` : `${cur.label} ${this.shown.toFixed(0)}%`;
   }
+  /** Balk rustig vol laten lopen; de belofte is klaar als hij vol is. */
   done(msg = "Klaar") {
     this.finishCurrent();
     clearInterval(this.timer);
+    this.shown = 100;
     this.bar.style.width = "100%";
     this.text.textContent = msg;
+    return sleep(600);
   }
   fail(msg = "Mislukt") {
     clearInterval(this.timer);
@@ -70,15 +80,18 @@ const scanSteps = new Steps($("scan-bar"), $("scan-progress-text"));
 const cdSteps = new Steps($("cd-bar"), $("cd-progress-text"));
 
 // ---------------------------------------------------------------- Lezen
-// Bewust zonder voorbeeldcodes: een leesmodel neemt voorbeelden anders over als "gelezen" tekst.
-const PLAY_PROMPT = `This image shows one quarter of the inner ring (mirror band) of an audio CD, scanned and cut open into a straight strip (outer edge at the top). It may be shown mirrored, then the text is usually not readable.
-List only text you can actually read in THIS image, each once:
-- "matrix": the main pressing code (letters and digits, often with a pressing plant name).
-- "mastering_sid": the letters IFPI followed by L and 3 or 4 characters.
-- "mould_sid": the letters IFPI followed by 4 characters, no L.
-- "label_code": LC followed by digits.
-- "other": any other readable text.
-Transcribe exactly what is visible, keep spaces and dashes. Never guess, complete or invent characters, never output example, test or placeholder text. If nothing is clearly readable, return an empty list. Use confidence "low" when a character is unclear.`;
+// De voorbeelden zijn verzonnen en staan in PROMPT_EXAMPLES: een lezing die zo'n
+// voorbeeld bevat, wordt weggegooid (het model neemt voorbeelden soms over).
+const PROMPT_EXAMPLES = ["ABX047719", "87213241B0302", "IFPIL9Q4", "IFPI07K3"];
+const PLAY_PROMPT = `This image shows one quarter of the inner ring (mirror band) of an audio CD, scanned and cut open into a straight strip (outer edge at the top). It may also be shown mirrored. Text that is not readable as normal letters must be skipped.
+Read every engraved or stamped code that is readable, each once:
+- "matrix": the main pressing code, formatted like "ABX-047719 2" or "01 87213-2 41 B0302 7", often with a plant name.
+- "mastering_sid": "IFPI L" plus 3-4 characters, like "IFPI L9Q4".
+- "mould_sid": "IFPI" plus 4 characters without L, like "IFPI 07K3".
+- "label_code": "LC" plus digits.
+- "other": any other text.
+The examples only show the format; never output them. Transcribe exactly what is visible, keep spaces and dashes. Never invent characters. Use confidence "low" when a character is unclear.`;
+const isPromptExample = (t) => PROMPT_EXAMPLES.some((e) => norm(t).includes(e));
 
 const PLAY_SCHEMA = {
   type: "object",
@@ -123,48 +136,52 @@ async function loadDisc(path) {
   return { bmp, pxPerMm, ...singleDisc(bmp, pxPerMm) };
 }
 
-/** De spiegelband (ring rond het gat) lezen: in kwarten, elk apart (één klein beeld
- *  per vraag is veel sneller op een gewone videokaart), gewoon en gespiegeld (PDO
- *  graveert in spiegelbeeld). Speelkant: twee rondes met de kwarten 45° verschoven,
- *  zodat elke tekst in twee verschillende uitsneden gelezen wordt. Labelkant: de
- *  ring is daar vaak door het doorzichtige plastic te lezen, één ronde. Alleen wat
- *  in minstens twee lezingen gelijk staat, geldt later als feit. */
-async function readRing(path, side, offsets, who0, onPart) {
+/** De spiegelband (ring rond het gat) uitsnijden in kwarten, per ronde (graden
+ *  verschoven), elk gewoon en gespiegeld (PDO graveert in spiegelbeeld). */
+async function ringParts(path, offsets) {
   const d = await loadDisc(path);
-  let rounds;
   try {
-    rounds = offsets.map((off) => ringStrips(d.bmp, d.pxPerMm, d.x, d.y, 1200, off));
+    return offsets.map((off) => ringStrips(d.bmp, d.pxPerMm, d.x, d.y, 1200, off));
   } finally {
     d.bmp.close();
   }
-  const reads = [], failed = [], dropped = new Set();
-  let who = who0;
-  for (const [r, strips] of rounds.entries()) {
-    for (const [i, s] of strips.entries()) {
-      onPart && onPart(r * 4 + i);
-      for (const [mirror, img] of [[false, s.plain], [true, s.mirrored]]) {
-        const me = who++;
-        let res;
-        try {
-          res = await invoke("ollama_read", { images: [img], prompt: PLAY_PROMPT, schema: PLAY_SCHEMA });
-        } catch (e) {
-          // Eén stuk dat mislukt: de rest gewoon lezen.
-          failed.push(`${side} deel ${r * 4 + i + 1}${mirror ? " gespiegeld" : ""}: ${e}`);
-          continue;
-        }
-        for (const c of res.codes || []) {
-          const text = String((c && c.text) || "").trim().replace(/\s+/g, " ");
-          if (norm(text).length < 3) continue;
-          if (looksInvented(text)) { dropped.add(text); continue; }
-          reads.push({ type: c.type, text, mirror, who: me, side });
-        }
-      }
-    }
+}
+
+/** Een reeks stroken lezen, één klein beeld per vraag (veel sneller op een gewone
+ *  videokaart). Lezingen met verzonnen tekst worden weggegooid. */
+class RingReader {
+  constructor() {
+    this.reads = [];
+    this.failed = [];
+    this.who = 0;
   }
-  const total = offsets.length * 8;
-  if (failed.length) log(`${side}: ${failed.length} van ${total} stukken niet gelezen (${failed[0]}).`);
-  if (dropped.size) log(`${side}: ${dropped.size} verzonnen lezing(en) weggelaten: ${[...dropped].slice(0, 3).join(" | ")}`);
-  return { reads, failed, next: who };
+  async read(img, side, mirror, onBefore) {
+    onBefore && onBefore();
+    const me = this.who++;
+    let res;
+    try {
+      res = await invoke("ollama_read", { images: [img], prompt: PLAY_PROMPT, schema: PLAY_SCHEMA });
+    } catch (e) {
+      this.failed.push(`${side}${mirror ? " gespiegeld" : ""}: ${e}`);
+      return 0;
+    }
+    let n = 0;
+    for (const c of res.codes || []) {
+      const text = String((c && c.text) || "").trim().replace(/\s+/g, " ");
+      if (norm(text).length < 3) continue;
+      if (looksInvented(text) || isPromptExample(text)) {
+        log(`${side}: verzonnen lezing weggelaten: ${text.slice(0, 60)}`);
+        continue;
+      }
+      this.reads.push({ type: c.type, text, mirror, who: me, side });
+      n++;
+    }
+    return n;
+  }
+  summary(side) {
+    const mine = this.reads.filter((r) => r.side === side);
+    log(`${side}: ${mine.length} lezing(en)${mine.length ? ": " + [...new Set(mine.map((r) => r.text))].slice(0, 6).join(" | ") : ""}${this.failed.length ? `; ${this.failed.length} stuk(ken) mislukt (${this.failed[0]})` : ""}.`);
+  }
 }
 
 /** Lezingen samenvoegen. Een tekst is bevestigd als minstens twee verschillende
@@ -196,22 +213,32 @@ function confirmCodes(reads) {
   return out;
 }
 
-/** Labelkant: vier keer lezen, telkens een kwartslag gedraaid (tekst staat vaak
- *  schuin of op zijn kant). Een waarde geldt als feit als minstens twee lezingen
- *  precies gelijk zijn; anders onbevestigd. */
+/** Labelkant: in vier standen lezen (tekst staat vaak op zijn kant), dan de stand
+ *  met de meeste gelezen velden nog eens op hogere resolutie. Een waarde geldt als
+ *  feit als minstens twee lezingen precies gelijk zijn; anders onbevestigd. */
 async function readLabelSide(path, onPart) {
   const d = await loadDisc(path);
   const answers = [];
   let lastErr = "";
+  const filled = (a) => LABEL_FIELDS.filter((f) => norm(a[f]).length >= 2).length;
   try {
-    for (const [i, rot] of [0, 90, 180, 270].entries()) {
-      onPart && onPart(i);
-      const img = fullDiscImage(d.bmp, d.pxPerMm, d.x, d.y, 1100, "", rot).base64;
+    const ask = async (rot, px) => {
+      const img = fullDiscImage(d.bmp, d.pxPerMm, d.x, d.y, px, "", rot).base64;
       try {
-        answers.push(await invoke("ollama_read", { images: [img], prompt: LABEL_PROMPT, schema: LABEL_SCHEMA }));
+        const a = await invoke("ollama_read", { images: [img], prompt: LABEL_PROMPT, schema: LABEL_SCHEMA });
+        answers.push({ ...a, rot });
       } catch (e) {
         lastErr = String(e);
       }
+    };
+    for (const [i, rot] of [0, 90, 180, 270].entries()) {
+      onPart && onPart(i);
+      await ask(rot, 800);
+    }
+    if (answers.length) {
+      onPart && onPart(4);
+      const best = answers.reduce((a, b) => (filled(b) > filled(a) ? b : a));
+      await ask(best.rot, 1400);
     }
   } finally {
     d.bmp.close();
@@ -271,9 +298,11 @@ async function findReleases(codes, ripCands, onStatus, mcn) {
     for (const r of data.results || []) hit(r.id, q.weight);
     if (i === 0 && data.results?.length && data.results.length <= 5) break;
   }
-  const artist = active.find((c) => c.type === "artist" && !c.unconfirmed)?.text;
-  const title = active.find((c) => c.type === "title" && !c.unconfirmed)?.text;
-  if (artist && !/^various/i.test(artist) && cand.size < 3) {
+  // Zoeken op artiest en titel van het label, ook als die maar één keer gelezen zijn:
+  // een zoekvraag verzint niets, de score blijft streng.
+  const pick = (t) => (active.find((c) => c.type === t && !c.unconfirmed) || active.find((c) => c.type === t))?.text;
+  const artist = pick("artist"), title = pick("title");
+  if (artist && !/^various/i.test(artist)) {
     onStatus(`Zoeken op Discogs: ${artist}${title ? " – " + title : ""}`);
     const params = { artist, type: "release", format: "CD", per_page: 50 };
     if (title) params.release_title = title;
@@ -381,16 +410,19 @@ function renderCd(k = cdShown) {
       const rel = x.rel;
       const why = [
         ...(x.details || []).filter((m) => !m.info && m.sim >= 0.95).map((m) => `✓ ${m.code.text}`),
-        ...(x.details || []).filter((m) => !m.info && !m.code.unconfirmed && m.sim < 0.8 && m.code.type !== "artist" && m.code.type !== "title").map((m) => `✗ ${m.code.text}`),
+        ...(x.details || []).filter((m) => !m.info && m.sim >= 0.85 && m.sim < 0.95 && m.matchedValue).map((m) => `≈ ${m.code.text} (${m.matchedValue})`),
+        ...(x.details || []).filter((m) => !m.info && !m.code.unconfirmed && m.sim < 0.85 && m.code.type !== "artist" && m.code.type !== "title").map((m) => `✗ ${m.code.text}`),
         x.ripHint ? `💿 ${x.ripHint}` : "",
       ].filter(Boolean).join(" · ");
       const btn = info.linked === rel.id ? "✓ gekoppeld" : linkable ? `<button data-link="${rel.id}">Dit is mijn cd</button>` : "";
       return `<tr><td class="num"><b>${x.score}%</b></td><td><a href="#" data-open="${rel.id}">${esc(relArtist(rel))} – ${esc(rel.title)}</a><br><span class="muted">${esc(relLabel(rel))} · ${esc(rel.country || "?")} ${esc(rel.released || rel.year || "")}</span></td><td style="font-size:12px">${esc(why)}</td><td>${btn}</td></tr>`;
     })
     .join("") || `<tr><td colspan="4" class="muted">${info.state === "busy" ? "Zoeken…" : "Nog geen uitgaven gevonden."}</td></tr>`;
+  // Tijdens lezen en zoeken geen andere acties: dat leidt af.
   $("cd-again").disabled = cdBusy;
+  $("cd-next").disabled = cdBusy;
   $("cd-notfound").disabled = cdBusy || !linkable;
-  $("cd-folder").disabled = !info.dir && !(r && r.image_dir);
+  $("cd-folder").disabled = cdBusy || !info.dir && !(r && r.image_dir);
 }
 
 /** Leesbare samenvatting, zonder AI: uit de feiten opgebouwd. */
@@ -429,9 +461,9 @@ async function identifyDisc(k) {
   renderCd(k);
   cdSteps.start([
     { id: "model", label: "Leesmodel laden (eerste keer enkele minuten)", secs: 120 },
-    ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ id: "play" + n, label: `Speelkant lezen (deel ${n}/8)`, secs: 14 })),
-    ...[1, 2, 3, 4].map((n) => ({ id: "ring" + n, label: `Ring op de labelkant lezen (deel ${n}/4)`, secs: 14 })),
-    ...[1, 2, 3, 4].map((n) => ({ id: "label" + n, label: `Labelkant lezen (${n}/4)`, secs: 25 })),
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ id: "play" + n, label: `Speelkant lezen (deel ${n}/8)`, secs: 7 })),
+    ...[1, 2, 3, 4].map((n) => ({ id: "ring" + n, label: `Ring op de labelkant lezen (deel ${n}/4)`, secs: 7 })),
+    ...[1, 2, 3, 4, 5].map((n) => ({ id: "label" + n, label: `Labelkant lezen (${n}/5)`, secs: 12 })),
     { id: "search", label: "Zoeken op Discogs", secs: 25 },
   ]);
   try {
@@ -439,26 +471,39 @@ async function identifyDisc(k) {
     const st = await invoke("ollama_status");
     if (!st.running || !st.model) throw new Error(st.message);
     await invoke("ollama_load");
-    const reads = [];
-    let who = 0;
+    // Zuinig lezen: eerst de vier kwarten gewoon; alleen als dat niets oplevert ook
+    // gespiegeld (PDO). Dan ter bevestiging de kwarten 45° verschoven in de stand
+    // die werkte. Pas als er dan nog geen matrixcode twee keer gelijk staat, ook de
+    // ring door het plastic van de labelkant (daar staat de tekst andersom).
+    const rr = new RingReader();
+    let mirrorWorks = false;
     try {
-      const p = await readRing(sp.play, "speelkant", [0, 45], who, (i) => cdSteps.step("play" + (i + 1)));
-      reads.push(...p.reads);
-      who = p.next;
-      if (!p.reads.length && p.failed.length) throw new Error(p.failed[0]);
+      const [r0, r45] = await ringParts(sp.play, [0, 45]);
+      let n = 0;
+      for (const [i, s] of r0.entries()) n += await rr.read(s.plain, "speelkant", false, () => cdSteps.step("play" + (i + 1)));
+      if (!n) {
+        let m = 0;
+        for (const [i, s] of r0.entries()) m += await rr.read(s.mirrored, "speelkant", true, () => cdSteps.step("play" + (i + 1), `Speelkant gespiegeld lezen (deel ${i + 1}/4)`));
+        mirrorWorks = m > 0;
+      }
+      for (const [i, s] of r45.entries()) await rr.read(mirrorWorks ? s.mirrored : s.plain, "speelkant", mirrorWorks, () => cdSteps.step("play" + (i + 5)));
+      rr.summary("speelkant");
+      if (!rr.reads.length && rr.failed.length) throw new Error(rr.failed[0]);
     } catch (e) {
       info.doubts.push(`De speelkant kon niet gelezen worden: ${e.message || e}`);
     }
-    info.codes = confirmCodes(reads);
+    info.codes = confirmCodes(rr.reads);
     renderCd(k);
     if (sp.label) {
-      try {
-        // De ring is vaak ook van de labelkant te lezen: extra, onafhankelijke lezingen.
-        const l = await readRing(sp.label, "labelkant (ring)", [0], who, (i) => cdSteps.step("ring" + (i + 1)));
-        reads.push(...l.reads);
-      } catch (_) { /* alleen ter bevestiging */ }
-      info.codes = confirmCodes(reads);
-      renderCd(k);
+      if (!info.codes.some((c) => c.type === "matrix" && !c.unconfirmed)) {
+        try {
+          const [l0] = await ringParts(sp.label, [0]);
+          for (const [i, s] of l0.entries()) await rr.read(mirrorWorks ? s.plain : s.mirrored, "labelkant (ring)", !mirrorWorks, () => cdSteps.step("ring" + (i + 1)));
+          rr.summary("labelkant (ring)");
+        } catch (_) { /* alleen ter bevestiging */ }
+        info.codes = confirmCodes(rr.reads);
+        renderCd(k);
+      }
       try {
         const lab = await readLabelSide(sp.label, (i) => cdSteps.step("label" + (i + 1)));
         info.codes.push(...lab.codes);
