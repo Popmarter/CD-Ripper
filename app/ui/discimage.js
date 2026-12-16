@@ -1,0 +1,303 @@
+/* ===== SCAN LOGIC: find discs in a flatbed scan, crop the hub, unwrap the ring ===== */
+// All sizes in millimetres; CD geometry per the Red Book (hole Ø15, data starts at Ø46).
+const CD_GEOM = { holeR: 7.5, outerR: 60, ringMin: 7.8, ringMax: 24.5, hubHalf: 25.5 };
+
+// Resolution stored in the file itself (JPEG JFIF density or PNG pHYs). 0 if unknown.
+function readDpi(b) {
+  if (b[0] === 0xFF && b[1] === 0xD8) {
+    let i = 2;
+    while (i + 14 < b.length && b[i] === 0xFF) {
+      const marker = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+      if (marker === 0xE0 && b[i + 4] === 0x4A && b[i + 5] === 0x46 && b[i + 6] === 0x49 && b[i + 7] === 0x46) {
+        const units = b[i + 11], xd = (b[i + 12] << 8) | b[i + 13];
+        return units === 1 ? xd : units === 2 ? xd * 2.54 : 0;
+      }
+      if (marker === 0xDA) break;
+      i += 2 + len;
+    }
+  } else if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) {
+    let i = 8;
+    while (i + 12 <= b.length) {
+      const len = ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+      const type = String.fromCharCode(b[i + 4], b[i + 5], b[i + 6], b[i + 7]);
+      if (type === "pHYs") {
+        const ppm = ((b[i + 8] << 24) | (b[i + 9] << 16) | (b[i + 10] << 8) | b[i + 11]) >>> 0;
+        return b[i + 16] === 1 ? ppm * 0.0254 : 0;
+      }
+      if (type === "IDAT" || type === "IEND") break;
+      i += 12 + len;
+    }
+  }
+  return 0;
+}
+
+function boxBlur(src, w, h, r) {
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h), n = 2 * r + 1;
+  for (let y = 0; y < h; y++) {
+    let s = 0;
+    for (let x = -r; x <= r; x++) s += src[y * w + Math.min(w - 1, Math.max(0, x))];
+    for (let x = 0; x < w; x++) {
+      tmp[y * w + x] = s / n;
+      s += src[y * w + Math.min(w - 1, x + r + 1)] - src[y * w + Math.max(0, x - r)];
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let s = 0;
+    for (let y = -r; y <= r; y++) s += tmp[Math.min(h - 1, Math.max(0, y)) * w + x];
+    for (let y = 0; y < h; y++) {
+      out[y * w + x] = s / n;
+      s += tmp[Math.min(h - 1, y + r + 1) * w + x] - tmp[Math.max(0, y - r) * w + x];
+    }
+  }
+  return out;
+}
+
+// Radial-symmetry voting: every strong edge votes along its gradient line at distances dMin..dMax (px).
+// All the concentric circles of a CD (hole, stacking ring, mirror band, outer edge) vote for the same point.
+function radialVotes(gray, w, h, dMin, dMax, edgeFrac = 0.12) {
+  const g = boxBlur(gray, w, h, 1);
+  const gx = new Float32Array(w * h), gy = new Float32Array(w * h), mag = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x;
+    const a = g[i - w - 1], b = g[i - w], c = g[i - w + 1], d = g[i - 1], f = g[i + 1], p = g[i + w - 1], q = g[i + w], r = g[i + w + 1];
+    gx[i] = (c + 2 * f + r) - (a + 2 * d + p);
+    gy[i] = (p + 2 * q + r) - (a + 2 * b + c);
+    mag[i] = Math.hypot(gx[i], gy[i]);
+  }
+  // Threshold: keep the strongest edgeFrac of pixels (estimated from a sample).
+  const sample = [];
+  const step = Math.max(1, Math.floor((w * h) / 40000));
+  for (let i = 0; i < w * h; i += step) sample.push(mag[i]);
+  sample.sort((a, b) => a - b);
+  const thr = Math.max(1e-3, sample[Math.floor(sample.length * (1 - edgeFrac))]);
+  const acc = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x, m = mag[i];
+    if (m < thr) continue;
+    const ux = gx[i] / m, uy = gy[i] / m;
+    for (let s = -1; s <= 1; s += 2) {
+      for (let dd = dMin; dd <= dMax; dd++) {
+        const vx = Math.round(x + s * ux * dd), vy = Math.round(y + s * uy * dd);
+        if (vx < 0 || vy < 0 || vx >= w || vy >= h) break;
+        acc[vy * w + vx] += 1;
+      }
+    }
+  }
+  return boxBlur(acc, w, h, 2);
+}
+
+// Coarse disc centres in a grayscale image at pxPerMm. Returns [{x, y, score}] in that image's pixels.
+function findDiscCenters(gray, w, h, pxPerMm, maxDiscs = 6, minRel = 0.35) {
+  const acc = radialVotes(gray, w, h, Math.round(6 * pxPerMm), Math.round(61 * pxPerMm));
+  const sup = 105 * pxPerMm; // centres of two CDs are at least 120 mm apart
+  const found = [];
+  const work = acc.slice();
+  for (let k = 0; k < maxDiscs; k++) {
+    let best = -1, bi = -1;
+    for (let i = 0; i < work.length; i++) if (work[i] > best) { best = work[i]; bi = i; }
+    if (best <= 0 || (found.length && best < minRel * found[0].score)) break;
+    const x = bi % w, y = Math.floor(bi / w);
+    found.push({ x, y, score: best });
+    const r = Math.ceil(sup);
+    for (let yy = Math.max(0, y - r); yy < Math.min(h, y + r); yy++)
+      for (let xx = Math.max(0, x - r); xx < Math.min(w, x + r); xx++)
+        if ((xx - x) ** 2 + (yy - y) ** 2 < sup * sup) work[yy * w + xx] = 0;
+  }
+  return found;
+}
+
+// Precise centre within a crop that is centred on the coarse guess (searches ±maxShiftMm).
+function refineCenter(gray, w, h, pxPerMm, maxShiftMm = 5) {
+  const acc = radialVotes(gray, w, h, Math.round(6 * pxPerMm), Math.round(25 * pxPerMm), 0.1);
+  const cx = w / 2, cy = h / 2, R = maxShiftMm * pxPerMm;
+  let best = -1, bx = cx, by = cy;
+  for (let y = Math.max(0, Math.floor(cy - R)); y < Math.min(h, cy + R); y++)
+    for (let x = Math.max(0, Math.floor(cx - R)); x < Math.min(w, cx + R); x++) {
+      const v = acc[y * w + x];
+      if (v > best) { best = v; bx = x; by = y; }
+    }
+  return { x: bx, y: by };
+}
+
+// Cut the ring open: rows run from the outer radius (top) to the inner radius (bottom), columns run clockwise.
+// Text written clockwise with its top facing outwards (the usual way) comes out upright.
+function unwrapRing(src, sw, sh, cx, cy, srcPxPerMm, rMin, rMax, a0, a1, outPxPerMm) {
+  const W = Math.round(rMax * (a1 - a0) * outPxPerMm), H = Math.round((rMax - rMin) * outPxPerMm);
+  const out = new Uint8ClampedArray(W * H * 4);
+  for (let j = 0; j < H; j++) {
+    const r = (rMax - (j + 0.5) / outPxPerMm) * srcPxPerMm;
+    for (let i = 0; i < W; i++) {
+      const a = a0 + (i + 0.5) / W * (a1 - a0);
+      const x = cx + r * Math.cos(a), y = cy + r * Math.sin(a);
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+      const o = (j * W + i) * 4;
+      if (x0 < 0 || y0 < 0 || x0 + 1 >= sw || y0 + 1 >= sh) { out[o + 3] = 255; continue; }
+      for (let c = 0; c < 3; c++) {
+        const p = (yy, xx) => src[(yy * sw + xx) * 4 + c];
+        out[o + c] = (p(y0, x0) * (1 - fx) + p(y0, x0 + 1) * fx) * (1 - fy) + (p(y0 + 1, x0) * (1 - fx) + p(y0 + 1, x0 + 1) * fx) * fy;
+      }
+      out[o + 3] = 255;
+    }
+  }
+  return { data: out, width: W, height: H };
+}
+
+// Grayscale + stretch the 1st..99th percentile to full range: makes etched text stand out.
+function stretchGray(img) {
+  const d = img.data, n = d.length / 4, hist = new Uint32Array(256), lum = new Uint8Array(n);
+  for (let i = 0; i < n; i++) { const v = (d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11) | 0; lum[i] = v; hist[v]++; }
+  let lo = 0, hi = 255, s = 0;
+  for (; lo < 255 && (s += hist[lo]) < n * 0.01; lo++);
+  s = 0;
+  for (; hi > 0 && (s += hist[hi]) < n * 0.01; hi--);
+  const k = 255 / Math.max(1, hi - lo);
+  for (let i = 0; i < n; i++) { const v = (lum[i] - lo) * k; d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; }
+  return img;
+}
+
+// Local contrast: stretch each row using the brightness range of the rows around it (±win),
+// so faint text in the dark mirror band and in the bright clear hub both stand out.
+function localStretchGray(img, win = 20) {
+  const { width: W, height: H, data: d } = img, lum = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) lum[i] = (d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11) | 0;
+  const hist = new Uint32Array(256);
+  let count = 0;
+  const addRow = (y, s) => { for (let x = 0; x < W; x++) hist[lum[y * W + x]] += s; count += s * W; };
+  for (let y = 0; y < Math.min(H, win); y++) addRow(y, 1);
+  for (let y = 0; y < H; y++) {
+    if (y + win < H) addRow(y + win, 1);
+    if (y - win - 1 >= 0) addRow(y - win - 1, -1);
+    let lo = 0, hi = 255, acc = 0;
+    for (; lo < 255 && (acc += hist[lo]) < count * 0.02; lo++);
+    acc = 0;
+    for (; hi > 0 && (acc += hist[hi]) < count * 0.02; hi--);
+    const k = 255 / Math.max(70, hi - lo);
+    for (let x = 0; x < W; x++) {
+      const v = Math.max(0, Math.min(255, (lum[y * W + x] - lo) * k)), o = (y * W + x) * 4;
+      d[o] = d[o + 1] = d[o + 2] = v; d[o + 3] = 255;
+    }
+  }
+  return img;
+}
+
+/* --- Browser part (canvas) --- */
+function grayFromBitmap(bmp, sx, sy, sw, sh, scale) {
+  const w = Math.max(1, Math.round(sw * scale)), h = Math.max(1, Math.round(sh * scale));
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#808080"; ctx.fillRect(0, 0, w, h);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) g[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
+  return { g, w, h };
+}
+
+function locateDiscs(bmp, pxPerMm) {
+  const coarse = Math.min(1, 4 / pxPerMm);
+  const { g, w, h } = grayFromBitmap(bmp, 0, 0, bmp.width, bmp.height, coarse);
+  return findDiscCenters(g, w, h, pxPerMm * coarse).map(c => refineDisc(bmp, pxPerMm, c.x / coarse, c.y / coarse));
+}
+
+function refineDisc(bmp, pxPerMm, x, y) {
+  const half = 30 * pxPerMm, fine = Math.min(1, 12 / pxPerMm);
+  const { g, w, h } = grayFromBitmap(bmp, x - half, y - half, 2 * half, 2 * half, fine);
+  const r = refineCenter(g, w, h, pxPerMm * fine);
+  return { x: x - half + r.x / fine, y: y - half + r.y / fine };
+}
+
+function canvasToShot(c, label) {
+  const dataUrl = c.toDataURL("image/jpeg", 0.92);
+  return { dataUrl, base64: dataUrl.split(",")[1], mediaType: "image/jpeg", label };
+}
+
+// Images for one disc: an overview of the hub and four overlapping unwrapped strips of the ring.
+function discImages(bmp, pxPerMm, cx, cy) {
+  const half = CD_GEOM.hubHalf * pxPerMm;
+  const hubPx = Math.min(1500, Math.round(2 * half));
+  const hubScale = hubPx / (2 * half);
+  const hub = document.createElement("canvas"); hub.width = hub.height = hubPx;
+  const hctx = hub.getContext("2d", { willReadFrequently: true });
+  hctx.fillStyle = "#000"; hctx.fillRect(0, 0, hubPx, hubPx);
+  hctx.imageSmoothingQuality = "high";
+  hctx.drawImage(bmp, cx - half, cy - half, 2 * half, 2 * half, 0, 0, hubPx, hubPx);
+  const shots = [canvasToShot(hub, "Overzicht van de hub (zoals gescand)")];
+
+  // Sample the strips from a crop at (up to) 40 px/mm.
+  const srcScale = Math.min(1, 40 / pxPerMm), sp = Math.round(2 * half * srcScale);
+  const src = document.createElement("canvas"); src.width = src.height = sp;
+  const sctx = src.getContext("2d", { willReadFrequently: true });
+  sctx.imageSmoothingQuality = "high";
+  sctx.drawImage(bmp, cx - half, cy - half, 2 * half, 2 * half, 0, 0, sp, sp);
+  const sd = sctx.getImageData(0, 0, sp, sp).data;
+  const outPx = Math.min(28, pxPerMm * srcScale);
+  const seg = Math.PI / 2, overlap = 10 * Math.PI / 180;
+  for (let k = 0; k < 4; k++) {
+    const a0 = -Math.PI / 2 + k * seg - overlap / 2;
+    const img = localStretchGray(unwrapRing(sd, sp, sp, sp / 2, sp / 2, pxPerMm * srcScale, CD_GEOM.ringMin, CD_GEOM.ringMax, a0, a0 + seg + overlap, outPx));
+    // Top: the strip as scanned. Bottom: the same strip mirrored left-right, because some plants
+    // (PDO, for one) engrave the text mirrored as seen from the playing side.
+    const gap = 10, c = document.createElement("canvas"); c.width = img.width; c.height = 2 * img.height + gap;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#c00"; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+    const tmp = document.createElement("canvas"); tmp.width = img.width; tmp.height = img.height;
+    tmp.getContext("2d").putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+    ctx.save(); ctx.translate(img.width, img.height + gap); ctx.scale(-1, 1); ctx.drawImage(tmp, 0, 0); ctx.restore();
+    shots.push(canvasToShot(c, `Ontrolde ring, deel ${k + 1} van 4 (vanaf ${["12", "3", "6", "9"][k]} uur met de klok mee; bovenkant = buitenrand; boven: zoals gescand, onder de rode lijn: gespiegeld)`));
+  }
+  return shots;
+}
+// The whole disc (one side) as a square crop, for reading the label and for the archive.
+function fullDiscImage(bmp, pxPerMm, cx, cy, maxPx, label) {
+  const half = (CD_GEOM.outerR + 1.5) * pxPerMm, px = Math.min(maxPx, Math.round(2 * half));
+  const c = document.createElement("canvas"); c.width = c.height = px;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, px, px);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bmp, cx - half, cy - half, 2 * half, 2 * half, 0, 0, px, px);
+  return canvasToShot(c, label);
+}
+/* ===== END SCAN LOGIC ===== */
+
+/* ===== SIDE DETECTION without AI =====
+   The label side is printed: sharp edges (text, artwork) and often colour.
+   The playing side is a smooth metallic mirror, at most with a soft rainbow sheen.
+   Score = mean edge strength in the ring 26–56 mm from the centre, plus a little for colour
+   variation. The two scans of one disc are compared with each other. */
+function printedScore(bmp, pxPerMm, cx, cy) {
+  const s = Math.min(1, 4 / pxPerMm), R = 57 * pxPerMm;
+  const w = Math.max(8, Math.round(2 * R * s));
+  const c = document.createElement("canvas"); c.width = c.height = w;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#808080"; ctx.fillRect(0, 0, w, w);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bmp, cx - R, cy - R, 2 * R, 2 * R, 0, 0, w, w);
+  const d = ctx.getImageData(0, 0, w, w).data;
+  const mm = w / (2 * 57), r0 = 26 * mm, r1 = 56 * mm, mid = w / 2;
+  const gray = i => d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+  let edge = 0, sat = 0, satSq = 0, n = 0;
+  for (let y = 1; y < w - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const r = Math.hypot(x - mid, y - mid);
+      if (r < r0 || r > r1) continue;
+      const i = (y * w + x) * 4;
+      const g = gray(i);
+      edge += Math.abs(g - gray(i + 4)) + Math.abs(g - gray(i + 4 * w));
+      const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+      const sv = mx ? (mx - mn) / mx : 0;
+      sat += sv; satSq += sv * sv; n++;
+    }
+  }
+  if (!n) return 0;
+  const satMean = sat / n, satStd = Math.sqrt(Math.max(0, satSq / n - satMean * satMean));
+  return edge / n + 20 * satStd;
+}
+
+// Where is the disc on a single-disc scan? The detector, or else the middle of the scanned area.
+function singleDisc(bmp, pxPerMm) {
+  let found = [];
+  try { found = locateDiscs(bmp, pxPerMm); } catch { found = []; }
+  if (found.length) return { ...found[0], found: true };
+  return { x: bmp.width / 2, y: bmp.height / 2, found: false };
+}

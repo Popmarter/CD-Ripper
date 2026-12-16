@@ -3,7 +3,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
-let settings = { image_dir: "", tracks_dir: "", drive: "", discogs_token: "", folder_found: 0, folder_unsure: 0, scan_archive_dir: "" };
+let settings = { image_dir: "", tracks_dir: "", drive: "", discogs_token: "", folder_found: 0, folder_unsure: 0, scan_archive_dir: "", scanner_id: "", scan_dpi: 1200, scan_area_mm: 130 };
 let disc = null; // ingelezen cd
 let lastResult = null; // laatste rip
 let saved = null; // na koppelen aan Discogs
@@ -58,6 +58,7 @@ listen("menu", (e) => {
     case "eject": if (!$("btn-eject").disabled) eject(); break;
     case "view-rip": showPage("page-rip"); break;
     case "view-overview": showPage("page-overview"); break;
+    case "view-scan": openScanPage(); break;
     case "settings": openSettings(); break;
     case "cancel-project": cancelProject(); break;
     case "about": log("CD-Ripper – bitperfect rippen met AccurateRip, CTDB en Discogs."); break;
@@ -92,6 +93,10 @@ function openSettings() {
   $("image-dir").value = settings.image_dir;
   $("tracks-dir").value = settings.tracks_dir;
   $("scan-archive-dir").value = settings.scan_archive_dir;
+  $("scanner-id").innerHTML = `<option value="">(de eerste die Windows kent)</option>` +
+    (settings.scanner_id ? `<option value="${esc(settings.scanner_id)}" selected>${esc(settings.scanner_id)}</option>` : "");
+  $("scan-dpi").value = String(settings.scan_dpi || 1200);
+  $("scan-area").value = settings.scan_area_mm || 130;
   $("discogs-token").value = settings.discogs_token;
   $("folder-found").innerHTML = folderOptions([], settings.folder_found);
   $("folder-unsure").innerHTML = folderOptions([], settings.folder_unsure);
@@ -116,6 +121,23 @@ async function fetchFolders() {
 }
 
 $("btn-folders").onclick = fetchFolders;
+$("btn-scanners").onclick = async () => {
+  $("btn-scanners").disabled = true;
+  try {
+    const list = await invoke("scanner_list");
+    const keep = $("scanner-id").value;
+    $("scanner-id").innerHTML = `<option value="">(de eerste die Windows kent)</option>` +
+      list.map((s) => `<option value="${esc(s.id)}" ${s.id === keep ? "selected" : ""}>${esc(s.name || s.id)}</option>`).join("");
+    if (!list.length) {
+      $("settings-error").textContent = "Windows kent geen scanner (WIA). Scannen kan dan alleen met 'Bestand kiezen…'.";
+      $("settings-error").classList.remove("hidden");
+    }
+  } catch (e) {
+    $("settings-error").textContent = String(e);
+    $("settings-error").classList.remove("hidden");
+  }
+  $("btn-scanners").disabled = false;
+};
 $("btn-settings-close").onclick = () => $("settings").classList.add("hidden");
 for (const btn of document.querySelectorAll("[data-pick]")) {
   btn.onclick = async () => {
@@ -128,6 +150,9 @@ $("btn-settings-save").onclick = async () => {
   settings.image_dir = $("image-dir").value.trim();
   settings.tracks_dir = $("tracks-dir").value.trim();
   settings.scan_archive_dir = $("scan-archive-dir").value.trim();
+  settings.scanner_id = $("scanner-id").value;
+  settings.scan_dpi = Number($("scan-dpi").value) || 1200;
+  settings.scan_area_mm = Number($("scan-area").value) || 130;
   settings.discogs_token = $("discogs-token").value.trim();
   settings.folder_found = Number($("folder-found").value) || 0;
   settings.folder_unsure = Number($("folder-unsure").value) || 0;
@@ -241,6 +266,7 @@ $("btn-eject").onclick = eject;
 
 // --- Rippen ---
 async function startRip() {
+  showPage("page-rip");
   if (!project) {
     openProjectDialog();
     return;
@@ -333,14 +359,215 @@ function ripDone(done) {
   } else if (done.discs > 1) {
     linkable = false;
     status(`${quality}. Alle ${done.discs} cd's van het album zijn geript.`);
-    log(`Album klaar: ${done.discs} cd's geript. Scannen en koppelen aan Discogs komen in de volgende stap.`);
+    log(`Album klaar: ${done.discs} cd's geript. Nu scannen.`);
   } else {
     linkable = true;
-    status(`${quality}. Koppel aan Discogs met Zoeken of de Matrix Reader, of leg de volgende cd erin.`);
+    status(`${quality}. Nu scannen; koppelen aan Discogs kan met Zoeken of de Matrix Reader.`);
   }
   refreshProject();
   updateButtons();
+  if (done.disc >= done.discs) openScanPage();
 }
+
+// --- Scannen: één cd per keer, beide kanten, kant herkennen zonder AI ---
+let scanProj = null;
+let scanDisc = 1;
+let scanBusy = false;
+const firstScan = {}; // cd -> { path, score, preview } (eerste van twee scans)
+const previews = {}; // cd -> { play, label } (dataURL's)
+const redo = new Set(); // cd's die opnieuw gescand worden
+
+function scanState(d) {
+  if (firstScan[d.disc]) return "half";
+  if (d.play && d.label && !redo.has(d.disc)) return "done";
+  return "none";
+}
+
+async function openScanPage() {
+  showPage("page-scan");
+  await loadScanProject();
+}
+
+async function loadScanProject() {
+  scanProj = await invoke("scan_project").catch(() => null);
+  if (scanProj) {
+    const cur = scanProj.list.find((d) => d.disc === scanDisc);
+    if (!cur || scanState(cur) === "done") {
+      const next = scanProj.list.find((d) => scanState(d) !== "done");
+      if (next) scanDisc = next.disc;
+    }
+  }
+  renderScan();
+}
+
+function scanStatus(msg, err = false) {
+  $("scan-status").textContent = msg;
+  $("scan-status").classList.toggle("err", err);
+}
+
+function renderScan() {
+  const p = scanProj;
+  $("scan-project").textContent = p ? `– album van ${p.discs} cd's` : "";
+  const cur = p && p.list.find((d) => d.disc === scanDisc);
+  const st = cur ? scanState(cur) : null;
+  let text = "";
+  if (!p || !p.list.length) text = "Rip eerst een cd; daarna scan je hem hier.";
+  else if (st === "none") text = `Cd ${scanDisc}: leg de cd met de speelkant (de glimmende kant) naar beneden in de hoek linksboven van de glasplaat en klik op Scan now.`;
+  else if (st === "half") text = `Cd ${scanDisc}: draai de cd om op dezelfde plek (bedrukte kant naar beneden) en klik op Scan now.`;
+  else if (p.list.every((d) => scanState(d) === "done") && p.ripped_all) text = `Alle cd's zijn gescand. Leg de volgende cd in de lade. (Codes lezen en zoeken komt in de volgende versie.)`;
+  else if (p.list.every((d) => scanState(d) === "done")) text = `Cd ${scanDisc} is gescand. Leg cd ${p.list.length + 1} in de lade om verder te rippen.`;
+  else text = `Cd ${scanDisc} is gescand.`;
+  $("scan-instruction").textContent = text;
+  $("scan-discs").innerHTML = (p ? p.list : [])
+    .map((d) => {
+      const s = scanState(d);
+      const play = s === "done" ? "✓" : s === "half" ? "scan 1" : "–";
+      const label = s === "done" ? "✓" : "–";
+      return `<tr data-disc="${d.disc}" class="${d.disc === scanDisc ? "sel" : ""}"><td>Cd ${d.disc}</td><td>${play}</td><td>${label}</td></tr>`;
+    })
+    .join("");
+  for (const tr of document.querySelectorAll("#scan-discs tr")) {
+    tr.onclick = () => {
+      if (scanBusy) return;
+      scanDisc = Number(tr.dataset.disc);
+      renderScan();
+    };
+  }
+  const can = !!cur && !scanBusy;
+  $("btn-scan").disabled = !can || st === "done";
+  $("btn-scan-file").disabled = !can || st === "done";
+  $("btn-scan-swap").disabled = !can || st !== "done";
+  $("btn-scan-redo").disabled = !can || st === "none";
+  drawScanPreviews(cur, st);
+}
+
+function drawDataUrl(canvas, url) {
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#222";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!url) return;
+  const img = new Image();
+  img.onload = () => ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  img.src = url;
+}
+
+async function drawScanPreviews(cur, st) {
+  const a = $("prev-a"), b = $("prev-b");
+  if (!cur) { drawDataUrl(a, null); drawDataUrl(b, null); return; }
+  if (st === "half") {
+    $("cap-a").textContent = "Scan 1";
+    $("cap-b").textContent = "Scan 2 (nog niet)";
+    drawDataUrl(a, firstScan[cur.disc].preview);
+    drawDataUrl(b, null);
+    return;
+  }
+  $("cap-a").textContent = "Speelkant";
+  $("cap-b").textContent = "Labelkant";
+  if (st === "done" && !previews[cur.disc] && cur.play && cur.label) {
+    try {
+      previews[cur.disc] = { play: (await analyseScan(cur.play, 0)).preview, label: (await analyseScan(cur.label, 0)).preview };
+    } catch (_) { previews[cur.disc] = {}; }
+  }
+  const pv = st === "done" ? previews[cur.disc] || {} : {};
+  drawDataUrl(a, pv.play);
+  drawDataUrl(b, pv.label);
+}
+
+/** Laadt een scan, zoekt de cd en meet hoe "bedrukt" hij is. */
+async function analyseScan(path, dpi) {
+  const b64 = await invoke("scan_read", { path });
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const bmp = await createImageBitmap(new Blob([bytes]));
+  try {
+    const fileDpi = readDpi(bytes);
+    const useDpi = dpi || (fileDpi >= 150 ? fileDpi : settings.scan_dpi || 600);
+    const pxPerMm = useDpi / 25.4;
+    const disc = singleDisc(bmp, pxPerMm);
+    const score = printedScore(bmp, pxPerMm, disc.x, disc.y);
+    const half = (CD_GEOM.outerR + 2) * pxPerMm;
+    const c = document.createElement("canvas");
+    c.width = c.height = 300;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, 300, 300);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, disc.x - half, disc.y - half, 2 * half, 2 * half, 0, 0, 300, 300);
+    return { path, score, found: disc.found, preview: c.toDataURL("image/jpeg", 0.85) };
+  } finally {
+    bmp.close();
+  }
+}
+
+async function handleScan(res) {
+  const k = scanDisc;
+  scanStatus("Scan bekijken…");
+  const cur = await analyseScan(res.path, res.dpi);
+  const warn = cur.found ? "" : " Let op: er is geen cd herkend op de scan. Ligt hij in de hoek linksboven?";
+  const first = firstScan[k];
+  if (!first) {
+    firstScan[k] = cur;
+    scanStatus("Eerste kant gescand." + warn, !cur.found);
+    return;
+  }
+  let play = first, label = cur;
+  const ratio = Math.max(first.score, cur.score) / Math.max(1e-6, Math.min(first.score, cur.score));
+  let note;
+  if (ratio < 1.25) note = "De kanten waren niet duidelijk te onderscheiden: de eerste scan geldt als speelkant. Klopt dat niet, klik dan op Wissel kanten.";
+  else {
+    if (cur.score < first.score) { play = cur; label = first; }
+    note = play === first ? "Kanten herkend." : "Kanten herkend (de labelkant was als eerste gescand).";
+  }
+  await invoke("scan_assign", { disc: k, play: play.path, label: label.path });
+  delete firstScan[k];
+  redo.delete(k);
+  previews[k] = { play: play.preview, label: label.preview };
+  log(`Cd ${k} gescand: speelkant en labelkant opgeslagen in de map Scans van de cd.`);
+  scanStatus(note + warn, !cur.found);
+  await loadScanProject();
+}
+
+async function doScan(fromFile) {
+  if (scanBusy) return;
+  let source = null;
+  if (fromFile) {
+    source = await window.__TAURI__.dialog.open({ multiple: false, filters: [{ name: "Scans", extensions: ["jpg", "jpeg", "png"] }] });
+    if (!source) return;
+  }
+  scanBusy = true;
+  renderScan();
+  scanStatus(fromFile ? "Bestand overnemen…" : `Scannen op ${settings.scan_dpi || 1200} dpi… (dat duurt even)`);
+  try {
+    const res = fromFile ? await invoke("scan_import", { disc: scanDisc, source }) : await invoke("scan_now", { disc: scanDisc });
+    await handleScan(res);
+  } catch (e) {
+    scanStatus(`${e} Geen scanner beschikbaar? Gebruik 'Bestand…' of kies de scanner bij Opties > Instellingen.`, true);
+  }
+  scanBusy = false;
+  renderScan();
+}
+
+$("btn-scan").onclick = () => doScan(false);
+$("btn-scan-file").onclick = () => doScan(true);
+$("btn-scan-swap").onclick = async () => {
+  const cur = scanProj && scanProj.list.find((d) => d.disc === scanDisc);
+  if (!cur || !cur.play || !cur.label) return;
+  try {
+    await invoke("scan_assign", { disc: cur.disc, play: cur.label, label: cur.play });
+    const pv = previews[cur.disc];
+    if (pv) previews[cur.disc] = { play: pv.label, label: pv.play };
+    scanStatus("Kanten gewisseld.");
+    await loadScanProject();
+  } catch (e) {
+    scanStatus(String(e), true);
+  }
+};
+$("btn-scan-redo").onclick = () => {
+  delete firstScan[scanDisc];
+  delete previews[scanDisc];
+  redo.add(scanDisc);
+  scanStatus("Scan deze cd opnieuw; de nieuwe scans vervangen de oude.");
+  renderScan();
+};
 
 // --- Project: een album van één of meer cd's ---
 async function refreshProject() {

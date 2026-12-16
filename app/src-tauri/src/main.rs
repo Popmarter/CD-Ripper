@@ -11,12 +11,13 @@ use cdrip::pipeline::{self, DiscInfo, RipResult};
 use cdrip::rip::{Cancelled, RipOptions};
 use cdrip::variants::{self, Filter, Search};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 mod matrix;
+mod scanner;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -35,6 +36,11 @@ struct Settings {
     folder_unsure: u64,
     /// Matrix Reader: map voor gearchiveerde scans die (nog) niet bij een rip horen.
     scan_archive_dir: String,
+    /// WIA-scanner (leeg = de eerste die Windows kent).
+    scanner_id: String,
+    /// Resolutie en grootte (vierkant, linksboven op de glasplaat) van een scan.
+    scan_dpi: u32,
+    scan_area_mm: f64,
 }
 
 /// De laatste rip die nog aan Discogs gekoppeld moet worden.
@@ -117,6 +123,12 @@ fn load_settings(app: &AppHandle) -> Settings {
     }
     if s.scan_archive_dir.is_empty() {
         s.scan_archive_dir = default_dir(app, "Scanarchief");
+    }
+    if s.scan_dpi == 0 {
+        s.scan_dpi = 1200;
+    }
+    if !(125.0..=300.0).contains(&s.scan_area_mm) {
+        s.scan_area_mm = 130.0;
     }
     let drives = drive::list();
     if s.drive.is_empty() || !drives.contains(&s.drive) {
@@ -797,6 +809,14 @@ async fn link(app: &AppHandle, id: Option<u64>) -> Res<Chosen> {
     if result.is_err() {
         // Opnieuw proberen moet mogelijk blijven.
         *app.state::<AppState>().pending.lock().unwrap() = Some(pending);
+    } else if let Ok(c) = &result {
+        // De mappen zijn hernoemd: het project (voor het scannen) bijwerken.
+        if let Some(p) = app.state::<AppState>().project.lock().unwrap().as_mut() {
+            for d in p.ripped.iter_mut().filter(|d| d.image_dir == pending.result.image_dir) {
+                d.image_dir = c.image_dir.clone();
+                d.tracks_dir = c.tracks_dir.clone();
+            }
+        }
     }
     result.map_err(err)
 }
@@ -806,6 +826,133 @@ async fn choose_variant(app: AppHandle, id: Option<u64>) -> Res<Chosen> {
     let chosen = link(&app, id).await?;
     let _ = app.emit("rip-linked", (id, chosen.clone()));
     Ok(chosen)
+}
+
+// ---------------------------------------------------------------- Scannen
+
+fn scans_dir(d: &RippedDisc) -> PathBuf {
+    d.image_dir.join("Scans")
+}
+
+#[derive(Serialize)]
+struct ScanDisc {
+    disc: u32,
+    image_dir: PathBuf,
+    play: Option<PathBuf>,
+    label: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+struct ScanProject {
+    id: String,
+    discs: u32,
+    /// `true` als alle cd's van het album geript zijn.
+    ripped_all: bool,
+    list: Vec<ScanDisc>,
+}
+
+/// Het laatste project met de scans die er al zijn.
+#[tauri::command]
+fn scan_project(state: State<'_, AppState>) -> Option<ScanProject> {
+    let p = state.project.lock().unwrap().clone()?;
+    let list = p
+        .ripped
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let dir = scans_dir(d);
+            let file = |n: &str| Some(dir.join(n)).filter(|f| f.is_file());
+            ScanDisc { disc: i as u32 + 1, image_dir: d.image_dir.clone(), play: file("speelkant.jpg"), label: file("labelkant.jpg") }
+        })
+        .collect();
+    Some(ScanProject { id: p.id.clone(), discs: p.discs, ripped_all: p.done(), list })
+}
+
+fn project_disc(state: &AppState, disc: u32) -> Res<RippedDisc> {
+    let p = state.project.lock().unwrap();
+    let p = p.as_ref().ok_or("Er is geen project om te scannen.")?;
+    p.ripped.get((disc as usize).wrapping_sub(1)).cloned().ok_or_else(|| format!("Cd {disc} is (nog) niet geript."))
+}
+
+fn scan_name() -> String {
+    format!("scan-{}.jpg", chrono::Local::now().format("%H%M%S%3f"))
+}
+
+#[tauri::command]
+async fn scanner_list() -> Res<Vec<scanner::Scanner>> {
+    scanner::list().await
+}
+
+/// Scant cd `disc` (één kant) naar de map Scans van die cd.
+#[tauri::command]
+async fn scan_now(app: AppHandle, disc: u32) -> Res<scanner::ScanResult> {
+    let d = project_disc(&app.state::<AppState>(), disc)?;
+    let s = load_settings(&app);
+    let out = scans_dir(&d).join(scan_name());
+    tauri::async_runtime::spawn_blocking(move || scanner::scan(&s.scanner_id, s.scan_dpi, s.scan_area_mm, &out))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Neemt een bestaande scan (JPEG of PNG) over voor cd `disc`.
+#[tauri::command]
+fn scan_import(state: State<'_, AppState>, disc: u32, source: String) -> Res<scanner::ScanResult> {
+    let d = project_disc(&state, disc)?;
+    let src = PathBuf::from(&source);
+    let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !["jpg", "jpeg", "png"].contains(&ext.as_str()) {
+        return Err("Kies een JPEG- of PNG-bestand.".into());
+    }
+    let out = scans_dir(&d).join(scan_name().replace(".jpg", &format!(".{ext}")));
+    std::fs::create_dir_all(scans_dir(&d)).map_err(|e| e.to_string())?;
+    std::fs::copy(&src, &out).map_err(|e| e.to_string())?;
+    Ok(scanner::ScanResult { path: out.display().to_string(), dpi: 0 })
+}
+
+/// Pad moet in de map Scans van een cd uit het project liggen.
+fn check_scan_path(state: &AppState, path: &Path) -> Res<()> {
+    let p = state.project.lock().unwrap();
+    let ok = p.as_ref().is_some_and(|p| {
+        p.ripped.iter().any(|d| path.parent() == Some(scans_dir(d).as_path()))
+    }) && !path.to_string_lossy().contains("..");
+    if ok { Ok(()) } else { Err("onbekend scanbestand".into()) }
+}
+
+/// Een scan als base64 (om te tonen en de kant te herkennen).
+#[tauri::command]
+fn scan_read(state: State<'_, AppState>, path: String) -> Res<String> {
+    use base64::Engine as _;
+    let p = PathBuf::from(&path);
+    check_scan_path(&state, &p)?;
+    let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// Legt vast welke scan de speelkant en welke de labelkant is
+/// (speelkant.jpg / labelkant.jpg in de map Scans van de cd).
+#[tauri::command]
+fn scan_assign(state: State<'_, AppState>, disc: u32, play: Option<String>, label: Option<String>) -> Res<()> {
+    let d = project_disc(&state, disc)?;
+    let dir = scans_dir(&d);
+    // Eerst naar tijdelijke namen, zodat omwisselen ook werkt.
+    let mut moves = Vec::new();
+    for (src, name) in [(play, "speelkant"), (label, "labelkant")] {
+        let Some(src) = src else { continue };
+        let src = PathBuf::from(src);
+        check_scan_path(&state, &src)?;
+        let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "jpg".into());
+        let ext = if ext == "jpeg" { "jpg".to_string() } else { ext };
+        let tmp = dir.join(format!(".{name}.tmp"));
+        std::fs::rename(&src, &tmp).map_err(|e| e.to_string())?;
+        moves.push((tmp, dir.join(format!("{name}.{ext}"))));
+    }
+    for (tmp, target) in moves {
+        for old in ["jpg", "png"] {
+            let _ = std::fs::remove_file(target.with_extension(old));
+        }
+        std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- Matrix Reader
@@ -925,6 +1072,7 @@ fn main() {
                 .build()?;
             let view = SubmenuBuilder::new(h, "Bee&ld")
                 .text("view-rip", "&Rippen")
+                .text("view-scan", "&Scannen")
                 .text("view-overview", "&Overzicht")
                 .separator()
                 .text("view-matrix", "&Matrix Reader (scans)...")
@@ -968,6 +1116,12 @@ fn main() {
             new_project,
             project_status,
             cancel_project,
+            scan_project,
+            scanner_list,
+            scan_now,
+            scan_import,
+            scan_read,
+            scan_assign,
             mx_rip_status,
             mx_link_rip,
             mx_archive,
