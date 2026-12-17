@@ -35,9 +35,9 @@
       </div>
     </fieldset>
 
-    <fieldset>
+    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
       <legend>Tracks</legend>
-      <div class="list" style="height:120px">
+      <div class="list" style="flex:1;min-height:120px">
         <table>
           <thead><tr><th class="num">#</th><th>Lengte</th><th>Pauze</th><th>ISRC</th><th>Copy CRC</th><th>AccurateRip</th><th>CTDB</th><th>Leesfouten</th></tr></thead>
           <tbody id="tracks"></tbody>
@@ -46,41 +46,6 @@
       <div class="row" style="margin-top:6px">
         <div class="progress grow"><div id="progress-bar"></div></div>
         <span id="progress-text" style="width:220px">Gereed</span>
-      </div>
-    </fieldset>
-
-    <fieldset id="discogs-box" style="flex:1;display:flex;flex-direction:column;min-height:260px">
-      <legend>Discogs-uitgave</legend>
-      <div class="row" style="align-items:stretch;flex:1;min-height:0">
-        <div class="grow col" style="min-height:0">
-          <div class="form-3">
-            <label>Barcode:</label><input data-filter="barcode" type="text">
-            <label>Cat.nr.:</label><input data-filter="catno" type="text">
-            <label>Matrix:</label><input data-filter="matrix" type="text">
-            <label>Land:</label><input data-filter="country" type="text">
-            <label>Jaar:</label><input data-filter="year" type="text">
-            <label>Label:</label><input data-filter="label" type="text">
-            <label>Artiest:</label><input id="ts-artist" type="text">
-            <label>Album:</label><input id="ts-title" type="text">
-            <span></span><span id="variant-count" class="muted"></span>
-          </div>
-          <div class="split" style="flex:1">
-            <div class="list grow">
-              <table>
-                <thead><tr><th>Land</th><th>Jaar</th><th>Label</th><th>Cat.nr.</th><th>Formaat</th><th>Opmerking</th></tr></thead>
-                <tbody id="variants"></tbody>
-              </table>
-            </div>
-            <textarea id="variant-detail" readonly style="width:280px"></textarea>
-          </div>
-        </div>
-        <div class="btn-col">
-          <button id="btn-text-search" disabled>Zoeken</button>
-          <button id="btn-choose" disabled>Dit is mijn cd</button>
-          <button id="btn-not-found" disabled>Niet gevonden</button>
-          <button id="btn-discogs-page" disabled>Op Discogs</button>
-          <button id="btn-matrix" title="Scans van de cd uitlezen (matrixcodes) en zo de juiste persing vinden">Matrix Reader…</button>
-        </div>
       </div>
     </fieldset>
 
@@ -128,51 +93,6 @@
     </fieldset>
   </div>
 
-  <!-- ============ Cd-pagina ============ -->
-  <div id="page-cd" class="page hidden">
-    <fieldset>
-      <legend>Cd <span id="cd-which"></span></legend>
-      <div class="row" style="align-items:flex-start;gap:12px">
-        <img id="cd-cover" alt="" style="width:96px;height:96px;object-fit:cover;background:#ddd;border:1px solid #999">
-        <div class="grow col">
-          <div id="cd-title" style="font-size:16px;font-weight:bold">Nog niet vastgesteld</div>
-          <div id="cd-summary" style="margin-top:4px;line-height:1.45"></div>
-          <div class="row" style="margin-top:6px">
-            <div class="progress grow"><div id="cd-bar"></div></div>
-            <span id="cd-progress-text" style="width:260px">Gereed</span>
-          </div>
-        </div>
-        <div class="btn-col">
-          <button id="cd-next" class="default">Laad volgende cd</button>
-          <button id="cd-again">Opnieuw lezen</button>
-          <button id="cd-notfound" title="De juiste uitgave staat er niet bij: koppel aan de hoofduitgave van het album">Niet gevonden</button>
-          <button id="cd-folder" disabled>Map openen</button>
-        </div>
-      </div>
-    </fieldset>
-    <div class="row" style="align-items:stretch;gap:8px;flex:1;min-height:0">
-      <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
-        <legend>Feiten en waarschijnlijkheden</legend>
-        <div class="list" style="flex:1">
-          <table>
-            <thead><tr><th>Gegeven</th><th>Waarde</th><th>Zeker?</th><th>Bron</th></tr></thead>
-            <tbody id="cd-facts"></tbody>
-          </table>
-        </div>
-      </fieldset>
-      <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
-        <legend>Mogelijke uitgaven op Discogs</legend>
-        <div id="cd-doubts"></div>
-        <div class="list" style="flex:1">
-          <table>
-            <thead><tr><th>Score</th><th>Uitgave</th><th>Waarom</th><th></th></tr></thead>
-            <tbody id="cd-cands"></tbody>
-          </table>
-        </div>
-      </fieldset>
-    </div>
-  </div>
-
   <!-- ============ Overzicht ============ -->
   <div id="page-overview" class="page hidden">
     <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
@@ -183,12 +103,11 @@
         <span class="grow"></span>
         <button id="ov-open" disabled>Image-map</button>
         <button id="ov-open-tracks" disabled>Tracks-map</button>
-        <button id="ov-discogs" disabled>Op Discogs</button>
         <button id="ov-remove" disabled>Uit lijst</button>
       </div>
       <div class="list" style="flex:1">
         <table>
-          <thead><tr><th>Datum</th><th>Artiest</th><th>Album</th><th>Jaar</th><th>Cat.nr.</th><th>Cd</th><th>DR</th><th>LUFS</th><th>Rip</th><th>Controle</th><th>Discogs</th><th>Collectiemap</th></tr></thead>
+          <thead><tr><th>Datum</th><th>Artiest</th><th>Album</th><th>Jaar</th><th>Cat.nr.</th><th>Cd</th><th>DR</th><th>LUFS</th><th>Rip</th><th>Controle</th></tr></thead>
           <tbody id="ov-rows"></tbody>
         </table>
       </div>
@@ -238,16 +157,6 @@
           </div>
         </fieldset>
         <fieldset>
-          <legend>Discogs</legend>
-          <div class="form">
-            <label>Persoonlijk token:</label>
-            <div class="row"><input id="discogs-token" type="password" class="grow" autocomplete="off"><button id="btn-folders">Mappen ophalen</button></div>
-            <label>Map bij gevonden uitgave:</label><select id="folder-found"></select>
-            <label>Map bij niet gevonden:</label><select id="folder-unsure"></select>
-          </div>
-          <div id="settings-error" class="err hidden" style="margin-top:6px"></div>
-        </fieldset>
-        <fieldset>
           <legend>Scanner</legend>
           <div class="form">
             <label>Scanner:</label>
@@ -257,17 +166,10 @@
             <label>Scangebied (mm, vierkant):</label>
             <input id="scan-area" type="number" min="125" max="300" step="1">
           </div>
+          <div id="settings-error" class="err hidden" style="margin-top:6px"></div>
         </fieldset>
         <fieldset>
-          <legend>Codes lezen (gratis, op deze pc met Ollama)</legend>
-          <div class="form">
-            <label>Visiemodel:</label>
-            <div class="row"><input id="ollama-model" type="text" class="grow" placeholder="automatisch (qwen2.5vl)"><button id="btn-ollama">Controleren</button></div>
-          </div>
-          <div id="ollama-status" class="muted" style="margin-top:4px"></div>
-        </fieldset>
-        <fieldset>
-          <legend>Matrix Reader</legend>
+          <legend>Scannen zonder rip</legend>
           <div class="form">
             <label>Scanarchief (scans zonder rip):</label>
             <div class="row"><input id="scan-archive-dir" type="text" class="grow"><button data-pick="scan-archive-dir" style="min-width:30px">...</button></div>
@@ -282,10 +184,7 @@
   </div>
 
   <script src="discimage.js"></script>
-  <script src="identify.js"></script>
   <script src="app.js"></script>
-  <script src="ocr/ort.wasm.min.js"></script>
-  <script src="paddle.js"></script>
-  <script src="cdpage.js"></script>
+  <script src="steps.js"></script>
 </body>
 </html>

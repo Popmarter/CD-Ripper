@@ -1,23 +1,16 @@
 // Geen consolevenster op Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use cdrip::album::{self, AlbumData};
-use cdrip::discogs::{self, Client, Release};
-use cdrip::ctdb;
 use cdrip::drive;
 use cdrip::history;
-use cdrip::musicbrainz;
 use cdrip::pipeline::{self, DiscInfo, RipResult};
 use cdrip::rip::{Cancelled, RipOptions};
-use cdrip::variants::{self, Filter, Search};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State};
 
-mod matrix;
-mod ollama;
 mod scanner;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -29,13 +22,7 @@ struct Settings {
     tracks_dir: String,
     /// Stationsletter, bijvoorbeeld "G:".
     drive: String,
-    /// Persoonlijk Discogs-token.
-    discogs_token: String,
-    /// Collectiemap voor cd's waarvan de juiste uitgave gevonden is.
-    folder_found: u64,
-    /// Collectiemap voor cd's waarvan de uitgave niet gevonden is.
-    folder_unsure: u64,
-    /// Matrix Reader: map voor gearchiveerde scans die (nog) niet bij een rip horen.
+    /// Map voor scans die (nog) niet bij een rip horen.
     scan_archive_dir: String,
     /// WIA-scanner (leeg = de eerste die Windows kent) en zijn naam.
     scanner_id: String,
@@ -43,16 +30,6 @@ struct Settings {
     /// Resolutie en grootte (vierkant rond de gevonden cd) van een scan.
     scan_dpi: u32,
     scan_area_mm: f64,
-    /// Ollama op deze pc (leeg = http://localhost:11434) en het visiemodel (leeg = automatisch).
-    ollama_url: String,
-    ollama_model: String,
-}
-
-/// De laatste rip die nog aan Discogs gekoppeld moet worden.
-struct Pending {
-    id: String,
-    info: DiscInfo,
-    result: RipResult,
 }
 
 /// Eén ripproces: een album van één of meer cd's.
@@ -86,8 +63,6 @@ impl Project {
 struct AppState {
     disc: Mutex<Option<DiscInfo>>,
     project: Mutex<Option<Project>>,
-    pending: Mutex<Option<Pending>>,
-    search: Mutex<Search>,
     busy: AtomicBool,
     cancel: Arc<AtomicBool>,
 }
@@ -349,7 +324,7 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
                     let _ = history::upsert(
                         &p,
                         history::Entry {
-                            id: id.clone(),
+                            id,
                             date: now.format("%d-%m-%Y %H:%M").to_string(),
                             album: if discs > 1 {
                                 format!("Onbekende cd ({:08X}), cd {disc_no} van {discs}", info.ids.cddb)
@@ -380,10 +355,6 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
                         tracks_dir: r.tracks_dir.clone(),
                     });
                 }
-                // Koppelen aan Discogs kan (nog) alleen bij een album van één cd.
-                *state.pending.lock().unwrap() =
-                    (discs == 1).then(|| Pending { id, info: info.clone(), result: r.clone() });
-                *state.search.lock().unwrap() = Search::default();
                 let _ = app.emit("rip-done", RipDone { result: r, disc: disc_no, discs, ejected });
             }
             Err(e) => {
@@ -426,476 +397,8 @@ async fn open_folder(app: AppHandle, path: String) -> Res<()> {
     app.opener().open_path(path, None::<&str>).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn open_url(app: AppHandle, url: String) -> Res<()> {
-    use tauri_plugin_opener::OpenerExt;
-    if !url.starts_with("https://www.discogs.com/") {
-        return Err("alleen Discogs-links".into());
-    }
-    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
-}
-
-// ---------------------------------------------------------------- Discogs
-
-fn client(app: &AppHandle) -> Res<Client> {
-    let s = load_settings(app);
-    if s.discogs_token.trim().is_empty() {
-        return Err("Vul eerst je Discogs-token in bij Instellingen.".into());
-    }
-    Ok(Client::new(&s.discogs_token))
-}
-
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> Res<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?.map_err(err)
-}
-
-/// Collectiemappen van de gebruiker (voor Instellingen).
-#[tauri::command]
-async fn discogs_folders(token: String) -> Res<Vec<discogs::Folder>> {
-    blocking(move || {
-        let c = Client::new(&token);
-        let user = c.username()?;
-        c.folders(&user)
-    })
-    .await
-}
-
-/// Eén variant zoals het scherm hem toont.
-#[derive(Serialize)]
-struct VariantView {
-    id: u64,
-    title: String,
-    label: String,
-    catno: String,
-    country: String,
-    released: String,
-    format: String,
-    hint: String,
-    /// `null` = nog niet te beoordelen (gegevens nog niet opgehaald).
-    matches: Option<bool>,
-    barcodes: Vec<String>,
-    matrix: Vec<String>,
-    /// Aantal tracks volgens Discogs (0 = onbekend).
-    tracks: usize,
-}
-
-#[derive(Serialize)]
-struct VariantList {
-    variants: Vec<VariantView>,
-    /// Aantal varianten waarvan de gegevens nog opgehaald moeten worden.
-    pending: usize,
-    has_master: bool,
-    /// Wat er geprobeerd is en wat misging (voor de statusregel).
-    notes: Vec<String>,
-    /// Artiest en album die gevonden zijn (om de zoekvelden te vullen).
-    artist: String,
-    album: String,
-}
-
-fn view(search: &Search, filter: &Filter) -> VariantList {
-    let mut pending = 0;
-    let variants = search
-        .candidates
-        .iter()
-        .map(|c| {
-            let m = variants::matches(c, filter);
-            if m.is_none() {
-                pending += 1;
-            }
-            let d = c.detail.as_ref();
-            VariantView {
-                id: c.version.id,
-                title: c.version.title.clone(),
-                label: c.version.label.clone(),
-                catno: c.version.catno.clone(),
-                country: c.version.country.clone(),
-                released: c.version.released.clone(),
-                format: c.version.format.clone(),
-                hint: c.hint.clone(),
-                matches: m,
-                barcodes: d.map(|d| d.barcodes()).unwrap_or_default(),
-                matrix: d
-                    .map(|d| {
-                        d.identifiers.iter().filter(|i| i.kind.starts_with("Matrix")).map(|i| i.value.clone()).collect()
-                    })
-                    .unwrap_or_default(),
-                tracks: d.map(|d| d.tracks.len()).unwrap_or(0),
-            }
-        })
-        .collect();
-    VariantList { variants, pending, has_master: !search.masters.is_empty(), notes: Vec::new(), artist: String::new(), album: String::new() }
-}
-
-/// Zoekt op artiest/titel en/of barcode/cat.nr. en voegt de gevonden
-/// uitgaven (met alle cd-versies van hun masters) toe.
-fn text_search(c: &discogs::Client, search: &mut Search, params: &[(&str, &str)], notes: &mut Vec<String>) {
-    let results = match c.search(params) {
-        Ok(r) => r,
-        Err(e) => {
-            notes.push(format!("Discogs: {e}"));
-            return;
-        }
-    };
-    let mut masters: Vec<u64> = Vec::new();
-    for (id, master) in results {
-        if master != 0 {
-            if !masters.contains(&master) && masters.len() < 5 {
-                masters.push(master);
-            }
-        } else if search.candidates.len() < 200 {
-            if let Err(e) = search.add_seed(c, id, "") {
-                notes.push(format!("Discogs {id}: {e}"));
-            }
-        }
-    }
-    for m in masters {
-        if let Err(e) = search.add_master(c, m) {
-            notes.push(format!("Discogs master {m}: {e}"));
-        }
-    }
-}
-
-/// Zoekt met een barcode op Discogs (cijfers, met spaties als op het
-/// doosje, en tot slot als vrije zoekterm).
-fn barcode_search(c: &discogs::Client, search: &mut Search, barcode: &str, hint: &str, notes: &mut Vec<String>) {
-    let digits: String = barcode.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() < 8 {
-        return;
-    }
-    let mut tries = vec![("barcode", digits.clone())];
-    if digits.len() == 13 {
-        tries.push(("barcode", format!("{} {} {}", &digits[..1], &digits[1..7], &digits[7..])));
-    }
-    if digits.len() == 12 {
-        tries.push(("barcode", format!("{} {} {} {}", &digits[..1], &digits[1..6], &digits[6..11], &digits[11..])));
-    }
-    tries.push(("q", digits.clone()));
-    for (k, v) in tries {
-        match c.search(&[(k, v.as_str())]) {
-            Ok(ids) if !ids.is_empty() => {
-                for (id, _) in ids.into_iter().take(20) {
-                    if let Err(e) = search.add_seed(c, id, hint) {
-                        notes.push(format!("Discogs {id}: {e}"));
-                    }
-                }
-                return;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                notes.push(format!("Discogs: {e}"));
-                return;
-            }
-        }
-    }
-}
-
-/// Zoekt de varianten van de zojuist geripte cd: MusicBrainz (disc-ID),
-/// CTDB, de barcode op de cd, en als dat niets oplevert op artiest/album.
-#[tauri::command]
-async fn variant_search(app: AppHandle) -> Res<VariantList> {
-    let c = client(&app)?;
-    let info = {
-        let st = app.state::<AppState>();
-        let p = st.pending.lock().unwrap();
-        p.as_ref().ok_or("Er is geen rip om te koppelen.")?.info.clone()
-    };
-    blocking(move || {
-        let mut search = Search::default();
-        let mut notes = Vec::new();
-        let mut names: Vec<(String, String)> = Vec::new();
-        let mbid = musicbrainz::disc_id(&info.toc);
-        match musicbrainz::lookup_disc(&mbid) {
-            Ok(f) => {
-                for id in f.discogs {
-                    if let Err(e) = search.add_seed(&c, id, "MusicBrainz") {
-                        notes.push(format!("Discogs {id}: {e}"));
-                    }
-                }
-                names.extend(f.names);
-            }
-            Err(e) => notes.push(e.to_string()),
-        }
-        match ctdb::fetch_meta(&info.toc) {
-            Ok(meta) => {
-                for m in meta {
-                    if let Some(id) = m.discogs_id() {
-                        if let Err(e) = search.add_seed(&c, id, "CTDB") {
-                            notes.push(format!("Discogs {id}: {e}"));
-                        }
-                    }
-                    let pair = (m.artist.clone(), m.album.clone());
-                    if !pair.1.is_empty() && !names.contains(&pair) {
-                        names.push(pair);
-                    }
-                }
-            }
-            Err(e) => notes.push(e.to_string()),
-        }
-        if let Some(mcn) = &info.mcn {
-            barcode_search(&c, &mut search, mcn, "barcode van de cd", &mut notes);
-            if names.is_empty() {
-                if let Ok(f) = musicbrainz::lookup_barcode(mcn) {
-                    names.extend(f.names);
-                }
-            }
-        }
-        if search.candidates.is_empty() {
-            if let Some((artist, album)) = names.first() {
-                let mut params = vec![("release_title", album.as_str())];
-                if !artist.is_empty() {
-                    params.push(("artist", artist.as_str()));
-                }
-                text_search(&c, &mut search, &params, &mut notes);
-            }
-        }
-        search.sort();
-        let mut list = view(&search, &Filter::default());
-        list.notes = notes;
-        if let Some((artist, album)) = names.into_iter().next() {
-            list.artist = artist;
-            list.album = album;
-        }
-        *app.state::<AppState>().search.lock().unwrap() = search;
-        Ok(list)
-    })
-    .await
-}
-
-/// Zoekt met wat Bas heeft ingevuld: artiest/titel, barcode en cat.nr.
-#[tauri::command]
-async fn variant_text_search(
-    app: AppHandle,
-    artist: String,
-    title: String,
-    barcode: String,
-    catno: String,
-) -> Res<VariantList> {
-    let c = client(&app)?;
-    blocking(move || {
-        let mut search = app.state::<AppState>().search.lock().unwrap().clone();
-        let mut notes = Vec::new();
-        let (artist, title, catno) = (artist.trim(), title.trim(), catno.trim());
-        anyhow::ensure!(
-            !(artist.is_empty() && title.is_empty() && barcode.trim().is_empty() && catno.is_empty()),
-            "vul een artiest, album, barcode of cat.nr. in"
-        );
-        if !barcode.trim().is_empty() {
-            barcode_search(&c, &mut search, &barcode, "", &mut notes);
-        }
-        if !catno.is_empty() {
-            // Cat.nr. zoals ingevuld; niets gevonden, dan als vrije zoekterm
-            // (Discogs schrijft spaties soms anders).
-            let before = search.candidates.len();
-            text_search(&c, &mut search, &[("catno", catno)], &mut notes);
-            if search.candidates.len() == before {
-                text_search(&c, &mut search, &[("q", catno)], &mut notes);
-            }
-        }
-        let mut params = Vec::new();
-        if !artist.is_empty() {
-            params.push(("artist", artist));
-        }
-        if !title.is_empty() {
-            params.push(("release_title", title));
-        }
-        if !params.is_empty() {
-            text_search(&c, &mut search, &params, &mut notes);
-        }
-        search.sort();
-        let mut list = view(&search, &Filter::default());
-        list.notes = notes;
-        *app.state::<AppState>().search.lock().unwrap() = search;
-        Ok(list)
-    })
-    .await
-}
-
-/// Past het filter toe. Voor barcode/matrix worden de gegevens van nog
-/// niet beoordeelde varianten opgehaald (per keer maximaal 25).
-#[tauri::command]
-async fn variant_filter(app: AppHandle, filter: Filter) -> Res<VariantList> {
-    let c = client(&app)?;
-    blocking(move || {
-        let mut search = app.state::<AppState>().search.lock().unwrap().clone();
-        let todo: Vec<usize> = search
-            .candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| variants::matches(x, &filter).is_none())
-            .map(|(i, _)| i)
-            .take(25)
-            .collect();
-        for i in todo {
-            let id = search.candidates[i].version.id;
-            search.candidates[i].detail = Some(c.release(id)?);
-        }
-        let list = view(&search, &filter);
-        *app.state::<AppState>().search.lock().unwrap() = search;
-        Ok(list)
-    })
-    .await
-}
-
-/// Volledige gegevens van één variant (bij openklappen).
-#[tauri::command]
-async fn variant_detail(app: AppHandle, id: u64) -> Res<Release> {
-    let cached = {
-        let st = app.state::<AppState>();
-        let s = st.search.lock().unwrap();
-        s.candidates.iter().find(|c| c.version.id == id).and_then(|c| c.detail.clone())
-    };
-    if let Some(d) = cached {
-        return Ok(d);
-    }
-    let c = client(&app)?;
-    blocking(move || {
-        let d = c.release(id)?;
-        let st = app.state::<AppState>();
-        if let Some(x) = st.search.lock().unwrap().candidates.iter_mut().find(|x| x.version.id == id) {
-            x.detail = Some(d.clone());
-        }
-        Ok(d)
-    })
-    .await
-}
-
-#[derive(Clone, Serialize)]
-struct Chosen {
-    image_dir: PathBuf,
-    tracks_dir: PathBuf,
-    artist: String,
-    album: String,
-    discogs: String,
-}
-
-/// Koppelt de rip aan een uitgave, tagt, hernoemt en zet hem in de
-/// Discogs-collectie. `id = Some(..)`: de juiste variant is gevonden.
-/// `id = None`: niet gevonden, dan de hoofduitgave van het album.
-fn choose(app: &AppHandle, c: &Client, pending: &Pending, id: Option<u64>) -> anyhow::Result<Chosen> {
-    let settings = load_settings(app);
-    let masters = app.state::<AppState>().search.lock().unwrap().masters.clone();
-    let sure = id.is_some();
-    let (release_id, master_year) = match id {
-        Some(id) => (id, 0),
-        None => {
-            let master =
-                *masters.first().ok_or_else(|| anyhow::anyhow!("geen album gevonden; zoek eerst op artiest en titel"))?;
-            c.master(master)?
-        }
-    };
-    let rel = c.release(release_id)?;
-    let data = AlbumData::from_release(&rel, sure, master_year, pending.result.tracks.len());
-    let cover = rel.cover_url.as_deref().and_then(|u| c.image(u).ok());
-    let applied = album::apply(
-        &pending.info,
-        &pending.result,
-        &data,
-        cover.as_deref(),
-        &PathBuf::from(&settings.image_dir),
-        &PathBuf::from(&settings.tracks_dir),
-    )?;
-    // Discogs-collectie
-    let folder = if sure { settings.folder_found } else { settings.folder_unsure };
-    let (discogs, folder_name) = if folder == 0 {
-        ("Niet aan Discogs toegevoegd: kies de collectiemappen bij Instellingen.".to_string(), String::new())
-    } else {
-        let user = c.username()?;
-        let name = c
-            .folders(&user)
-            .ok()
-            .and_then(|f| f.into_iter().find(|x| x.id == folder).map(|x| x.name))
-            .unwrap_or_else(|| folder.to_string());
-        match c.put_in_folder(&user, folder, rel.id) {
-            Ok(what) => (format!("Discogs-map \"{name}\": {what}."), name),
-            Err(e) => (format!("Discogs: toevoegen mislukt ({e:#})."), String::new()),
-        }
-    };
-    if let Ok(p) = history_path(app) {
-        let old = history::load(&p).into_iter().find(|e| e.id == pending.id).unwrap_or_default();
-        let _ = history::upsert(
-            &p,
-            history::Entry {
-                artist: data.artist.clone(),
-                album: data.album.clone(),
-                year: data.year,
-                catno: data.catno.clone(),
-                image_dir: applied.image_dir.display().to_string(),
-                tracks_dir: applied.tracks_dir.display().to_string(),
-                discogs_status: if sure { "gevonden".into() } else { "niet gevonden".into() },
-                discogs_release: rel.id,
-                discogs_folder: folder_name,
-                ..old
-            },
-        );
-    }
-    Ok(Chosen {
-        image_dir: applied.image_dir,
-        tracks_dir: applied.tracks_dir,
-        artist: data.artist,
-        album: data.album,
-        discogs,
-    })
-}
-
-/// Koppelt de wachtende rip aan uitgave `id` (of `None`: niet gevonden).
-async fn link(app: &AppHandle, id: Option<u64>) -> Res<Chosen> {
-    let c = client(app)?;
-    let pending = app.state::<AppState>().pending.lock().unwrap().take().ok_or("Er is geen rip om te koppelen.")?;
-    let app2 = app.clone();
-    let (result, pending) = tauri::async_runtime::spawn_blocking(move || {
-        let r = choose(&app2, &c, &pending, id);
-        (r, pending)
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    if result.is_err() {
-        // Opnieuw proberen moet mogelijk blijven.
-        *app.state::<AppState>().pending.lock().unwrap() = Some(pending);
-    } else if let Ok(c) = &result {
-        // De mappen zijn hernoemd: het project (voor het scannen) bijwerken.
-        if let Some(p) = app.state::<AppState>().project.lock().unwrap().as_mut() {
-            for d in p.ripped.iter_mut().filter(|d| d.image_dir == pending.result.image_dir) {
-                d.image_dir = c.image_dir.clone();
-                d.tracks_dir = c.tracks_dir.clone();
-            }
-        }
-    }
-    result.map_err(err)
-}
-
-#[tauri::command]
-async fn choose_variant(app: AppHandle, id: Option<u64>) -> Res<Chosen> {
-    let chosen = link(&app, id).await?;
-    let _ = app.emit("rip-linked", (id, chosen.clone()));
-    Ok(chosen)
-}
-
-// ---------------------------------------------------------------- Codes lezen (Ollama)
-
-#[tauri::command]
-async fn ollama_status(app: AppHandle) -> Res<ollama::Status> {
-    let s = load_settings(&app);
-    tauri::async_runtime::spawn_blocking(move || ollama::status(&s.ollama_url, &s.ollama_model))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// Laadt het visiemodel alvast (eerste keer: minuten).
-#[tauri::command]
-async fn ollama_load(app: AppHandle) -> Res<String> {
-    let s = load_settings(&app);
-    tauri::async_runtime::spawn_blocking(move || ollama::load(&s.ollama_url, &s.ollama_model))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-/// Leest beelden (JPEG, base64) met het lokale visiemodel; antwoord volgens `schema`.
-#[tauri::command]
-async fn ollama_read(app: AppHandle, images: Vec<String>, prompt: String, schema: serde_json::Value) -> Res<serde_json::Value> {
-    let s = load_settings(&app);
-    tauri::async_runtime::spawn_blocking(move || ollama::ask(&s.ollama_url, &s.ollama_model, images, &prompt, schema))
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 // ---------------------------------------------------------------- Scannen
@@ -1049,123 +552,6 @@ async fn scan_assign(state: State<'_, AppState>, disc: u32, play: Option<String>
     Ok(())
 }
 
-/// Overschrijft een scan met een bewerkte versie (PNG-bytes als ruwe body; het pad in
-/// de kop x-path). Gebruikt om het label rechtgezet op te slaan. Geeft het nieuwe pad.
-#[tauri::command]
-async fn scan_write(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Res<String> {
-    let path = request.headers().get("x-path").and_then(|v| v.to_str().ok()).ok_or("pad ontbreekt")?;
-    let path = PathBuf::from(urlencoding_decode(path));
-    check_scan_path(&state, &path)?;
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("geen afbeelding".into()) };
-    if !bytes.starts_with(b"\x89PNG") {
-        return Err("geen PNG".into());
-    }
-    let out = path.with_extension("png");
-    let tmp = path.with_extension("png.tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
-    if out != path {
-        let _ = std::fs::remove_file(&path);
-    }
-    Ok(out.display().to_string())
-}
-
-fn urlencoding_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-// ---------------------------------------------------------------- Matrix Reader
-
-/// Opent het venster van de Matrix Reader (of haalt het naar voren).
-fn show_matrix(app: &AppHandle) -> tauri::Result<()> {
-    if let Some(w) = app.get_webview_window("matrix") {
-        let _ = w.unminimize();
-        return w.set_focus();
-    }
-    WebviewWindowBuilder::new(app, "matrix", WebviewUrl::App("matrix.html".into()))
-        .title("CD-Ripper – Matrix Reader")
-        .inner_size(1280.0, 900.0)
-        .min_inner_size(900.0, 600.0)
-        .build()?;
-    Ok(())
-}
-
-#[tauri::command]
-fn open_matrix(app: AppHandle) -> Res<()> {
-    show_matrix(&app).map_err(|e| e.to_string())
-}
-
-#[derive(Serialize)]
-struct RipCandidate {
-    id: u64,
-    hint: String,
-}
-
-/// Wat de Matrix Reader over de wachtende rip moet weten.
-#[derive(Serialize, Default)]
-struct RipStatus {
-    pending: bool,
-    tracks: usize,
-    cddb: String,
-    accurate: bool,
-    /// Varianten die de ripper al vond (via disc-ID, CTDB, barcode, master).
-    candidates: Vec<RipCandidate>,
-}
-
-#[tauri::command]
-fn mx_rip_status(state: State<'_, AppState>) -> RipStatus {
-    let p = state.pending.lock().unwrap();
-    let Some(p) = p.as_ref() else { return RipStatus::default() };
-    let s = state.search.lock().unwrap();
-    RipStatus {
-        pending: true,
-        tracks: p.result.tracks.len(),
-        cddb: format!("{:08X}", p.info.ids.cddb),
-        accurate: p.result.accurate,
-        candidates: s.candidates.iter().map(|c| RipCandidate { id: c.version.id, hint: c.hint.clone() }).collect(),
-    }
-}
-
-/// De Matrix Reader heeft de persing gevonden: koppel de wachtende rip eraan
-/// (taggen, hernoemen, collectiemap), net als "Dit is mijn cd".
-#[tauri::command]
-async fn mx_link_rip(app: AppHandle, id: u64) -> Res<Chosen> {
-    let chosen = link(&app, Some(id)).await?;
-    let _ = app.emit("rip-linked", (Some(id), chosen.clone()));
-    Ok(chosen)
-}
-
-/// Archiveert een bestand van de Matrix Reader. `base`: image-map van de
-/// zojuist gekoppelde rip; leeg = het scanarchief uit Instellingen.
-#[tauri::command]
-async fn mx_archive(app: AppHandle, dir: String, name: String, data: String, base: Option<String>) -> Res<matrix::Archived> {
-    let root = match base.filter(|b| !b.trim().is_empty()) {
-        Some(b) => {
-            let p = PathBuf::from(b);
-            if !p.is_dir() {
-                return Err("de map van de rip bestaat niet".into());
-            }
-            p
-        }
-        None => PathBuf::from(load_settings(&app).scan_archive_dir),
-    };
-    matrix::archive(&root, &dir, &name, &data)
-}
-
 // ---------------------------------------------------------------- Overzicht
 
 #[tauri::command]
@@ -1185,7 +571,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
-        // Hoofdvenster dicht = hele app dicht (ook als de Matrix Reader nog open staat).
+        // Hoofdvenster dicht = hele app dicht.
         .on_window_event(|w, e| {
             if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {
                 w.app_handle().exit(0);
@@ -1211,10 +597,7 @@ fn main() {
             let view = SubmenuBuilder::new(h, "Bee&ld")
                 .text("view-rip", "&Rippen")
                 .text("view-scan", "&Scannen")
-                .text("view-cd", "&Cd-pagina")
                 .text("view-overview", "&Overzicht")
-                .separator()
-                .text("view-matrix", "&Matrix Reader (scans)...")
                 .build()?;
             let opts = SubmenuBuilder::new(h, "&Opties").text("settings", "&Instellingen...").build()?;
             let help = SubmenuBuilder::new(h, "&Help").text("about", "&Over CD-Ripper").build()?;
@@ -1224,8 +607,6 @@ fn main() {
                 let id = event.id().0.as_str();
                 if id == "quit" {
                     app.exit(0);
-                } else if id == "view-matrix" {
-                    let _ = show_matrix(app);
                 } else {
                     let _ = app.emit("menu", id);
                 }
@@ -1242,16 +623,8 @@ fn main() {
             eject,
             disc_present,
             open_folder,
-            open_url,
-            discogs_folders,
-            variant_search,
-            variant_text_search,
-            variant_filter,
-            variant_detail,
-            choose_variant,
             rips,
             remove_rip,
-            open_matrix,
             new_project,
             project_status,
             cancel_project,
@@ -1260,22 +633,9 @@ fn main() {
             scan_cancel,
             scan_only_project,
             scan_now,
-            ollama_status,
-            ollama_read,
-            ollama_load,
             scan_import,
             scan_read,
-            scan_assign,
-            scan_write,
-            mx_rip_status,
-            mx_link_rip,
-            mx_archive,
-            matrix::mx_status,
-            matrix::mx_upload,
-            matrix::mx_fetch,
-            matrix::mx_read,
-            matrix::mx_list_scans,
-            matrix::mx_read_scan
+            scan_assign
         ])
         .run(tauri::generate_context!())
         .expect("CD-Ripper kon niet starten");
