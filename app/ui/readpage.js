@@ -37,6 +37,7 @@ const READ_ROWS = [
   ["mould_sid", "Mould SID-code"],
   ["plant", "Perserij / mastering"],
   ["plant_name", "Perserij (naam)"],
+  ["mastering_name", "Mastering (afgeleid)"],
   ["isrc", "ISRC"],
   ["isrc_country", "ISRC: land van de opname-eigenaar"],
   ["disc_id", "Disc-ID (AccurateRip / CDDB)"],
@@ -425,6 +426,8 @@ function renderRead(k = readShown) {
   $("read-which").textContent = k ? `– cd ${k}` : "";
   $("read-again").disabled = readBusy || !k;
   $("read-folder").disabled = !info.dir;
+  $("read-discogs").disabled = readBusy || info.state === "busy" || !info.rows.length;
+  if (typeof renderDiscogs === "function") renderDiscogs(info.discogs);
   const how = { rip: "gelezen van de cd tijdens het rippen", scanner: "gescand (PaddleOCR)" };
   const html = [];
   for (const [field, name] of READ_ROWS) {

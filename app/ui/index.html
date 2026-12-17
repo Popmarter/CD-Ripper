@@ -102,6 +102,7 @@
         <span id="read-progress-text" style="width:300px">Gereed</span>
         <button id="read-again" disabled>Opnieuw lezen</button>
         <button id="read-folder" disabled>Map openen</button>
+        <button id="read-discogs" disabled>Zoek op Discogs</button>
       </div>
       <div class="list" style="flex:1">
         <table>
@@ -109,6 +110,7 @@
           <tbody id="read-rows"></tbody>
         </table>
       </div>
+      <div id="discogs-results" class="list" style="max-height:40%;margin-top:6px"></div>
     </fieldset>
   </div>
 
@@ -188,6 +190,13 @@
           <div id="settings-error" class="err hidden" style="margin-top:6px"></div>
         </fieldset>
         <fieldset>
+          <legend>Discogs</legend>
+          <div class="form">
+            <label>Persoonlijk token:</label>
+            <input id="discogs-token" type="password" class="grow" placeholder="discogs.com → Settings → Developers → Generate token">
+          </div>
+        </fieldset>
+        <fieldset>
           <legend>Scannen zonder rip</legend>
           <div class="form">
             <label>Scanarchief (scans zonder rip):</label>
@@ -207,7 +216,9 @@
   <script src="steps.js"></script>
   <script src="ocr/ort.wasm.min.js"></script>
   <script src="paddle.js"></script>
+  <script src="knowledge.js"></script>
   <script src="derive.js"></script>
   <script src="readpage.js"></script>
+  <script src="discogs.js"></script>
 </body>
 </html>

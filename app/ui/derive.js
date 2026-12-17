@@ -112,6 +112,27 @@ function deriveRows(info, add) {
     add("period", `opname of eerste uitgave ${y}; deze cd is van ${Math.max(y, 1982)} of later`, "–", how(`℗/© ${y}`, true));
   }
   if (vals("mastering_sid").length || vals("mould_sid").length) add("period", "gemaakt in 1993 of later (SID-codes bestaan sinds 1993-1994)", "–", how("IFPI SID-code", true));
+  // SID-codes → perserij en mastering (musik-sammler.de / redump; waarschijnlijk: codes kunnen
+  // bij een overname meegaan naar een nieuwe eigenaar).
+  const place = (h) => [h[1] || "onbekende perserij", h[2], h[3]].filter(Boolean).join(", ");
+  for (const v of vals("mould_sid")) {
+    const h = sidMould(v);
+    if (h && (h[1] || h[3])) add("plant_name", `geperst bij ${place(h)}`, "–", how(`mould-SID ${v}`, false));
+  }
+  for (const v of vals("mastering_sid")) {
+    const h = sidMastering(v);
+    if (h) add("mastering_name", `glasmaster gemaakt bij ${[h[2] || "onbekend", h[3], h[4]].filter(Boolean).join(", ")}`, "–", how(`mastering-SID ${v}`, false));
+  }
+  // Labelcode → label (GVL-register; een code kan na overname meerdere namen hebben).
+  for (const v of vals("label_code")) {
+    const name = lcLabel(v);
+    if (name) add("label", name, "–", how(`labelcode ${v}`, true));
+  }
+  // Cd-agentuur in de tekst: die laat persen, is zelf geen perserij.
+  for (const v of [...vals("plant"), ...vals("company"), ...vals("other")]) {
+    const a = CD_AGENCIES.find((n) => v.toLowerCase().includes(n.toLowerCase()));
+    if (a) add("plant_name", `${a} is een cd-agentuur (laat persen bij een fabriek)`, "–", how(`"${v}"`, true));
+  }
   // AAD / ADD / DDD.
   for (const v of vals("sparscode")) if (SPARS[v]) add("sparscode", `${v}: ${SPARS[v]}`, "–", how(v, true));
 }

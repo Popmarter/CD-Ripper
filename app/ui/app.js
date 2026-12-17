@@ -3,7 +3,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
-let settings = { image_dir: "", tracks_dir: "", drive: "", scan_archive_dir: "", scanner_id: "", scan_dpi: 1200, scan_area_mm: 130 };
+let settings = { image_dir: "", tracks_dir: "", drive: "", scan_archive_dir: "", scanner_id: "", scan_dpi: 1200, scan_area_mm: 130, discogs_token: "" };
 let disc = null; // ingelezen cd
 let lastResult = null; // laatste rip
 let ripping = false;
@@ -84,6 +84,7 @@ function openSettings() {
     (settings.scanner_id ? `<option value="${esc(settings.scanner_id)}" selected>${esc(settings.scanner_name || settings.scanner_id)}</option>` : "");
   $("scan-dpi").value = String(settings.scan_dpi || 1200);
   $("scan-area").value = settings.scan_area_mm || 130;
+  $("discogs-token").value = settings.discogs_token || "";
   $("settings-error").classList.add("hidden");
   $("settings").classList.remove("hidden");
 }
@@ -121,6 +122,7 @@ $("btn-settings-save").onclick = async () => {
   settings.scanner_name = $("scanner-id").selectedOptions[0] ? $("scanner-id").selectedOptions[0].textContent : "";
   settings.scan_dpi = Number($("scan-dpi").value) || 1200;
   settings.scan_area_mm = Number($("scan-area").value) || 130;
+  settings.discogs_token = $("discogs-token").value.trim();
   settings.drive = $("drive").value;
   await invoke("save_settings", { settings });
   $("settings").classList.add("hidden");

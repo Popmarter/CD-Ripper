@@ -30,6 +30,8 @@ struct Settings {
     /// Resolutie en grootte (vierkant rond de gevonden cd) van een scan.
     scan_dpi: u32,
     scan_area_mm: f64,
+    /// Persoonlijk Discogs-token (alleen voor "Zoek op Discogs").
+    discogs_token: String,
 }
 
 /// Eén ripproces: een album van één of meer cd's.
@@ -397,6 +399,29 @@ async fn open_folder(app: AppHandle, path: String) -> Res<()> {
     app.opener().open_path(path, None::<&str>).map_err(|e| e.to_string())
 }
 
+/// Opent een Discogs-pagina in de standaardbrowser (alleen https://www.discogs.com/).
+#[tauri::command]
+async fn open_url(app: AppHandle, url: String) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    if !url.starts_with("https://www.discogs.com/") {
+        return Err("alleen Discogs-pagina's".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Eén GET op de Discogs-API met het token uit Instellingen. Alleen paden op api.discogs.com.
+#[tauri::command]
+async fn discogs_get(app: AppHandle, path: String) -> Res<serde_json::Value> {
+    let token = load_settings(&app).discogs_token;
+    if token.trim().is_empty() {
+        return Err("Vul eerst je Discogs-token in bij Instellingen.".into());
+    }
+    if !path.starts_with('/') {
+        return Err("ongeldig Discogs-pad".into());
+    }
+    blocking(move || cdrip::discogs::Client::new(&token).get(&path)).await
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> Res<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?.map_err(err)
 }
@@ -654,6 +679,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            discogs_get,
+            open_url,
             get_settings,
             save_settings,
             drives,

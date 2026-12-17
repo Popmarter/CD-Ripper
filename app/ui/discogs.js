@@ -1,0 +1,187 @@
+// "Zoek op Discogs": zoekt met wat in de tabel staat de best passende Discogs-uitgave(n).
+// Werkwijze (Bas): eerst met de labelgegevens zoeken en verkeerde uitgaven uitsluiten,
+// daarna kiest de ringtekst (matrix, SID-codes) tussen de overgebleven versies.
+// Alleen vergelijken met echte Discogs-gegevens; niets verzinnen.
+
+const dgNorm = (s) => String(s || "").toUpperCase().replace(/O/g, "0").replace(/[IL|]/g, "1").replace(/[^A-Z0-9]/g, "");
+const dgDigits = (s) => String(s || "").replace(/\D/g, "");
+
+/** Gelijkenis 0..1 (Levenshtein op genormaliseerde tekst; deel-tekst telt mee). */
+function dgSim(a, b) {
+  a = dgNorm(a); b = dgNorm(b);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length >= 6 && b.includes(a)) return 0.95;
+  if (b.length >= 6 && a.includes(b)) return 0.9;
+  const m = a.length, n = b.length;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return 1 - prev[n] / Math.max(m, n);
+}
+
+async function dgGet(path) {
+  return await invoke("discogs_get", { path });
+}
+
+function dgQuery(params) {
+  const q = Object.entries(params).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+  return `/database/search?type=release&format=CD&per_page=50&${q}`;
+}
+
+const DG_COUNTRY = { Nederland: "Netherlands", Duitsland: "Germany", "Verenigd Koninkrijk": "UK", "Verenigde Staten": "US", Frankrijk: "France", Oostenrijk: "Austria", Italië: "Italy", Spanje: "Spain", Japan: "Japan", Canada: "Canada", België: "Belgium", Zweden: "Sweden", Australië: "Australia", Zwitserland: "Switzerland", Denemarken: "Denmark", Noorwegen: "Norway", Ierland: "Ireland", Portugal: "Portugal", Brazilië: "Brazil", Mexico: "Mexico", Taiwan: "Taiwan", Hongkong: "Hong Kong", Griekenland: "Greece", Tsjechië: "Czech Republic", Polen: "Poland", Hongarije: "Hungary" };
+const DG_MADE_IN = { AUSTRIA: "Austria", GERMANY: "Germany", HOLLAND: "Netherlands", NETHERLANDS: "Netherlands", "THE NETHERLANDS": "Netherlands", UK: "UK", ENGLAND: "UK", "GREAT BRITAIN": "UK", USA: "US", "U.S.A.": "US", FRANCE: "France", JAPAN: "Japan", ITALY: "Italy", SPAIN: "Spain", CANADA: "Canada", "W. GERMANY": "Germany", "WEST GERMANY": "Germany", EU: "Europe", "E.U.": "Europe", BELGIUM: "Belgium", SWEDEN: "Sweden", AUSTRALIA: "Australia" };
+
+/** Wat de tabel weet, in een vorm om mee te zoeken en te vergelijken. */
+function dgEvidence(info) {
+  const vals = (f, onlyRead) => info.rows.filter((r) => r.field === f && (!onlyRead || !String(r.how).startsWith("afgeleid"))).map((r) => r.value);
+  const countries = new Set();
+  for (const v of vals("made_in")) {
+    const k = v.toUpperCase().replace(/^MADE IN\s+/, "").replace(/[^A-Z. ]/g, "").trim();
+    if (DG_MADE_IN[k]) countries.add(DG_MADE_IN[k]);
+  }
+  for (const v of vals("market")) {
+    const land = v.split(" (")[0];
+    if (DG_COUNTRY[land]) countries.add(DG_COUNTRY[land]);
+  }
+  const tracks = vals("tracks").length;
+  return {
+    artist: vals("artist", true)[0] || "",
+    title: vals("title", true)[0] || "",
+    labels: [...new Set(vals("label"))],
+    catnos: vals("catno", true),
+    barcodes: vals("barcode", true).map(dgDigits).filter((d) => d.length >= 12),
+    lcs: vals("label_code", true).map(dgDigits).filter(Boolean).map((d) => String(Number(d))),
+    matrix: vals("matrix", true).filter((v) => dgNorm(v).length >= 5),
+    sids: [...vals("mastering_sid", true), ...vals("mould_sid", true)],
+    plants: [...vals("plant", true), ...vals("other", true)].filter((v) => dgNorm(v).length >= 3),
+    countries: [...countries],
+    tracks,
+  };
+}
+
+const DG_EUROPE = new Set(["Europe", "Austria", "Germany", "Netherlands", "UK", "France", "Italy", "Spain", "Belgium", "Sweden", "Switzerland", "Denmark", "Norway", "Ireland", "Portugal", "Greece", "Czech Republic", "Poland", "Hungary"]);
+
+/** Score van één uitgave: [punten, max, redenen, uitgesloten]. */
+function dgScore(rel, ev) {
+  const ids = rel.identifiers || [];
+  const idv = (re) => ids.filter((i) => re.test(i.type || "")).map((i) => i.value || "");
+  const reasons = [];
+  let pts = 0, max = 0, out = null;
+  const field = (w, got, why) => { max += w; pts += w * got; if (got > 0) reasons.push(why); };
+
+  // 1. Labelgegevens: zoeken én uitsluiten.
+  const relCatnos = (rel.labels || []).map((l) => l.catno || "").filter((c) => c && !/none/i.test(c));
+  if (ev.catnos.length && relCatnos.length) {
+    const best = Math.max(...ev.catnos.flatMap((a) => relCatnos.map((b) => dgSim(a, b))));
+    field(2, best >= 0.99 ? 1 : best >= 0.85 ? 0.6 : 0, `catalogusnummer ${relCatnos[0]}`);
+    if (best < 0.6) out = `ander catalogusnummer (${relCatnos.join(", ")})`;
+  }
+  const relBarcodes = idv(/barcode/i).map(dgDigits).filter((d) => d.length >= 12);
+  if (ev.barcodes.length && relBarcodes.length) {
+    const hit = ev.barcodes.some((b) => relBarcodes.some((r) => r.replace(/^0/, "") === b.replace(/^0/, "")));
+    field(3, hit ? 1 : 0, "barcode");
+    if (!hit) out = out || "andere barcode";
+  }
+  const relLabels = (rel.labels || []).map((l) => (l.name || "").replace(/\s*\(\d+\)$/, ""));
+  if (ev.labels.length && relLabels.length) {
+    const hit = ev.labels.some((a) => relLabels.some((b) => a.toLowerCase().split(/\s*\/\s*/).some((p) => p.length > 2 && b.toLowerCase().includes(p))));
+    field(1, hit ? 1 : 0, `label ${relLabels[0]}`);
+  }
+  const relLc = idv(/label code/i).map(dgDigits).filter(Boolean).map((d) => String(Number(d)));
+  if (ev.lcs.length && relLc.length) field(1, ev.lcs.some((l) => relLc.includes(l)) ? 1 : 0, "labelcode");
+  if (ev.countries.length && rel.country) field(1, ev.countries.some((c) => rel.country.includes(c) || (/Europe/.test(rel.country) && DG_EUROPE.has(c))) ? 1 : 0, `land ${rel.country}`);
+  if (ev.artist) field(1, (rel.artists_sort || "").toLowerCase().includes(ev.artist.toLowerCase().slice(0, 12)) || dgSim(ev.artist, rel.artists_sort) >= 0.7 ? 1 : 0, "artiest");
+  if (ev.title) field(1, dgSim(ev.title, rel.title) >= 0.7 || (rel.title || "").toLowerCase().includes(ev.title.toLowerCase()) ? 1 : 0, "titel");
+  if (ev.tracks && rel.tracklist) field(0.5, rel.tracklist.filter((t) => t.type_ === "track").length === ev.tracks ? 1 : 0, "aantal tracks");
+
+  // 2. Ringtekst tegen identifiers, Notes en Companies.
+  const relMatrix = idv(/matrix|runout/i);
+  if (ev.matrix.length && relMatrix.length) {
+    const best = Math.max(...ev.matrix.flatMap((a) => relMatrix.map((b) => dgSim(a, b))));
+    field(4, best >= 0.95 ? 1 : best >= 0.8 ? 0.6 : best >= 0.65 ? 0.25 : 0, `matrix ${relMatrix[0]}`);
+  }
+  const relSids = idv(/SID/i);
+  if (ev.sids.length && relSids.length) field(1, ev.sids.some((a) => relSids.some((b) => dgNorm(a) === dgNorm(b))) ? 1 : 0, "SID-code");
+  const relText = [(rel.notes || ""), ...(rel.companies || []).map((c) => `${c.entity_type_name || ""} ${c.name || ""}`), ...relMatrix].join(" ").toUpperCase();
+  if (ev.plants.length && relText.trim()) {
+    const words = ev.plants.flatMap((p) => p.toUpperCase().split(/[^A-Z0-9]+/)).filter((w) => w.length >= 3 && !/^(MADE|IN|BY|THE|AND|CD|DISC)$/.test(w));
+    if (words.length) field(0.5, words.some((w) => relText.includes(w)) ? 1 : 0, "tekst in notes/companies");
+  }
+  return { pct: max ? Math.round((100 * pts) / max) : 0, reasons, out };
+}
+
+async function searchDiscogs(info, progress) {
+  const ev = dgEvidence(info);
+  const queries = [];
+  for (const b of ev.barcodes) queries.push(["barcode", { barcode: b }]);
+  for (const c of ev.catnos) queries.push(["catalogusnummer", { catno: c, label: ev.labels[0] || "" }], ["catalogusnummer", { catno: c }]);
+  for (const m of ev.matrix.slice(0, 3)) queries.push(["matrix", { barcode: m }]);
+  if (ev.artist && ev.title) queries.push(["artiest en titel", { artist: ev.artist, release_title: ev.title }]);
+  if (!queries.length) throw new Error("Er staat te weinig in de tabel om mee te zoeken (geen barcode, catalogusnummer, matrix of artiest en titel).");
+
+  const found = new Map();
+  let qi = 0;
+  for (const [why, params] of queries) {
+    progress(`Zoeken op ${why} (${++qi}/${queries.length})…`);
+    try {
+      const r = await dgGet(dgQuery(params));
+      for (const x of r.results || []) if (!found.has(x.id)) found.set(x.id, why);
+    } catch (e) {
+      if (/token/i.test(String(e))) throw e;
+    }
+    if (found.size >= 40) break;
+  }
+  if (!found.size) return { ev, list: [] };
+  const ids = [...found.keys()].slice(0, 25);
+  const list = [];
+  let n = 0;
+  for (const id of ids) {
+    progress(`Uitgave ${++n} van ${ids.length} bekijken…`);
+    try {
+      const rel = await dgGet(`/releases/${id}`);
+      const s = dgScore(rel, ev);
+      list.push({ id, url: rel.uri || `https://www.discogs.com/release/${id}`, title: `${rel.artists_sort || ""} – ${rel.title || ""}`, country: rel.country || "", year: rel.year || "", catno: ((rel.labels || [])[0] || {}).catno || "", label: ((rel.labels || [])[0] || {}).name || "", ...s, via: found.get(id) });
+    } catch (e) {
+      if (/token/i.test(String(e))) throw e;
+    }
+  }
+  list.sort((a, b) => (!!a.out - !!b.out) || b.pct - a.pct);
+  return { ev, list };
+}
+
+function renderDiscogs(res) {
+  const box = $("discogs-results");
+  if (!res) { box.innerHTML = ""; return; }
+  if (!res.list.length) { box.innerHTML = `<div class="muted">Niets gevonden op Discogs met deze gegevens.</div>`; return; }
+  const ok = res.list.filter((r) => !r.out);
+  const top = ok.length ? ok[0].pct : 0;
+  const best = ok.filter((r) => r.pct >= top - 10 && r.pct > 0);
+  const rest = res.list.filter((r) => !best.includes(r));
+  const row = (r) => `<tr><td><a href="#" data-url="${esc(r.url)}">${esc(r.title)}</a></td><td>${esc(r.label)} ${esc(r.catno)}</td><td>${esc(r.country)} ${esc(String(r.year || ""))}</td><td>${r.out ? "uitgesloten" : r.pct + "%"}</td><td class="muted">${esc(r.out || r.reasons.join(", "))}</td></tr>`;
+  const head = `<tr><th>Discogs-pagina</th><th>Label / cat.nr.</th><th>Land / jaar</th><th style="width:90px">Past</th><th>Waarom</th></tr>`;
+  const sure = best.length === 1 ? "Eén uitgave past het best." : `${best.length} uitgaven passen even goed; kijk op de pagina's welke het is.`;
+  box.innerHTML = `<div style="margin:6px 0"><b>${esc(sure)}</b></div><table>${head}${best.map(row).join("")}</table>` +
+    (rest.length ? `<details style="margin-top:6px"><summary>${rest.length} andere kandidaten</summary><table>${head}${rest.map(row).join("")}</table></details>` : "");
+  box.querySelectorAll("a[data-url]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); invoke("open_url", { url: a.dataset.url }); }));
+}
+
+$("read-discogs").onclick = async () => {
+  const info = readInfo[readShown];
+  if (!info || !info.rows.length) return;
+  const btn = $("read-discogs");
+  btn.disabled = true;
+  $("discogs-results").innerHTML = `<div class="muted" id="discogs-progress">Zoeken…</div>`;
+  try {
+    const res = await searchDiscogs(info, (t) => { const p = $("discogs-progress"); if (p) p.textContent = t; });
+    info.discogs = res;
+    renderDiscogs(res);
+  } catch (e) {
+    $("discogs-results").innerHTML = `<div class="err">${esc(String(e.message || e))}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+};
