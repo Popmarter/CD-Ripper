@@ -116,11 +116,14 @@ async function readRing(path) {
   for (const set of sets) {
     for (const l of (set.each || []).slice(0, 10)) {
       let best = null;
-      for (const img of [l.plain, l.turned, l.mirrored, await flipV(l.plain)]) {
-        const r = await Paddle.read(img);
+      const imgs = [l.plain, l.turned, l.mirrored, await flipV(l.plain)];
+      for (let o = 0; o < imgs.length; o++) {
+        const r = await Paddle.read(imgs[o]);
         const text = latin(r.text);
-        if (key(text).length < 3) continue;
-        if (!best || r.conf > best.conf) best = { text, conf: r.conf };
+        // Korte stukjes ("12", "B9") alleen als er een cijfer in staat.
+        if (key(text).length < 3 && !(key(text).length === 2 && /\d/.test(text))) continue;
+        // Gedraaid of gespiegeld gelezen: de tekst loopt dan tegen de richting van de ring in.
+        if (!best || r.conf > best.conf) best = { text, conf: r.conf, back: o === 1 || o === 2 };
       }
       if (best && best.conf >= 0.5) out.push({ ...best, r: l.r, deg: l.deg, span: l.span });
     }
@@ -134,7 +137,39 @@ async function readRing(path) {
   };
   const kept = [];
   for (const r of out.sort((a, b) => b.conf - a.conf)) if (!kept.some((k) => overlap(k, r))) kept.push(r);
-  return kept;
+  return joinRing(kept);
+}
+
+/** Stukken op dezelfde ring (zelfde afstand tot het midden) horen bij één regel, hoe groot
+ *  het gat ertussen ook is: "CDEPC-463390", "12" en "B9" worden "CDEPC-463390 12 B9".
+ *  Ze zijn dan nooit losse codes van elders op de cd. IFPI-codes blijven apart, dat zijn
+ *  eigen codes. Volgorde: rond de ring in leesrichting, beginnend na het grootste gat. */
+function joinRing(pieces) {
+  // IFPI-codes en perserijtekst ("MASTERED BY DADC AUSTRIA", ook verlezen) zijn eigen regels.
+  const ifpi = (p) => /IFPI/i.test(p.text) || classifyRing(p.text) === "plant" || /TERED|MASTER|MANUFACT|PRESSED|MADE\s?IN|AUSTR|GERMAN|HOLLAND|ENGLAND|FRANCE/i.test(p.text);
+  const out = pieces.filter((p) => ifpi(p) || p.deg == null);
+  const rest = pieces.filter((p) => !ifpi(p) && p.deg != null).sort((a, b) => a.r - b.r);
+  const groups = [];
+  for (const p of rest) {
+    const g = groups.find((g) => Math.abs(g.r - p.r) <= 1.2);
+    if (g) { g.items.push(p); g.r = g.items.reduce((a, x) => a + x.r, 0) / g.items.length; } else groups.push({ r: p.r, items: [p] });
+  }
+  for (const g of groups) {
+    if (g.items.length === 1) { out.push(g.items[0]); continue; }
+    const mid = (p) => (p.deg + p.span / 2) % 360;
+    const back = g.items.filter((p) => p.back).length > g.items.length / 2;
+    const items = [...g.items].sort((a, b) => (back ? mid(b) - mid(a) : mid(a) - mid(b)));
+    // Begin na het grootste gat rond de ring.
+    let gapAt = 0, gapMax = -1;
+    for (let i = 0; i < items.length; i++) {
+      const a = mid(items[i]), b = mid(items[(i + 1) % items.length]);
+      const gap = (((back ? a - b : b - a) % 360) + 360) % 360 || 360;
+      if (gap > gapMax) { gapMax = gap; gapAt = (i + 1) % items.length; }
+    }
+    const ordered = [...items.slice(gapAt), ...items.slice(0, gapAt)];
+    out.push({ text: ordered.map((p) => p.text).join(" "), conf: Math.min(...ordered.map((p) => p.conf)), r: g.r, pieces: ordered.map((p) => p.text) });
+  }
+  return out;
 }
 
 /** Het label: de richting van de tekst bepalen (zonder AI), rechtop zetten en lezen; op
@@ -439,11 +474,11 @@ async function readScans(k) {
     { id: "ring", label: "Binnenring door het label heen lezen", secs: 25 },
     { id: "rim", label: "Tekst langs de rand van het label lezen", secs: 20 },
   ]);
-  const add = (field, value, side, how) => {
+  const add = (field, value, side, how, pieces) => {
     if (!value) return;
     const same = info.rows.find((r) => r.field === field && key(r.value) === key(value));
     if (same) { if (!same.sides.includes(side)) same.sides.push(side); return; }
-    info.rows.push({ field, value: clean(value), sides: [side], how });
+    info.rows.push({ field, value: clean(value), sides: [side], how, ...(pieces ? { pieces } : {}) });
   };
   try {
     readSteps.step("paddle");
@@ -466,10 +501,14 @@ async function readScans(k) {
     // Per regel alleen de beste lezing (de andere schaal of stand gaf vaak een verminkte).
     readSteps.step("play");
     const ring = [];
-    for (const r of await readRing(sp.play)) for (const part of splitRing(r.text)) ring.push({ text: part, conf: r.conf, side: "speelkant (binnenring)" });
+    for (const r of await readRing(sp.play)) { const parts = splitRing(r.text); for (const part of parts) ring.push({ text: part, conf: r.conf, side: "speelkant (binnenring)", pieces: parts.length === 1 ? r.pieces : null }); }
     readSteps.step("ring");
-    for (const r of await readRing(sp.label)) for (const part of splitRing(r.text)) ring.push({ text: part, conf: r.conf, side: "labelkant (binnenring)" });
-    for (const r of bestReadings(ring)) for (const side of r.sides) add(classifyRing(r.text), r.text, side, "scanner");
+    for (const r of await readRing(sp.label)) { const parts = splitRing(r.text); for (const part of parts) ring.push({ text: part, conf: r.conf, side: "labelkant (binnenring)", pieces: parts.length === 1 ? r.pieces : null }); }
+    for (const r of bestReadings(ring)) {
+      // Uit welke stukken op de ring deze regel bestaat ("CDEPC-463390 + 12 + B9").
+      const src = ring.find((x) => x.text === r.text && x.pieces && x.pieces.length > 1);
+      for (const side of r.sides) add(classifyRing(r.text), r.text, side, "scanner", src ? src.pieces.join(" + ") : "");
+    }
     renderRead();
     readSteps.step("rim");
     const rim = bestReadings((await readRim(sp.label)).map((r) => ({ ...r, side: "labelkant (rand)" })));
@@ -532,7 +571,7 @@ function renderRead(k = readShown) {
       continue;
     }
     const span = rows.length > 1 ? ` rowspan="${rows.length}"` : "";
-    rows.forEach((r, i) => html.push(`<tr><td>${i ? "" : esc(name)}</td>${i ? "" : mbCell(field).replace("<td", `<td${span}`)}<td class="mono">${esc(r.value)}</td><td>${esc(r.sides.join(", "))}</td><td>${esc(how[r.how] || r.how)}</td></tr>`));
+    rows.forEach((r, i) => html.push(`<tr><td>${i ? "" : esc(name)}</td>${i ? "" : mbCell(field).replace("<td", `<td${span}`)}<td class="mono">${esc(r.value)}${r.pieces ? `<br><span class="muted">stukken op dezelfde ring: ${esc(r.pieces)}</span>` : ""}</td><td>${esc(r.sides.join(", "))}</td><td>${esc(how[r.how] || r.how)}</td></tr>`));
   }
   $("read-rows").innerHTML = html.join("");
 }
