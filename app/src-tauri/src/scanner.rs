@@ -90,10 +90,11 @@ try {
   if ($img -eq $null) { $img = $item.Transfer() }
   Note 'opslaan'
   if (Test-Path $OutFile) { Remove-Item $OutFile -Force }
-  if ([string]$img.FormatID -eq $jpeg) {
+  $png = $OutFile.ToLower().EndsWith('.png')
+  if ([string]$img.FormatID -eq $jpeg -and -not $png) {
     $img.SaveFile($OutFile)
   } else {
-    # Ander formaat (meestal BMP): via .NET naar JPEG omzetten.
+    # Ander formaat (meestal BMP): via .NET omzetten naar PNG (verliesvrij) of JPEG.
     $tmp = $OutFile + '.raw'
     if (Test-Path $tmp) { Remove-Item $tmp -Force }
     $img.SaveFile($tmp)
@@ -103,7 +104,8 @@ try {
       $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
       $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
       $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]95)
-      $bmp.Save($OutFile, $codec, $ep)
+      if ($png) { $bmp.Save($OutFile, [System.Drawing.Imaging.ImageFormat]::Png) }
+      else { $bmp.Save($OutFile, $codec, $ep) }
       # Het onbewerkte origineel verliesvrij bewaren (voor het archief).
       if ($OrigFile -ne '') { $bmp.Save($OrigFile, [System.Drawing.Imaging.ImageFormat]::Png) }
     } finally { $bmp.Dispose() }
@@ -257,7 +259,7 @@ pub struct Region {
     pub h: f64,
 }
 
-/// Scant naar `out` (JPEG): het gebied `region`, of zonder gebied de hele glasplaat.
+/// Scant naar `out` (PNG of JPEG, naar de extensie): het gebied `region`, of zonder gebied de hele glasplaat.
 /// Met `keep_original` komt ernaast ook het onbewerkte origineel als `<naam>.orig.png`.
 pub fn scan(device: &str, dpi: u32, region: Option<Region>, out: &Path, keep_original: bool) -> Res<ScanResult> {
     if let Some(dir) = out.parent() {

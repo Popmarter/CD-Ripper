@@ -931,8 +931,9 @@ fn scan_project(state: State<'_, AppState>) -> Option<ScanProject> {
         .enumerate()
         .map(|(i, d)| {
             let dir = scans_dir(d);
-            let file = |n: &str| Some(dir.join(n)).filter(|f| f.is_file());
-            ScanDisc { disc: i as u32 + 1, image_dir: d.image_dir.clone(), play: file("speelkant.jpg"), label: file("labelkant.jpg") }
+            // Eén bestand per kant: PNG (vanaf 0.9.8), oudere scans nog JPEG.
+            let file = |n: &str| ["png", "jpg"].iter().map(|e| dir.join(format!("{n}.{e}"))).find(|f| f.is_file());
+            ScanDisc { disc: i as u32 + 1, image_dir: d.image_dir.clone(), play: file("speelkant"), label: file("labelkant") }
         })
         .collect();
     Some(ScanProject { id: p.id.clone(), discs: p.discs, ripped_all: p.done(), list })
@@ -945,7 +946,7 @@ fn project_disc(state: &AppState, disc: u32) -> Res<RippedDisc> {
 }
 
 fn scan_name() -> String {
-    format!("scan-{}.jpg", chrono::Local::now().format("%H%M%S%3f"))
+    format!("scan-{}.png", chrono::Local::now().format("%H%M%S%3f"))
 }
 
 #[tauri::command]
@@ -975,7 +976,7 @@ async fn scan_now(
     } else {
         (s.scan_dpi, region, scans_dir(&d).join(scan_name()))
     };
-    tauri::async_runtime::spawn_blocking(move || scanner::scan(&s.scanner_id, dpi, region, &out, !preview))
+    tauri::async_runtime::spawn_blocking(move || scanner::scan(&s.scanner_id, dpi, region, &out, false))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -991,7 +992,7 @@ async fn scan_import(state: State<'_, AppState>, disc: u32, source: String) -> R
     if !["jpg", "jpeg", "png"].contains(&ext.as_str()) {
         return Err("Kies een JPEG- of PNG-bestand.".into());
     }
-    let out = scans_dir(&d).join(scan_name().replace(".jpg", &format!(".{ext}")));
+    let out = scans_dir(&d).join(scan_name().replace(".png", &format!(".{ext}")));
     std::fs::create_dir_all(scans_dir(&d)).map_err(|e| e.to_string())?;
     std::fs::copy(&src, &out).map_err(|e| e.to_string())?;
     Ok(scanner::ScanResult { path: out.display().to_string(), dpi: 0 })
@@ -1018,7 +1019,7 @@ async fn scan_read(state: State<'_, AppState>, path: String) -> Res<tauri::ipc::
 }
 
 /// Legt vast welke scan de speelkant en welke de labelkant is
-/// (speelkant.jpg / labelkant.jpg in de map Scans van de cd).
+/// (speelkant.png / labelkant.png in de map Scans van de cd; één bestand per kant).
 #[tauri::command]
 async fn scan_assign(state: State<'_, AppState>, disc: u32, play: Option<String>, label: Option<String>) -> Res<()> {
     let d = project_disc(&state, disc)?;
@@ -1029,35 +1030,62 @@ async fn scan_assign(state: State<'_, AppState>, disc: u32, play: Option<String>
         let Some(src) = src else { continue };
         let src = PathBuf::from(src);
         check_scan_path(&state, &src)?;
-        let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "jpg".into());
+        let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "png".into());
         let ext = if ext == "jpeg" { "jpg".to_string() } else { ext };
         let tmp = dir.join(format!(".{name}.tmp"));
         std::fs::rename(&src, &tmp).map_err(|e| e.to_string())?;
-        // Het onbewerkte origineel (verliesvrij) gaat mee als <kant>-origineel.png.
-        // Nieuwe scan: <naam>.orig.png; bij "Wissel kanten": het bestaande <kant>-origineel.png.
-        let stem = src.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-        let orig = if stem == "speelkant" || stem == "labelkant" {
-            dir.join(format!("{stem}-origineel.png"))
-        } else {
-            src.with_extension("orig.png")
-        };
-        let orig_tmp = orig.is_file().then(|| dir.join(format!(".{name}-orig.tmp")));
-        if let Some(t) = &orig_tmp {
-            std::fs::rename(&orig, t).map_err(|e| e.to_string())?;
-        }
-        moves.push((tmp, dir.join(format!("{name}.{ext}")), orig_tmp, dir.join(format!("{name}-origineel.png"))));
+        moves.push((tmp, dir.join(format!("{name}.{ext}"))));
     }
-    for (tmp, target, orig_tmp, orig_target) in moves {
+    for (tmp, target) in moves {
         for old in ["jpg", "png"] {
             let _ = std::fs::remove_file(target.with_extension(old));
         }
-        std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&orig_target);
-        if let Some(t) = orig_tmp {
-            std::fs::rename(&t, &orig_target).map_err(|e| e.to_string())?;
+        // Geen tweede afbeelding meer: een oud origineel van vóór 0.9.8 gaat weg.
+        if let Some(stem) = target.file_stem() {
+            let _ = std::fs::remove_file(dir.join(format!("{}-origineel.png", stem.to_string_lossy())));
         }
+        std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Overschrijft een scan met een bewerkte versie (PNG-bytes als ruwe body; het pad in
+/// de kop x-path). Gebruikt om het label rechtgezet op te slaan. Geeft het nieuwe pad.
+#[tauri::command]
+async fn scan_write(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Res<String> {
+    let path = request.headers().get("x-path").and_then(|v| v.to_str().ok()).ok_or("pad ontbreekt")?;
+    let path = PathBuf::from(urlencoding_decode(path));
+    check_scan_path(&state, &path)?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("geen afbeelding".into()) };
+    if !bytes.starts_with(b"\x89PNG") {
+        return Err("geen PNG".into());
+    }
+    let out = path.with_extension("png");
+    let tmp = path.with_extension("png.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
+    if out != path {
+        let _ = std::fs::remove_file(&path);
+    }
+    Ok(out.display().to_string())
+}
+
+fn urlencoding_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 // ---------------------------------------------------------------- Matrix Reader
@@ -1238,6 +1266,7 @@ fn main() {
             scan_import,
             scan_read,
             scan_assign,
+            scan_write,
             mx_rip_status,
             mx_link_rip,
             mx_archive,

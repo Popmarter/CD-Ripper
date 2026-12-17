@@ -293,12 +293,61 @@ async function readLabelPaddle(path) {
       im.close();
       const all = (await Paddle.readAll(c)).filter((x) => x.conf >= 0.5 && norm(x.text).length >= 2 && !looksInvented(x.text));
       const score = all.reduce((a, x) => a + x.conf * norm(x.text).length, 0);
-      if (!best || score > best.score) best = { score, lines: all };
+      if (!best || score > best.score) best = { score, lines: all, rot };
     }
   } finally {
     d.bmp.close();
   }
-  return best ? best.lines : [];
+  const lines = best ? best.lines : [];
+  lines.rot = best ? best.rot : 0;
+  return lines;
+}
+
+/** PNG zonder pHYs (canvas.toBlob) krijgt de resolutie terug, anders weet de app bij
+ *  het opnieuw lezen niet hoeveel pixels een millimeter is. */
+function pngWithDpi(b, dpi) {
+  const crcTable = pngWithDpi.t || (pngWithDpi.t = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  }));
+  const ppm = Math.round(dpi / 0.0254);
+  const chunk = new Uint8Array(21);
+  const dv = new DataView(chunk.buffer);
+  dv.setUint32(0, 9);
+  chunk.set([0x70, 0x48, 0x59, 0x73], 4); // "pHYs"
+  dv.setUint32(8, ppm); dv.setUint32(12, ppm); chunk[16] = 1;
+  let c = 0xFFFFFFFF;
+  for (let i = 4; i < 17; i++) c = crcTable[(c ^ chunk[i]) & 0xFF] ^ (c >>> 8);
+  dv.setUint32(17, (c ^ 0xFFFFFFFF) >>> 0);
+  const at = 8 + 25; // na de handtekening en IHDR
+  const out = new Uint8Array(b.length + 21);
+  out.set(b.subarray(0, at)); out.set(chunk, at); out.set(b.subarray(at), at + 21);
+  return out;
+}
+
+/** Zet de labelscan zelf recht (geen tweede bestand): draait de volle scan om het
+ *  midden van de cd en overschrijft het bestand verliesvrij als PNG. Geeft het pad. */
+async function saveLabelUpright(path, rot) {
+  const r = ((rot % 360) + 360) % 360;
+  if (Math.min(r, 360 - r) < 0.5) return path;
+  const { bytes, bmp } = await loadScan(path);
+  try {
+    const dpi = readDpi(bytes) || settings.scan_dpi || 1200;
+    const { x, y } = singleDisc(bmp, dpi / 25.4);
+    const c = document.createElement("canvas"); c.width = bmp.width; c.height = bmp.height;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.imageSmoothingQuality = "high";
+    ctx.translate(x, y); ctx.rotate(r * Math.PI / 180); ctx.translate(-x, -y);
+    ctx.drawImage(bmp, 0, 0);
+    const blob = await new Promise((ok) => c.toBlob(ok, "image/png"));
+    c.width = c.height = 0;
+    const png = pngWithDpi(new Uint8Array(await blob.arrayBuffer()), dpi);
+    return await invoke("scan_write", png, { headers: { "x-path": encodeURIComponent(path) } });
+  } finally {
+    bmp.close();
+  }
 }
 
 /** Wat PaddleOCR op het label las, als lezingen: alleen herkenbare vormen (catalogusnummer,
@@ -803,6 +852,14 @@ async function identifyDisc(k) {
         labelPool.push(...allLines.map((x) => ({ text: x.text, from: `labelkant, PaddleOCR ${Math.round(x.conf * 100)}%` })));
         info.labelText = allLines.filter((x) => x.conf >= 0.8);
         log(`PaddleOCR labelkant: ${info.labelText.map((x) => x.text).join(" | ")}`);
+        // Het label rechtgezet opslaan in hetzelfde bestand (Bas: geen tweede afbeelding).
+        if (allLines.length && allLines.rot) {
+          try {
+            const np = await saveLabelUpright(sp.label, allLines.rot);
+            if (np !== sp.label) sp.label = np;
+            log(`Labelkant rechtgezet opgeslagen (${(((allLines.rot % 360) + 360) % 360).toFixed(1)}°).`);
+          } catch (e) { log(`Labelkant rechtzetten lukte niet: ${e.message || e}`); }
+        }
       } catch (e) {
         info.labelText = [];
         log(`PaddleOCR labelkant werkte niet: ${e.message || e}`);
