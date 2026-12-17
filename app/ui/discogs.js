@@ -58,12 +58,42 @@ function dgEvidence(info) {
     matrix: vals("matrix", true).filter((v) => dgNorm(v).length >= 5),
     sids: [...vals("mastering_sid", true), ...vals("mould_sid", true)],
     plants: [...vals("plant", true), ...vals("other", true)].filter((v) => dgNorm(v).length >= 3),
+    // Perserijnamen in de ring en op het label, plus wat de SID-codes zeggen.
+    plantNames: [...new Set(dgPlantsIn([...vals("plant"), ...vals("other", true), ...vals("matrix", true), ...vals("plant_name")].join(" | ")))],
     countries: [...countries],
     tracks,
   };
 }
 
 const DG_EUROPE = new Set(["Europe", "Austria", "Germany", "Netherlands", "UK", "France", "Italy", "Spain", "Belgium", "Sweden", "Switzerland", "Denmark", "Norway", "Ireland", "Portugal", "Greece", "Czech Republic", "Poland", "Hungary"]);
+
+/** Bekende perserijen en hoe hun naam op een cd of op Discogs staat. */
+const DG_PLANTS = [
+  ["PDO", /\bPDO\b|PHILIPS\s*(AND|&)?\s*DU\s*PONT/],
+  ["Nimbus", /\bNIMBUS\b/],
+  ["Sony DADC", /\bDADC\b|DIGITAL AUDIO DISC CORP/],
+  ["Sonopress", /\bSONOPRESS\b/],
+  ["Optimal Media", /\bOPTIMAL\b/],
+  ["Disctronics", /\bDISCTRONICS\b/],
+  ["MPO", /\bMPO\b/],
+  ["EMI Swindon", /\bEMI\s*SWINDON\b/],
+  ["EMI Uden", /\bEMI\s*UDEN\b/],
+  ["WEA Manufacturing", /\bWEA\s*(MANUFACTURING|MFG)\b|\bWME\b|WARNER MUSIC MANUFACTURING/],
+  ["Denon", /\bDENON\b|NIPPON COLUMBIA/],
+  ["JVC", /\bJVC\b|VICTOR COMPANY/],
+  ["Cinram", /\bCINRAM\b/],
+  ["Docdata", /\bDOCDATA\b/],
+  ["Technicolor", /\bTECHNICOLOR\b/],
+  ["Optimes", /\bOPTIMES\b/],
+  ["Dureco", /\bDURECO\b/],
+  ["ZYX", /\bZYX\b/],
+  ["MediaMotion", /\bMEDIA\s*MOTION\b/],
+  ["Dupli-Color", /\bDUPLI\s*-?\s*COLOU?R\b/],
+  ["Record Industry", /\bRECORD INDUSTRY\b/],
+  ["MDS", /\bMDS\b/],
+  ["EDC", /\bEDC\b/],
+];
+const dgPlantsIn = (text) => { const t = String(text || "").toUpperCase(); return DG_PLANTS.filter(([, re]) => re.test(t)).map(([n]) => n); };
 
 /** Score van één uitgave: [punten, max, redenen, uitgesloten]. */
 function dgScore(rel, ev) {
@@ -110,12 +140,19 @@ function dgScore(rel, ev) {
   }
   const relSids = idv(/SID/i);
   if (ev.sids.length && relSids.length) field(1, ev.sids.some((a) => relSids.some((b) => dgNorm(a) === dgNorm(b))) ? 1 : 0, "SID-code");
-  const relText = [(rel.notes || ""), ...(rel.companies || []).map((c) => `${c.entity_type_name || ""} ${c.name || ""}`), ...relMatrix].join(" ").toUpperCase();
-  if (ev.plants.length && relText.trim()) {
+  const relText = [(rel.notes || ""), ...(rel.companies || []).map((c) => `${c.entity_type_name || ""} ${c.name || ""}`), ...ids.map((i) => `${i.type || ""} ${i.value || ""} ${i.description || ""}`)].join(" ").toUpperCase();
+  // Perserij: zwaar, want versies met hetzelfde catalogusnummer verschillen vaak alleen daarin.
+  const relPlants = dgPlantsIn(relText);
+  const ourPlants = ev.plantNames || [];
+  if (ourPlants.length && relPlants.length) {
+    const same = ourPlants.filter((p) => relPlants.includes(p));
+    field(2, same.length ? 1 : 0, same.length ? `perserij ${same.join(", ")}` : "");
+    if (!same.length) reasons.push(`andere perserij op Discogs: ${relPlants.join(", ")}`);
+  } else if (ev.plants.length && relText.trim()) {
     const words = ev.plants.flatMap((p) => p.toUpperCase().split(/[^A-Z0-9]+/)).filter((w) => w.length >= 3 && !/^(MADE|IN|BY|THE|AND|CD|DISC)$/.test(w));
     if (words.length) field(0.5, words.some((w) => relText.includes(w)) ? 1 : 0, "tekst in notes/companies");
   }
-  return { pct: max ? Math.round((100 * pts) / max) : 0, reasons, out };
+  return { pct: max ? Math.round((100 * pts) / max) : 0, reasons, out, plants: relPlants };
 }
 
 async function searchDiscogs(info, progress) {
@@ -157,6 +194,22 @@ async function searchDiscogs(info, progress) {
   return { ev, list };
 }
 
+/** Eén zin waarom #1 boven de naaste andere versie (zelfde catalogusnummer als die er is) staat. */
+function dgExplain(ok, ev) {
+  if (ok.length < 2) return "";
+  const a = ok[0];
+  const same = ok.slice(1).find((r) => dgNorm(r.catno) && dgNorm(r.catno) === dgNorm(a.catno)) || ok[1];
+  const name = `${same.label} ${same.catno}`.trim() + (same.country ? `, ${same.country}` : "");
+  const ours = (ev && ev.plantNames) || [];
+  const pa = (a.plants || []).filter((p) => ours.includes(p));
+  const pb = (same.plants || []).filter((p) => !ours.includes(p));
+  if (pa.length && pb.length && !(same.plants || []).some((p) => ours.includes(p)))
+    return `Het verschil met ${name} zit in de perserij: ${pa.join(", ")}, niet ${pb.join(", ")}.`;
+  const extra = a.reasons.filter((r) => !/^andere /.test(r) && !same.reasons.includes(r));
+  if (a.pct === same.pct || !extra.length) return `${name} past even goed (${same.pct}%); de gegevens van de cd maken geen verschil.`;
+  return `Het verschil met ${name} (${same.pct}%) zit in: ${extra.join(", ")}.`;
+}
+
 function renderDiscogs(res) {
   const box = $("discogs-results");
   if (!res) { box.innerHTML = ""; return; }
@@ -168,7 +221,8 @@ function renderDiscogs(res) {
   const row = (r) => `<tr><td><a href="#" data-url="${esc(r.url)}">${esc(r.title)}</a></td><td>${esc(r.label)} ${esc(r.catno)}</td><td>${esc(r.country)} ${esc(String(r.year || ""))}</td><td>${r.out ? "uitgesloten" : r.pct + "%"}</td><td class="muted">${esc(r.out || r.reasons.join(", "))}</td></tr>`;
   const head = `<tr><th>Discogs-pagina</th><th>Label / cat.nr.</th><th>Land / jaar</th><th style="width:90px">Past</th><th>Waarom</th></tr>`;
   const sure = best.length === 1 ? "Eén uitgave past het best." : `${best.length} uitgaven passen even goed; kijk op de pagina's welke het is.`;
-  box.innerHTML = `<div style="margin:6px 0"><b>${esc(sure)}</b></div><table>${head}${best.map(row).join("")}</table>` +
+  const why = dgExplain(ok, res.ev);
+  box.innerHTML = `<div style="margin:6px 0"><b>${esc(sure)}</b>${why ? `<br>${esc(why)}` : ""}</div><table>${head}${best.map(row).join("")}</table>` +
     (rest.length ? `<details style="margin-top:6px"><summary>${rest.length} andere kandidaten</summary><table>${head}${rest.map(row).join("")}</table></details>` : "");
   box.querySelectorAll("a[data-url]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); invoke("open_url", { url: a.dataset.url }); }));
 }
