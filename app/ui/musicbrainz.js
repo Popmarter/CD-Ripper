@@ -10,6 +10,16 @@ const MB_AREA = { XE: "Europa", XW: "Wereldwijd", DE: "Duitsland", NL: "Nederlan
 const mbSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mbLen = (ms) => (ms ? `${Math.floor(ms / 60000)}:${String(Math.round(ms / 1000) % 60).padStart(2, "0")}` : "");
 
+function mbDiscogsIds(rels, kind) {
+  const ids = [];
+  for (const r of rels || []) {
+    const url = (r.url && r.url.resource) || "";
+    const m = r.type === "discogs" && url.match(new RegExp(`discogs\\.com/(?:[^/]+/)?${kind}/(\\d+)`));
+    if (m && !ids.includes(Number(m[1]))) ids.push(Number(m[1]));
+  }
+  return ids;
+}
+
 /** Eén MB-uitgave in een vaste vorm; `discId` kiest het juiste schijfje bij meer-cd-uitgaven. */
 function mbRelease(rel, discId) {
   const media = rel.media || [];
@@ -31,12 +41,15 @@ function mbRelease(rel, discId) {
     media: media.length,
     tracks: tracks.map((t) => ({ n: t.position || t.number, title: t.title || (t.recording && t.recording.title) || "", len: t.length || (t.recording && t.recording.length) || 0, isrcs: (t.recording && t.recording.isrcs) || [] })),
     cover: !!(rel["cover-art-archive"] && rel["cover-art-archive"].front),
+    // Links naar Discogs die MusicBrainz bij deze uitgave heeft.
+    discogs: mbDiscogsIds(rel.relations, "release"),
+    discogsMasters: mbDiscogsIds((rel["release-group"] || {}).relations, "master"),
   };
 }
 
 /** Zoekt de uitgaven van deze cd op MusicBrainz (max. 1 verzoek per seconde). */
 async function mbLookup(discId, mcn) {
-  const inc = "inc=artist-credits+labels+recordings+isrcs";
+  const inc = "inc=artist-credits+labels+recordings+isrcs+url-rels+release-groups+release-group-level-rels";
   let found = [];
   if (discId) {
     const v = await invoke("mb_get", { path: `discid/${encodeURIComponent(discId)}?${inc}&cdstubs=no` });
