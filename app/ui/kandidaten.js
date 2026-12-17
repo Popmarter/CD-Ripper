@@ -48,6 +48,44 @@ const dumpEnd = (text) => {
 listen("dump-done", (e) => { dumpEnd(e.payload); dumpShowStatus(); });
 listen("dump-failed", (e) => dumpEnd(`Inlezen mislukt: ${e.payload}`));
 
+// MusicBrainz-dump (mbdump.tar.bz2, CC0): zelf downloaden in de browser, hier inlezen.
+async function mbdumpShowStatus() {
+  const st = await invoke("mbdump_status").catch(() => null);
+  $("mbdump-status").textContent = st ? `Ingelezen: ${st.source} – ${Number(st.releases).toLocaleString("nl-NL")} uitgaven met een disc-ID (${st.imported}).` : "Nog geen MusicBrainz-data ingelezen.";
+}
+$("btn-mbdump-get").onclick = () => invoke("open_url", { url: "https://data.metabrainz.org/pub/musicbrainz/data/fullexport/" });
+$("btn-mbdump-import").onclick = async () => {
+  const path = await window.__TAURI__.dialog.open({ multiple: false, filters: [{ name: "MusicBrainz-dump (mbdump.tar.bz2)", extensions: ["bz2", "tar"] }] });
+  if (!path) return;
+  if (!/mbdump\.tar/i.test(path) || /derived|edit|cover|cdstub|stats|documentation|sitemap/i.test(path)) { $("mbdump-status").textContent = "Kies het bestand mbdump.tar.bz2 (niet de andere delen van de dump)."; return; }
+  settings.mb_data_dir = $("mb-data-dir").value.trim();
+  await invoke("save_settings", { settings });
+  try {
+    await invoke("mbdump_import", { path });
+    $("btn-mbdump-import").disabled = true;
+    $("btn-mbdump-stop").classList.remove("hidden");
+    $("mbdump-status").textContent = "Inlezen gestart…";
+  } catch (e) {
+    $("mbdump-status").textContent = String(e);
+  }
+};
+$("btn-mbdump-stop").onclick = () => invoke("dump_stop");
+listen("mbdump-progress", (e) => {
+  const p = e.payload;
+  const t = p.releases ? `samenvoegen: ${p.releases.toLocaleString("nl-NL")} uitgaven met een disc-ID…` : `uitpakken: ${p.total ? Math.floor((100 * p.done) / p.total) : 0}% van het bestand…`;
+  $("mbdump-status").textContent = `Inlezen, ${t}`;
+  status(`MusicBrainz-data inlezen, ${t}`);
+});
+const mbdumpEnd = (text) => {
+  $("btn-mbdump-import").disabled = false;
+  $("btn-mbdump-stop").classList.add("hidden");
+  $("mbdump-status").textContent = text;
+  status(text);
+  log(`MusicBrainz-data: ${text}`);
+};
+listen("mbdump-done", (e) => { mbdumpEnd(e.payload); mbdumpShowStatus(); });
+listen("mbdump-failed", (e) => mbdumpEnd(`Inlezen mislukt: ${e.payload}`));
+
 // ---------------------------------------------------------------- Vergelijken
 
 /** Normaal voor vergelijken: hoofdletters, O→0, I/L→1, alleen letters en cijfers. */

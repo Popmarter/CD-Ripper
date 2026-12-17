@@ -86,7 +86,9 @@ function openSettings() {
   $("scan-area").value = settings.scan_area_mm || 130;
   $("discogs-token").value = settings.discogs_token || "";
   $("discogs-data-dir").value = settings.discogs_data_dir || "";
+  $("mb-data-dir").value = settings.mb_data_dir || "";
   if (typeof dumpShowStatus === "function") dumpShowStatus();
+  if (typeof mbdumpShowStatus === "function") mbdumpShowStatus();
   $("settings-error").classList.add("hidden");
   $("settings").classList.remove("hidden");
 }
@@ -126,6 +128,7 @@ $("btn-settings-save").onclick = async () => {
   settings.scan_area_mm = Number($("scan-area").value) || 130;
   settings.discogs_token = $("discogs-token").value.trim();
   settings.discogs_data_dir = $("discogs-data-dir").value.trim();
+  settings.mb_data_dir = $("mb-data-dir").value.trim();
   settings.drive = $("drive").value;
   await invoke("save_settings", { settings });
   $("settings").classList.add("hidden");
@@ -405,14 +408,14 @@ async function ripDone(done) {
 let scanProj = null;
 let scanDisc = 1;
 let scanBusy = false;
-const firstScan = {}; // cd -> { path, score, preview } (eerste van twee scans)
+// Per cd vier scans: 2× labelkant (tussendoor rondgedraaid), dan 2× speelkant.
+const SCANS_PER_DISC = 4;
+const firstScan = {}; // cd -> [{ path, score, preview }, …] (scans tot nu toe)
 const previews = {}; // cd -> { play, label } (dataURL's)
 const redo = new Set(); // cd's die opnieuw gescand worden
-const extraMode = new Set(); // cd's waarvan nu de twee extra scans (cd gedraaid) komen
 
 function scanState(d) {
-  if (firstScan[d.disc]) return "half";
-  if (extraMode.has(d.disc)) return "extra";
+  if (firstScan[d.disc] && firstScan[d.disc].length) return "half";
   if (d.play && d.label && !redo.has(d.disc)) return "done";
   return "none";
 }
@@ -444,7 +447,7 @@ async function loadScanProject() {
   scanProj = await invoke("scan_project").catch(() => null);
   if (scanProj) {
     const cur = scanProj.list.find((d) => d.disc === scanDisc);
-    if (!cur || (scanState(cur) === "done" && !extraMode.has(cur.disc))) {
+    if (!cur || scanState(cur) === "done") {
       const next = scanProj.list.find((d) => scanState(d) !== "done");
       if (next) scanDisc = next.disc;
     }
@@ -463,12 +466,16 @@ function renderScan() {
   const cur = p && p.list.find((d) => d.disc === scanDisc);
   const st = cur ? scanState(cur) : null;
   let text = "";
-  if (cur && extraMode.has(cur.disc)) text = firstScan[cur.disc]
-    ? `Cd ${scanDisc}, extra scan: draai de cd om op dezelfde plek en klik op Scan now.`
-    : `Cd ${scanDisc}, extra scan: draai de cd een stuk rond (bijvoorbeeld een kwartslag, precies hoeft niet), speelkant naar beneden, en klik op Scan now.`;
+  const n = cur && firstScan[cur.disc] ? firstScan[cur.disc].length : 0;
+  const steps = [
+    "leg de cd met de labelkant (bedrukte kant) naar beneden ergens op de glasplaat en klik op Scan now (scan 1 van 4).",
+    "draai de cd een stuk rond, labelkant nog steeds naar beneden (precies een kwartslag hoeft niet), en klik op Scan now (scan 2 van 4).",
+    "draai de cd om: speelkant (de glimmende kant) naar beneden, en klik op Scan now (scan 3 van 4).",
+    "draai de cd een stuk rond, speelkant nog steeds naar beneden, en klik op Scan now (scan 4 van 4).",
+  ];
+  if (cur && n > 0) text = `Cd ${scanDisc}: ${steps[n]}`;
   else if (!p || !p.list.length) text = "Rip eerst een cd, of kies Bestand > Scannen zonder rip.";
-  else if (st === "none") text = `Cd ${scanDisc}: leg de cd met de speelkant (de glimmende kant) naar beneden ergens op de glasplaat en klik op Scan now.`;
-  else if (st === "half") text = `Cd ${scanDisc}: draai de cd om op dezelfde plek (bedrukte kant naar beneden) en klik op Scan now.`;
+  else if (st === "none") text = `Cd ${scanDisc}: ${steps[0]}`;
   else if (p.list.every((d) => scanState(d) === "done") && p.ripped_all) text = `Alle cd's zijn aan beide kanten gescand en opgeslagen.`;
   else if (p.list.every((d) => scanState(d) === "done")) text = `Cd ${scanDisc} is gescand. Leg cd ${p.list.length + 1} in de lade om verder te rippen.`;
   else text = `Cd ${scanDisc} is gescand.`;
@@ -476,8 +483,9 @@ function renderScan() {
   $("scan-discs").innerHTML = (p ? p.list : [])
     .map((d) => {
       const s = scanState(d);
-      const play = s === "done" || s === "extra" ? "✓" : s === "half" ? "scan 1" : "–";
-      const label = s === "done" || s === "extra" ? "✓" : "–";
+      const k = (firstScan[d.disc] || []).length;
+      const play = s === "done" ? "✓" : k > 2 ? `scan ${k - 2}` : "–";
+      const label = s === "done" || k >= 2 ? "✓" : k ? "scan 1" : "–";
       return `<tr data-disc="${d.disc}" class="${d.disc === scanDisc ? "sel" : ""}"><td>Cd ${d.disc}</td><td>${play}</td><td>${label}</td></tr>`;
     })
     .join("");
@@ -511,10 +519,12 @@ async function drawScanPreviews(cur, st) {
   const a = $("prev-a"), b = $("prev-b");
   if (!cur) { drawDataUrl(a, null); drawDataUrl(b, null); return; }
   if (st === "half") {
-    $("cap-a").textContent = "Scan 1";
-    $("cap-b").textContent = "Scan 2 (nog niet)";
-    drawDataUrl(a, firstScan[cur.disc].preview);
-    drawDataUrl(b, null);
+    const list = firstScan[cur.disc];
+    const last = list.length - 1;
+    $("cap-a").textContent = `Scan ${last + 1}`;
+    $("cap-b").textContent = last ? `Scan ${last}` : "";
+    drawDataUrl(a, list[last].preview);
+    drawDataUrl(b, last ? list[last - 1].preview : null);
     return;
   }
   $("cap-a").textContent = "Speelkant";
@@ -606,33 +616,24 @@ async function handleScan(res) {
   scanStatus("Scan bekijken…");
   const cur = await analyseScan(res.path, res.dpi);
   const warn = cur.found ? "" : " Let op: er is geen cd herkend op de scan. Klik op Cd opnieuw als de scan niet goed is.";
-  const first = firstScan[k];
-  if (!first) {
-    firstScan[k] = cur;
-    scanStatus("Eerste kant binnen. Draai de cd om en klik op Scan now, of kies met Bestand… de andere kant." + warn, !cur.found);
-    return { first: true, found: cur.found };
+  const list = (firstScan[k] = firstScan[k] || []);
+  list.push(cur);
+  if (list.length < SCANS_PER_DISC) {
+    scanStatus(`Scan ${list.length} van ${SCANS_PER_DISC} binnen.` + warn, !cur.found);
+    return { first: true, n: list.length, found: cur.found };
   }
-  let play = first, label = cur;
-  const extra = extraMode.has(k);
-  const ratio = Math.max(first.score, cur.score) / Math.max(1e-6, Math.min(first.score, cur.score));
-  let note;
-  if (ratio < 1.25) note = "De kanten waren niet duidelijk te onderscheiden: de eerste scan geldt als speelkant. Klopt dat niet, klik dan op Wissel kanten.";
-  else {
-    if (cur.score < first.score) { play = cur; label = first; }
-    note = play === first ? "Kanten herkend." : "Kanten herkend (de labelkant was als eerste gescand).";
-  }
-  await invoke("scan_assign", { disc: k, play: play.path, label: label.path, extra });
+  // Vier scans: 1–2 labelkant, 3–4 speelkant. Wijst de bedrukking duidelijk de andere kant
+  // op (meer bedrukking = labelkant), dan geldt die.
+  const avg = (a) => (a[0].score + a[1].score) / 2;
+  let label = list.slice(0, 2), play = list.slice(2, 4);
+  let note = "Kanten volgens de volgorde: scan 1–2 labelkant, scan 3–4 speelkant.";
+  if (avg(play) > avg(label) * 1.25) { [label, play] = [play, label]; note = "Kanten herkend: scan 1–2 bleken de speelkant."; }
+  await invoke("scan_assign", { disc: k, play: play[0].path, label: label[0].path, extra: false });
+  await invoke("scan_assign", { disc: k, play: play[1].path, label: label[1].path, extra: true });
   delete firstScan[k];
-  if (extra) {
-    extraMode.delete(k);
-    log(`Cd ${k}: extra scans (cd gedraaid) opgeslagen als speelkant-2 en labelkant-2.`);
-    scanStatus("Extra scans opgeslagen. " + note + warn, !cur.found);
-    await loadScanProject();
-    return { first: false, disc: k, extra: true };
-  }
   redo.delete(k);
-  previews[k] = { play: play.preview, label: label.preview };
-  log(`Cd ${k} gescand: speelkant en labelkant opgeslagen in de map Scans van de cd.`);
+  previews[k] = { play: play[0].preview, label: label[0].preview };
+  log(`Cd ${k} gescand: 2× labelkant en 2× speelkant opgeslagen in de map Scans van de cd.`);
   scanStatus(note + warn, !cur.found);
   await loadScanProject();
   return { first: false, disc: k };
@@ -681,35 +682,19 @@ async function doScan(fromFile) {
   scanBusy = false;
   renderScan();
   if (after && after.first && after.found) {
+    const next = [null, "Draai de cd een stuk rond (labelkant blijft beneden)", "Draai de cd om: speelkant naar beneden", "Draai de cd een stuk rond (speelkant blijft beneden)"][after.n];
     try {
       await window.__TAURI__.dialog.message(fromFile
-        ? "Kant 1 is overgenomen.\n\nKies nu met Bestand… de scan van de andere kant."
-        : "Kant 1 is gescand.\n\nDraai de cd om op dezelfde plek en klik op Scan now.", { title: fromFile ? "Andere kant" : "Cd omdraaien", kind: "info" });
+        ? `Scan ${after.n} van ${SCANS_PER_DISC} is overgenomen.\n\nKies nu met Bestand… de volgende scan.`
+        : `Scan ${after.n} van ${SCANS_PER_DISC} is klaar.\n\n${next} en klik op Scan now.`, { title: `Scan ${after.n + 1} van ${SCANS_PER_DISC}`, kind: "info" });
     } catch (_) { /* melding staat ook in de statusregel */ }
   } else if (after && !after.first) {
-    // Beide kanten gescand: klaar met deze cd.
+    // Alle vier de scans binnen: klaar met deze cd.
     const left = scanProj && scanProj.list.some((d) => scanState(d) !== "done");
-    scanStatus(left ? `Cd ${after.disc}: beide kanten zijn opgeslagen.` : "Klaar: alle cd's zijn aan beide kanten gescand en opgeslagen.");
-    log(`Cd ${after.disc}: beide kanten gescand en opgeslagen in de map Scans.`);
+    scanStatus(left ? `Cd ${after.disc}: beide kanten zijn twee keer gescand en opgeslagen.` : "Klaar: alle cd's zijn gescand en opgeslagen.");
     await loadScanProject();
-    // Twee extra scans met de cd gedraaid maken de binnenring beter leesbaar (gegraveerde
-    // tekst is alleen bij bepaalde lichtval goed te zien).
-    let more = false;
-    if (!after.extra) {
-      try {
-        more = await window.__TAURI__.dialog.ask(
-          "Twee extra scans maken met de cd een stuk rondgedraaid?\n\nDat maakt de binnenring vaak beter leesbaar. Precies een kwartslag hoeft niet: de app bepaalt de draaiing zelf.",
-          { title: "Extra scans", kind: "info", okLabel: "Ja, extra scans", cancelLabel: "Nee, nu lezen" });
-      } catch (_) { more = false; }
-    }
-    if (more) {
-      extraMode.add(after.disc);
-      scanStatus(`Cd ${after.disc}: draai de cd een stuk rond, speelkant naar beneden, en klik op Scan now.`);
-      renderScan();
-    } else {
-      // Label rechtzetten en alles lezen (PaddleOCR).
-      readScans(after.disc);
-    }
+    // Label rechtzetten en alles lezen (PaddleOCR).
+    readScans(after.disc);
   }
 }
 
@@ -742,6 +727,7 @@ $("btn-scan-swap").onclick = async () => {
   if (!cur || !cur.play || !cur.label) return;
   try {
     await invoke("scan_assign", { disc: cur.disc, play: cur.label, label: cur.play });
+    if (cur.play2 && cur.label2) await invoke("scan_assign", { disc: cur.disc, play: cur.label2, label: cur.play2, extra: true });
     const pv = previews[cur.disc];
     if (pv) previews[cur.disc] = { play: pv.label, label: pv.play };
     scanStatus("Kanten gewisseld.");
@@ -751,7 +737,6 @@ $("btn-scan-swap").onclick = async () => {
   }
 };
 $("btn-scan-redo").onclick = () => {
-  extraMode.delete(scanDisc);
   delete firstScan[scanDisc];
   delete previews[scanDisc];
   redo.add(scanDisc);

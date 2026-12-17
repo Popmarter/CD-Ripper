@@ -243,7 +243,12 @@ impl<R: Read> Read for CountingReader<R> {
 
 /// Alle uitgaven bij deze sleutels (`b:…`, `c:…`, `m:…`, `r:…`), hoogstens `max`.
 pub fn lookup(dir: &Path, keys: &[String], max: usize) -> anyhow::Result<Vec<Value>> {
-    let mut kf = std::fs::File::open(dir.join(KEYS)).context("Discogs-data niet gevonden; importeer eerst de dump")?;
+    lookup_files(dir, RELEASES, KEYS, keys, max).context("Discogs-data niet gevonden; importeer eerst de dump")
+}
+
+/// Zoeken in een index (`releases`: JSON-regels, `keys`: gesorteerd "sleutel<TAB>positie").
+pub(crate) fn lookup_files(dir: &Path, releases: &str, keys_file: &str, keys: &[String], max: usize) -> anyhow::Result<Vec<Value>> {
+    let mut kf = std::fs::File::open(dir.join(keys_file))?;
     let len = kf.metadata()?.len();
     let mut offsets: Vec<u64> = Vec::new();
     for key in keys {
@@ -259,7 +264,7 @@ pub fn lookup(dir: &Path, keys: &[String], max: usize) -> anyhow::Result<Vec<Val
         }
     }
     offsets.truncate(max);
-    let mut rf = BufReader::new(std::fs::File::open(dir.join(RELEASES))?);
+    let mut rf = BufReader::new(std::fs::File::open(dir.join(releases))?);
     let mut out = Vec::new();
     for off in offsets {
         rf.seek(SeekFrom::Start(off))?;

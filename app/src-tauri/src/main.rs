@@ -35,6 +35,8 @@ struct Settings {
     discogs_token: String,
     /// Map voor de lokale Discogs-data (alleen cd's uit de maandelijkse dump).
     discogs_data_dir: String,
+    /// Map voor de lokale MusicBrainz-data (uitgaven met een disc-ID uit mbdump.tar.bz2).
+    mb_data_dir: String,
     /// Ollama op deze pc (leeg = http://localhost:11434) en het visiemodel (leeg = automatisch).
     /// Alleen voor de gesloten vraag over de binnenring ("B1, B2, B7 of B9?").
     ollama_url: String,
@@ -121,6 +123,9 @@ fn load_settings(app: &AppHandle) -> Settings {
     if s.discogs_data_dir.is_empty() {
         // Liefst op D: (C: heeft vaak weinig ruimte).
         s.discogs_data_dir = if Path::new("D:\\").exists() { "D:\\CD-Ripper\\Discogs-data".into() } else { default_dir(app, "Discogs-data") };
+    }
+    if s.mb_data_dir.is_empty() {
+        s.mb_data_dir = if Path::new("D:\\").exists() { "D:\\CD-Ripper\\MusicBrainz-data".into() } else { default_dir(app, "MusicBrainz-data") };
     }
     if !(125.0..=300.0).contains(&s.scan_area_mm) {
         s.scan_area_mm = 130.0;
@@ -283,6 +288,8 @@ struct RipDone {
     ejected: bool,
     /// MusicBrainz disc-ID van deze cd.
     mb_disc_id: String,
+    /// De TOC in MusicBrainz-vorm ("eerste laatste leadout offsets…"), voor bijna-gelijke TOC's.
+    mb_toc: String,
 }
 
 #[tauri::command]
@@ -297,6 +304,7 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
         .ok_or("Geef eerst aan hoeveel cd's het album heeft.")?;
     let cddb = format!("{:08X}", info.ids.cddb);
     let mb_disc_id = cdrip::musicbrainz::disc_id(&info.toc);
+    let mb_toc = cdrip::musicbrainz::toc_string(&info.toc);
     if let Some(i) = project.ripped.iter().position(|d| d.cddb == cddb) {
         return Err(format!(
             "Deze cd is al geript als cd {} van dit project. Plaats cd {} van {}.",
@@ -373,7 +381,7 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
                         tracks_dir: r.tracks_dir.clone(),
                     });
                 }
-                let _ = app.emit("rip-done", RipDone { result: r, disc: disc_no, discs, ejected, mb_disc_id });
+                let _ = app.emit("rip-done", RipDone { result: r, disc: disc_no, discs, ejected, mb_disc_id, mb_toc });
             }
             Err(e) => {
                 let cancelled = e.downcast_ref::<Cancelled>().is_some();
@@ -419,7 +427,9 @@ async fn open_folder(app: AppHandle, path: String) -> Res<()> {
 #[tauri::command]
 async fn open_url(app: AppHandle, url: String) -> Res<()> {
     use tauri_plugin_opener::OpenerExt;
-    if !url.starts_with("https://www.discogs.com/") && !url.starts_with("https://musicbrainz.org/") && !url.starts_with("https://data.discogs.com/") {
+    if !url.starts_with("https://www.discogs.com/") && !url.starts_with("https://musicbrainz.org/") && !url.starts_with("https://data.discogs.com/")
+        && !url.starts_with("https://data.metabrainz.org/")
+    {
         return Err("alleen Discogs- en MusicBrainz-pagina's".into());
     }
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
@@ -496,24 +506,48 @@ async fn discogs_collect(app: AppHandle, release: u64) -> Res<String> {
     .await
 }
 
-/// Eén GET op de MusicBrainz-API (pad na /ws/2/). `null` als MusicBrainz het niet kent.
+/// Wat de lokale MusicBrainz-data bevat (`null` als die er nog niet is).
 #[tauri::command]
-async fn mb_get(path: String) -> Res<serde_json::Value> {
-    if path.contains("://") || path.starts_with('/') {
-        return Err("ongeldig MusicBrainz-pad".into());
-    }
-    blocking(move || cdrip::musicbrainz::api(&path)).await
+fn mbdump_status(app: AppHandle) -> Option<serde_json::Value> {
+    cdrip::mbdump::status(Path::new(&load_settings(&app).mb_data_dir))
 }
 
-/// Controleert of MusicBrainz bereikbaar is; geeft de tijd in milliseconden.
+/// Leest mbdump.tar.bz2 in (op de achtergrond; events "mbdump-progress", "mbdump-done",
+/// "mbdump-failed"). Stoppen met `dump_stop`.
 #[tauri::command]
-async fn mb_ping() -> Res<u64> {
-    blocking(|| {
-        let t = std::time::Instant::now();
-        cdrip::musicbrainz::api("artist?query=nirvana&limit=1")?;
-        Ok(t.elapsed().as_millis() as u64)
-    })
-    .await
+fn mbdump_import(app: AppHandle, state: State<'_, AppState>, path: String) -> Res<()> {
+    if state.dump_busy.swap(true, Ordering::SeqCst) {
+        return Err("Er loopt al een import.".into());
+    }
+    state.dump_cancel.store(false, Ordering::SeqCst);
+    let cancel = state.dump_cancel.clone();
+    let dir = PathBuf::from(load_settings(&app).mb_data_dir);
+    std::thread::spawn(move || {
+        let r = cdrip::mbdump::import(Path::new(&path), &dir, &cancel, &mut |done, total, releases| {
+            let _ = app.emit("mbdump-progress", DumpProgress { done, total, releases });
+        });
+        app.state::<AppState>().dump_busy.store(false, Ordering::SeqCst);
+        match r {
+            Ok(n) => {
+                let _ = app.emit("mbdump-done", format!("{n} uitgaven met een disc-ID ingelezen."));
+            }
+            Err(e) => {
+                let _ = app.emit("mbdump-failed", err(e));
+            }
+        }
+    });
+    Ok(())
+}
+
+/// MusicBrainz lokaal: uitgaven bij deze disc-ID (exact), bij een bijna gelijke TOC, of
+/// (als er niets is) bij de barcode. Geen internet.
+#[tauri::command]
+async fn mb_local(app: AppHandle, disc_id: String, toc: Option<String>, barcode: Option<String>) -> Res<Vec<serde_json::Value>> {
+    let dir = PathBuf::from(load_settings(&app).mb_data_dir);
+    if cdrip::mbdump::status(&dir).is_none() {
+        return Err("MusicBrainz-data is nog niet ingelezen (Instellingen → MusicBrainz → Dump inlezen).".into());
+    }
+    blocking(move || cdrip::mbdump::lookup(&dir, &disc_id, &toc.unwrap_or_default(), &barcode.unwrap_or_default())).await
 }
 
 /// Leest musicbrainz.json uit de map van een rip (`null` als die er niet is).
@@ -889,9 +923,10 @@ fn main() {
             ollama_status,
             ollama_load,
             ollama_read,
-            mb_get,
+            mbdump_status,
+            mbdump_import,
+            mb_local,
             mb_save,
-            mb_ping,
             dump_status,
             dump_import,
             dump_stop,

@@ -1,5 +1,6 @@
-// CD-Ripper – MusicBrainz na de rip: opzoeken met de disc-ID (en anders de barcode uit het
-// subkanaal), de gebruiker laten bevestigen ("Is dit de cd van …?") en de keuze bewaren.
+// CD-Ripper – MusicBrainz na de rip, LOKAAL (de ingelezen MusicBrainz-dump, geen internet):
+// opzoeken met de disc-ID (ook bijna gelijke TOC's, en anders de barcode uit het subkanaal),
+// de gebruiker laten bevestigen ("Is dit de cd van …?") en de keuze bewaren.
 // Bij Ja verschijnt op het scherm Gelezen een kolom MusicBrainz met wat MB over de best
 // passende uitgave weet. Zoek op Discogs gebruikt dit NIET (alleen de scans).
 
@@ -10,81 +11,41 @@ const MB_AREA = { XE: "Europa", XW: "Wereldwijd", DE: "Duitsland", NL: "Nederlan
 const mbSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mbLen = (ms) => (ms ? `${Math.floor(ms / 60000)}:${String(Math.round(ms / 1000) % 60).padStart(2, "0")}` : "");
 
-function mbDiscogsIds(rels, kind) {
-  const ids = [];
-  for (const r of rels || []) {
-    const url = (r.url && r.url.resource) || "";
-    const m = r.type === "discogs" && url.match(new RegExp(`discogs\\.com/(?:[^/]+/)?${kind}/(\\d+)`));
-    if (m && !ids.includes(Number(m[1]))) ids.push(Number(m[1]));
-  }
-  return ids;
-}
-
-/** Eén MB-uitgave in een vaste vorm; `discId` kiest het juiste schijfje bij meer-cd-uitgaven. */
+/** Eén uitgave uit de lokale MusicBrainz-data in een vaste vorm; `discId` kiest het juiste
+ *  schijfje bij meer-cd-uitgaven. `exact`: de disc-ID is precies gelijk (feit); anders alleen
+ *  een bijna gelijke TOC of de barcode (bewering). */
 function mbRelease(rel, discId) {
-  const media = rel.media || [];
-  const med = media.find((m) => (m.discs || []).some((d) => d.id === discId)) || media.find((m) => /CD/i.test(m.format || "")) || media[0] || {};
-  const tracks = med.tracks || [];
+  const discs = rel.discs || [];
+  const med = discs.find((d) => (d.discids || []).some((x) => x.id === discId)) || discs[0] || {};
   return {
     id: rel.id,
     url: `https://musicbrainz.org/release/${rel.id}`,
-    artist: (rel["artist-credit"] || []).map((c) => (c.name || "") + (c.joinphrase || "")).join("").trim(),
+    artist: rel.artist || "",
     title: rel.title || "",
     date: rel.date || "",
     country: rel.country || "",
-    status: rel.status || "",
-    packaging: rel.packaging || "",
+    status: "",
+    packaging: "",
     barcode: rel.barcode || "",
-    labels: (rel["label-info"] || []).map((l) => ({ name: (l.label && l.label.name) || "", catno: l["catalog-number"] || "" })),
+    labels: (rel.labels || []).map((l) => ({ name: l.name || "", catno: l.catno || "", lc: l.lc || "" })),
     format: med.format || "",
     position: med.position || 1,
-    media: media.length,
-    tracks: tracks.map((t) => ({ n: t.position || t.number, title: t.title || (t.recording && t.recording.title) || "", len: t.length || (t.recording && t.recording.length) || 0, isrcs: (t.recording && t.recording.isrcs) || [] })),
-    cover: !!(rel["cover-art-archive"] && rel["cover-art-archive"].front),
-    // Links naar Discogs die MusicBrainz bij deze uitgave heeft.
-    discogs: mbDiscogsIds(rel.relations, "release"),
-    discogsMasters: mbDiscogsIds((rel["release-group"] || {}).relations, "master"),
+    media: rel.media || 1,
+    tracks: [],
+    cover: false,
+    exact: !!rel.exact,
+    how: rel.how || "",
+    discogs: rel.discogs || [],
+    discogsMasters: rel.discogsMasters || [],
   };
 }
 
-/** Zoekt de uitgaven van deze cd op MusicBrainz (max. 1 verzoek per seconde). */
-async function mbLookup(discId, mcn, say = () => {}) {
-  const inc = "inc=artist-credits+labels+recordings+isrcs";
-  let found = [];
-  if (discId) {
-    say("Zoeken op de disc-ID…");
-    let v;
-    try {
-      v = await invoke("mb_get", { path: `discid/${encodeURIComponent(discId)}?${inc}&cdstubs=no` });
-    } catch (e) {
-      // Te veel gevraagd in één keer (fout 400): dan zonder tracks/ISRC's.
-      if (!/fout 400/.test(String(e))) throw e;
-      await mbSleep(1100);
-      v = await invoke("mb_get", { path: `discid/${encodeURIComponent(discId)}?inc=artist-credits+labels&cdstubs=no` });
-    }
-    found = ((v && v.releases) || []).map((r) => mbRelease(r, discId));
-  }
+/** Zoekt de uitgaven van deze cd in de lokale MusicBrainz-data (geen internet). */
+async function mbLookup(discId, mcn, toc, say = () => {}) {
+  say("Zoeken in de lokale MusicBrainz-data…");
   const digits = String(mcn || "").replace(/\D/g, "");
-  if (!found.length && digits.length >= 12 && !/^0+$/.test(digits)) {
-    say("Niet gevonden op disc-ID; zoeken op de barcode…");
-    await mbSleep(1100);
-    const s = await invoke("mb_get", { path: `release?query=barcode:${digits}&limit=5` });
-    for (const r of ((s && s.releases) || []).slice(0, 5)) {
-      await mbSleep(1100);
-      const full = await invoke("mb_get", { path: `release/${r.id}?${inc}` });
-      if (full && full.id) found.push(mbRelease(full, discId));
-    }
-  }
-  // Discogs-links (uitgave en album) apart ophalen: los van het zoeken, mag mislukken.
-  for (const r of found.slice(0, 4)) {
-    try {
-      say("Links naar Discogs ophalen…");
-      await mbSleep(1100);
-      const x = await invoke("mb_get", { path: `release/${r.id}?inc=url-rels+release-groups+release-group-level-rels` });
-      if (x) { r.discogs = mbDiscogsIds(x.relations, "release"); r.discogsMasters = mbDiscogsIds((x["release-group"] || {}).relations, "master"); }
-    } catch (_) { /* zonder links verder */ }
-  }
-  return found;
+  const list = await invoke("mb_local", { discId: discId || "", toc: toc || "", barcode: digits.length >= 12 && !/^0+$/.test(digits) ? digits : "" });
+  return (list || []).map((r) => mbRelease(r, discId));
 }
 
 /** De naam die het vaakst voorkomt (artiest, titel) onder de gevonden uitgaven. */
@@ -99,46 +60,49 @@ function mbMainName(rels) {
 function mbSave(k) {
   const m = mbInfo[k];
   if (!m || !m.dir) return;
-  const json = JSON.stringify({ disc_id: m.discId, keuze: m.choice, gekozen_op: new Date().toISOString(), uitgaven: m.releases }, null, 2);
+  const json = JSON.stringify({ disc_id: m.discId, toc: m.toc || "", keuze: m.choice, gekozen_op: new Date().toISOString(), uitgaven: m.releases }, null, 2);
   invoke("mb_save", { dir: m.dir, json }).catch((e) => log(`MusicBrainz-gegevens niet bewaard: ${e}`));
 }
 
 /** Na de rip van cd `done.disc`: opzoeken, vraag tonen, keuze bewaren. Wacht op het antwoord. */
 async function mbAfterRip(done) {
-  await mbRun(done.disc, done.mb_disc_id || "", done.result.image_dir, (ripInfo[done.disc] || {}).mcn, "scannen");
+  await mbRun(done.disc, done.mb_disc_id || "", done.result.image_dir, (ripInfo[done.disc] || {}).mcn, "scannen", done.mb_toc || "");
 }
 
 /** Opzoeken en laten bevestigen voor cd `k`. Bij een fout: opnieuw proberen of verder zonder. */
-async function mbRun(k, discId, dir, mcn, next) {
-  const m = (mbInfo[k] = { state: "busy", discId, releases: [], choice: null, dir });
+async function mbRun(k, discId, dir, mcn, next, toc = "") {
+  const m = (mbInfo[k] = { state: "busy", discId, toc, releases: [], choice: null, dir });
   const dlg = $("mb-dialog");
   const set = (html, buttons) => { $("mb-body").innerHTML = html; $("mb-foot").innerHTML = buttons; dlg.classList.remove("hidden"); };
   const ask = (ids) => new Promise((res) => ids.forEach((id) => ($(id).onclick = () => res(id))));
   for (;;) {
-    set(`<p>MusicBrainz raadplegen met de disc-ID van de cd…</p><p class="muted mono">${esc(discId || "(geen disc-ID)")}</p><p id="mb-say" class="muted"></p>`, "");
+    set(`<p>MusicBrainz (lokaal) raadplegen met de disc-ID van de cd…</p><p class="muted mono">${esc(discId || "(geen disc-ID)")}</p><p id="mb-say" class="muted"></p>`, "");
     try {
-      m.releases = await mbLookup(discId, mcn, (t) => { const e = $("mb-say"); if (e) e.textContent = t; });
+      m.releases = await mbLookup(discId, mcn, toc, (t) => { const e = $("mb-say"); if (e) e.textContent = t; });
       m.state = m.releases.length ? "done" : "none";
     } catch (e) {
       m.state = "error";
       m.error = String(e.message || e);
     }
     if (m.state === "done") break;
-    const why = m.state === "error" ? `MusicBrainz gaf een fout: ${esc(m.error)}` : "MusicBrainz kent deze cd niet (disc-ID en barcode niet gevonden).";
+    const why = m.state === "error" ? `MusicBrainz (lokaal): ${esc(m.error)}` : "De lokale MusicBrainz-data kent deze cd niet (disc-ID, TOC en barcode niet gevonden).";
     log(why.replace(/<[^>]+>/g, ""));
     mbSave(k);
-    set(`<p>${why}</p><p class="muted">${m.state === "error" ? `De rip is bewaard. Je kunt het nu opnieuw proberen, of later met de knop "MusicBrainz opnieuw" op het scherm Gelezen.` : "De kolom MusicBrainz blijft leeg."}</p>`,
+    set(`<p>${why}</p><p class="muted">${m.state === "error" ? `De rip is bewaard. Lees eerst de MusicBrainz-dump in (Instellingen), en probeer het dan opnieuw, nu of later met de knop "MusicBrainz opnieuw" op het scherm Gelezen.` : "De kolom MusicBrainz blijft leeg."}</p>`,
       `${m.state === "error" ? `<button id="mb-retry" class="default">Opnieuw proberen</button>` : ""}<button id="mb-ok"${m.state === "error" ? "" : ` class="default"`}>Verder met ${esc(next)}</button>`);
     const b = await ask(m.state === "error" ? ["mb-retry", "mb-ok"] : ["mb-ok"]);
     if (b === "mb-ok") { dlg.classList.add("hidden"); return; }
   }
   const name = mbMainName(m.releases);
-  const cover = m.releases.find((r) => r.cover);
   const n = m.releases.length;
+  const exact = m.releases.filter((r) => r.exact).length;
+  const uit = (x) => (x === 1 ? "1 uitgave" : `${x} uitgaven`);
+  const found = exact
+    ? `${uit(exact)} met precies deze disc-ID${n > exact ? ` en ${uit(n - exact)} met een bijna gelijke TOC of dezelfde barcode` : ""}`
+    : `${uit(n)} met een bijna gelijke TOC of dezelfde barcode (niet precies deze disc-ID)`;
   set(`<div class="row" style="gap:12px;align-items:flex-start">
-      ${cover ? `<img id="mb-cover" src="https://coverartarchive.org/release/${cover.id}/front-250" alt="" style="width:160px;height:160px;object-fit:contain;background:#fff;border:1px solid #ccc" onerror="this.remove()">` : ""}
       <div><p style="font-size:15px">Is dit de cd van <b>${esc(name.artist)}</b> met de titel <b>${esc(name.title)}</b>?</p>
-      <p class="muted">${n === 1 ? "MusicBrainz vond 1 uitgave met deze disc-ID." : `MusicBrainz vond ${n} uitgaven met deze disc-ID${name.names > 1 ? `, onder ${name.names} verschillende namen` : ""}.`}</p></div></div>`,
+      <p class="muted">MusicBrainz (lokaal) vond ${found}${name.names > 1 ? `, onder ${name.names} verschillende namen` : ""}.</p></div></div>`,
     `<button id="mb-yes" class="default">Ja</button><button id="mb-no">Nee</button>`);
   $("mb-yes").focus();
   m.choice = (await ask(["mb-yes", "mb-no"])) === "mb-yes" ? "ja" : "nee";
@@ -147,37 +111,26 @@ async function mbRun(k, discId, dir, mcn, next) {
   mbSave(k);
 }
 
-/** Verbinding controleren. Geeft { ok, text }. */
+/** Is de lokale MusicBrainz-data ingelezen? Geeft { ok, text }. */
 async function mbCheck() {
-  try {
-    const ms = await invoke("mb_ping");
-    return { ok: true, text: `MusicBrainz is bereikbaar (antwoord in ${(ms / 1000).toFixed(1)} s).` };
-  } catch (e) {
-    return { ok: false, text: `MusicBrainz is niet bereikbaar: ${String(e.message || e)}` };
-  }
+  const st = await invoke("mbdump_status").catch(() => null);
+  return st
+    ? { ok: true, text: `MusicBrainz-data (lokaal): ${Number(st.releases).toLocaleString("nl-NL")} uitgaven met een disc-ID, ingelezen ${st.imported}.` }
+    : { ok: false, text: "De MusicBrainz-data is nog niet ingelezen (Instellingen → MusicBrainz → Dump inlezen)." };
 }
 
-/** Vóór de rip: is MusicBrainz bereikbaar? Zo niet, vragen of er toch geript moet worden. */
+/** Vóór de rip: is de lokale MusicBrainz-data er? Zo niet, vragen of er toch geript moet worden. */
 async function mbPreflight() {
-  status("Verbinding met MusicBrainz controleren…");
-  let c = await mbCheck();
-  if (c.ok) { log(c.text); return true; }
+  const c = await mbCheck();
+  if (c.ok) return true;
   const dlg = $("mb-dialog");
-  for (;;) {
-    $("mb-body").innerHTML = `<p>${esc(c.text)}</p><p class="muted">Je kunt toch rippen; MusicBrainz kun je later opnieuw proberen met de knop "MusicBrainz opnieuw" op het scherm Gelezen.</p>`;
-    $("mb-foot").innerHTML = `<button id="mb-recheck" class="default">Opnieuw controleren</button><button id="mb-anyway">Toch rippen</button><button id="mb-stop">Annuleren</button>`;
-    dlg.classList.remove("hidden");
-    const b = await new Promise((res) => ["mb-recheck", "mb-anyway", "mb-stop"].forEach((id) => ($(id).onclick = () => res(id))));
-    if (b === "mb-recheck") {
-      $("mb-body").innerHTML = `<p>Opnieuw controleren…</p>`; $("mb-foot").innerHTML = "";
-      c = await mbCheck();
-      if (c.ok) { dlg.classList.add("hidden"); log(c.text); return true; }
-      continue;
-    }
-    dlg.classList.add("hidden");
-    log(b === "mb-anyway" ? `${c.text} Toch geript.` : "Rip geannuleerd: MusicBrainz niet bereikbaar.");
-    return b === "mb-anyway";
-  }
+  $("mb-body").innerHTML = `<p>${esc(c.text)}</p><p class="muted">Je kunt toch rippen; MusicBrainz kun je later opzoeken met de knop "MusicBrainz opnieuw" op het scherm Gelezen.</p>`;
+  $("mb-foot").innerHTML = `<button id="mb-anyway" class="default">Toch rippen</button><button id="mb-stop">Annuleren</button>`;
+  dlg.classList.remove("hidden");
+  const b = await new Promise((res) => ["mb-anyway", "mb-stop"].forEach((id) => ($(id).onclick = () => res(id))));
+  dlg.classList.add("hidden");
+  log(b === "mb-anyway" ? `${c.text} Toch geript.` : "Rip geannuleerd: MusicBrainz-data niet ingelezen.");
+  return b === "mb-anyway";
 }
 
 /** Op het scherm Gelezen: MusicBrainz opnieuw voor deze cd, zonder opnieuw te rippen. */
@@ -185,13 +138,13 @@ async function mbRetryRead(k) {
   const info = readInfo[k];
   const ripDir = info && info.dir ? info.dir.replace(/[\\/]Scans$/i, "") : "";
   let saved = null;
-  if (mbInfo[k] && mbInfo[k].discId) saved = { disc_id: mbInfo[k].discId };
+  if (mbInfo[k] && mbInfo[k].discId) saved = { disc_id: mbInfo[k].discId, toc: mbInfo[k].toc };
   else if (ripDir) { const t = await invoke("mb_load", { dir: ripDir }).catch(() => null); if (t) try { saved = JSON.parse(t); } catch (_) {} }
   const mcn = (info && info.rows.find((r) => r.field === "barcode" && r.how === "rip") || {}).value;
   if (!saved || !saved.disc_id) {
     if (!mcn) { log("MusicBrainz opnieuw: de disc-ID van deze rip is niet bewaard (rip van vóór 0.10.4) en er is geen barcode."); alertRead("De disc-ID van deze rip is niet bewaard (rip van vóór versie 0.10.4) en de cd gaf geen barcode. Rip de cd opnieuw om MusicBrainz te gebruiken."); return; }
   }
-  await mbRun(k, (saved && saved.disc_id) || "", ripDir, mcn, "het scherm Gelezen");
+  await mbRun(k, (saved && saved.disc_id) || "", ripDir, mcn, "het scherm Gelezen", (saved && saved.toc) || "");
   renderRead(k);
 }
 function alertRead(text) {
@@ -300,7 +253,8 @@ function mbColumn(k, info) {
     if (!ok && cdEurope && euCodes.includes(best.r.country)) note.market = "de cd wijst op een ander Europees land; vaak is het dezelfde Europese persing";
     else if (!ok) conflict.market = "wijkt af van het land op de cd";
   }
-  let head = `MusicBrainz: <a class="link" data-mb="${esc(best.r.url)}">${esc(best.r.artist)} – ${esc(best.r.title)}</a>`;
+  let head = `MusicBrainz (lokaal): <a class="link" data-mb="${esc(best.r.url)}">${esc(best.r.artist)} – ${esc(best.r.title)}</a>`;
+  head += best.r.exact ? " – disc-ID precies gelijk (feit); de rest is wat MusicBrainz over deze uitgave zegt" : ` – <span class="err">geen gelijke disc-ID, alleen ${esc(best.r.how || "bijna gelijke TOC")}: alles hieronder is een bewering</span>`;
   const bad = Object.keys(conflict).filter((k) => ["label", "catno", "barcode", "market"].includes(k));
   if (bad.length) head += ` <span class="err">– let op: ${bad.map((k) => ({ label: "label", catno: "catalogusnummer", barcode: "barcode", market: "land" })[k]).join(", ")} van deze MusicBrainz-uitgave ${bad.length > 1 ? "kloppen" : "klopt"} niet met de cd. Mogelijk kent MusicBrainz alleen een andere uitgave met dezelfde disc-ID.</span>`;
   if (best.total > 1) {
@@ -313,7 +267,6 @@ function mbColumn(k, info) {
 $("btn-mb-check").onclick = async () => {
   const b = $("btn-mb-check");
   b.disabled = true;
-  status("Verbinding met MusicBrainz controleren…");
   const c = await mbCheck();
   status(c.text);
   log(c.text);

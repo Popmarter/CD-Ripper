@@ -22,6 +22,23 @@ pub fn disc_id(toc: &Toc) -> String {
     base64_mb(&hash)
 }
 
+/// De TOC zoals MusicBrainz hem bewaart: "eerste laatste leadout offset1 offset2 …"
+/// (sectoren, +150), met dezelfde regel voor een enhanced cd als bij de disc-ID.
+pub fn toc_string(toc: &Toc) -> String {
+    let audio: Vec<_> = toc.audio_tracks().collect();
+    let (first, last) = (audio.first().map_or(1, |t| t.number), audio.last().map_or(1, |t| t.number));
+    let last_idx = toc.tracks.iter().position(|t| t.number == last).unwrap_or(0);
+    let leadout = match toc.tracks.get(last_idx + 1) {
+        Some(data) if !data.is_audio => data.start_lba - SESSION_GAP_SECTORS,
+        _ => toc.leadout_lba,
+    };
+    let mut s = format!("{first} {last} {}", leadout + 150);
+    for t in &audio {
+        s.push_str(&format!(" {}", t.start_lba + 150));
+    }
+    s
+}
+
 fn base64_mb(data: &[u8]) -> String {
     const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._";
     let mut out = String::new();
