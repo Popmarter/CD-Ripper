@@ -492,6 +492,7 @@ function renderRead(k = readShown) {
   $("read-again").disabled = readBusy || !k;
   $("read-folder").disabled = !info.dir;
   $("read-discogs").disabled = readBusy || info.state === "busy" || !info.rows.length;
+  $("read-mb").disabled = readBusy || !k || !info.dir;
   if (typeof renderDiscogs === "function") renderDiscogs(info.discogs);
   const how = { rip: "gelezen van de cd tijdens het rippen", scanner: "gescand (PaddleOCR)" };
   // Kolom MusicBrainz: alleen als de gebruiker na de rip "Ja" koos.

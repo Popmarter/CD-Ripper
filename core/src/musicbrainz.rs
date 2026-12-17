@@ -42,12 +42,26 @@ fn base64_mb(data: &[u8]) -> String {
 const UA: &str = concat!("CD-Ripper/", env!("CARGO_PKG_VERSION"), " ( https://github.com/Popmarter/CD-Ripper )");
 
 fn get(url: &str) -> anyhow::Result<Option<serde_json::Value>> {
-    let resp = ureq::get(url).set("User-Agent", UA).timeout(std::time::Duration::from_secs(20)).call();
-    match resp {
-        Ok(r) => Ok(Some(serde_json::from_str(&r.into_string()?)?)),
-        Err(ureq::Error::Status(404, _)) => Ok(None),
-        Err(e) => anyhow::bail!("MusicBrainz: {e}"),
+    // MusicBrainz geeft 503 als het druk is of als we te snel vragen: even wachten en opnieuw.
+    let mut wait = 1500;
+    for attempt in 0..4 {
+        let resp = ureq::get(url).set("User-Agent", UA).set("Accept", "application/json").timeout(std::time::Duration::from_secs(30)).call();
+        match resp {
+            Ok(r) => return Ok(Some(serde_json::from_str(&r.into_string()?)?)),
+            Err(ureq::Error::Status(404, _)) => return Ok(None),
+            Err(ureq::Error::Status(503 | 502 | 429, _)) if attempt < 3 => {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                wait *= 2;
+            }
+            Err(ureq::Error::Status(code, r)) => {
+                let body = r.into_string().unwrap_or_default();
+                let msg = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_default();
+                anyhow::bail!("MusicBrainz antwoordde met fout {code}{}", if msg.is_empty() { String::new() } else { format!(": {msg}") })
+            }
+            Err(ureq::Error::Transport(t)) => anyhow::bail!("geen verbinding met musicbrainz.org ({t})"),
+        }
     }
+    anyhow::bail!("MusicBrainz is te druk (fout 503); probeer het over een minuut opnieuw")
 }
 
 /// Eén GET op de MusicBrainz-API (pad na /ws/2/, zonder fmt). `Null` als MB het niet kent.

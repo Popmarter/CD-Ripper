@@ -421,6 +421,24 @@ async fn mb_get(path: String) -> Res<serde_json::Value> {
     blocking(move || cdrip::musicbrainz::api(&path)).await
 }
 
+/// Controleert of MusicBrainz bereikbaar is; geeft de tijd in milliseconden.
+#[tauri::command]
+async fn mb_ping() -> Res<u64> {
+    blocking(|| {
+        let t = std::time::Instant::now();
+        cdrip::musicbrainz::api("artist?query=nirvana&limit=1")?;
+        Ok(t.elapsed().as_millis() as u64)
+    })
+    .await
+}
+
+/// Leest musicbrainz.json uit de map van een rip (`null` als die er niet is).
+#[tauri::command]
+fn mb_load(dir: String) -> Res<Option<String>> {
+    let p = std::path::PathBuf::from(dir).join("musicbrainz.json");
+    Ok(std::fs::read_to_string(p).ok())
+}
+
 /// Bewaart wat MusicBrainz gaf en de keuze (Ja/Nee) als musicbrainz.json in de map van de rip.
 #[tauri::command]
 fn mb_save(dir: String, json: String) -> Res<()> {
@@ -704,6 +722,8 @@ fn main() {
             discogs_get,
             mb_get,
             mb_save,
+            mb_ping,
+            mb_load,
             open_url,
             get_settings,
             save_settings,

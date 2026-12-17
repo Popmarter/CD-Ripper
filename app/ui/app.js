@@ -298,6 +298,9 @@ async function startRip() {
     updateButtons();
   }
   if (!disc || ripping) return;
+  // MusicBrainz moet na de rip bereikbaar zijn; anders eerst vragen.
+  if (!(await mbPreflight())) { status("Rip niet gestart."); return; }
+  if (ripping) return;
   lastResult = null;
   ripping = true;
   updateButtons();
