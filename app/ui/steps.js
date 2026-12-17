@@ -2,7 +2,7 @@
 
 // ---------------------------------------------------------------- Voortgang
 /** Voortgangsbalk in stappen. Een stap zonder eigen voortgang (scanner,
- *  visiemodel) loopt op de verwachte duur, die van de vorige keren onthouden wordt. */
+ *  leesmodel) loopt op de verwachte duur, die van de vorige keren onthouden wordt. */
 class Steps {
   constructor(bar, text) {
     this.bar = bar;

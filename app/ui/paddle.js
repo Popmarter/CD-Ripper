@@ -90,6 +90,57 @@ const Paddle = {
   /** Read one line (base64 JPEG) with v6 (or `which`). Returns { text, conf } — conf is the
    *  mean character probability. */
   async read(b64, which = "v6") {
+    const { T, C, p, keys } = await this.probs(b64, which);
+    let text = "", last = 0, sum = 0, cnt = 0;
+    for (let s = 0; s < T; s++) {
+      let bi = 0, bv = -1;
+      for (let k = 0; k < C; k++) if (p[s * C + k] > bv) { bv = p[s * C + k]; bi = k; }
+      if (bi !== 0 && bi !== last) { text += keys[bi] || ""; sum += bv; cnt++; }
+      last = bi;
+    }
+    return { text: text.trim(), conf: cnt ? sum / cnt : 0 };
+  },
+  /** How likely the model finds that exactly `text` is on the picture: the CTC likelihood
+   *  (natural log) over all ways the model can write it, from its probabilities per position.
+   *  Spaces are optional. -Infinity when a character is not in the model's list. Only
+   *  meaningful to compare texts on the SAME picture ("12 B9" against "12 B1"). */
+  async score(b64, texts) {
+    const { T, C, p, keys } = await this.probs(b64, "v6");
+    const idx = new Map(keys.map((k, i) => [k, i]).filter(([k, i]) => i > 0 && k));
+    const one = (lab) => {
+      // Standard CTC forward pass in log space over the label with blanks in between.
+      const L = lab.length, S = 2 * L + 1, NEG = -Infinity;
+      const lse = (a, b) => (a === NEG ? b : b === NEG ? a : Math.max(a, b) + Math.log1p(Math.exp(-Math.abs(a - b))));
+      const lp = (t, k) => Math.log(Math.max(1e-30, p[t * C + k]));
+      let prev = new Float64Array(S).fill(NEG);
+      prev[0] = lp(0, 0);
+      if (L) prev[1] = lp(0, lab[0]);
+      for (let t = 1; t < T; t++) {
+        const cur = new Float64Array(S).fill(NEG);
+        for (let s = 0; s < S; s++) {
+          const k = s % 2 ? lab[(s - 1) / 2] : 0;
+          let v = prev[s];
+          if (s > 0) v = lse(v, prev[s - 1]);
+          if (s > 1 && s % 2 && lab[(s - 1) / 2] !== lab[(s - 3) / 2]) v = lse(v, prev[s - 2]);
+          cur[s] = v === NEG ? NEG : v + lp(t, k);
+        }
+        prev = cur;
+      }
+      return S > 1 ? lse(prev[S - 1], prev[S - 2]) : prev[0];
+    };
+    return texts.map((t) => {
+      const variants = [String(t).replace(/\s+/g, " ").trim(), String(t).replace(/\s+/g, "")];
+      let best = -Infinity;
+      for (const v of variants) {
+        const lab = [...v].map((ch) => (ch === " " ? keys.length - 1 : idx.get(ch)));
+        if (lab.some((x) => x == null)) continue;
+        best = Math.max(best, one(lab));
+      }
+      return best;
+    });
+  },
+  /** The model's probabilities per position and character for one line picture. */
+  async probs(b64, which = "v6") {
     await this.load();
     const m = this.rec[which];
     const bmp = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + b64)).blob());
@@ -102,15 +153,8 @@ const Paddle = {
     const d = ctx.getImageData(0, 0, W, H).data, n = W * H, x = new Float32Array(3 * n);
     for (let i = 0; i < n; i++) for (let ch = 0; ch < 3; ch++) x[ch * n + i] = (d[4 * i + 2 - ch] / 255 - 0.5) / 0.5; // BGR
     const out = await m.session.run({ [m.session.inputNames[0]]: new ort.Tensor("float32", x, [1, 3, H, W]) });
-    const t = out[m.session.outputNames[0]], [, T, C] = t.dims, p = t.data;
-    let text = "", last = 0, sum = 0, cnt = 0;
-    for (let s = 0; s < T; s++) {
-      let bi = 0, bv = -1;
-      for (let k = 0; k < C; k++) if (p[s * C + k] > bv) { bv = p[s * C + k]; bi = k; }
-      if (bi !== 0 && bi !== last) { text += m.keys[bi] || ""; sum += bv; cnt++; }
-      last = bi;
-    }
-    return { text: text.trim(), conf: cnt ? sum / cnt : 0 };
+    const t = out[m.session.outputNames[0]], [, T, C] = t.dims;
+    return { T, C, p: t.data, keys: m.keys };
   },
   /** The second, independent reading (v4) of the same picture. `same`: true when both models
    *  give the same letters and digits (spaces and punctuation do not count). */

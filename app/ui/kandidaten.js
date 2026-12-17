@@ -304,44 +304,68 @@ async function kdIdentify(info, progress) {
   // Uitgaven die alleen passen omdat Discogs een veld leeg laat, apart melden.
   const empties = remaining.filter((c) => !(outcome.kind === "one" && c.r.id !== outcome.release) && diffs.some((k) => KD_ON_DISC.has(k) && c.marks[k] && c.marks[k].mark === "leeg"));
   if (empties.length) outcome.empty = empties.map((c) => `r${c.r.id}: ${diffs.filter((k) => KD_ON_DISC.has(k) && c.marks[k].mark === "leeg").map((k) => KD_NAMES[k]).join(", ")} leeg op Discogs`);
-  // Hulp (geen hard bewijs): het lokale visiemodel en de foto's op Discogs, alleen als er
+  // Hulp (geen hard bewijs): de PaddleOCR-meting en de foto's op Discogs, alleen als er
   // nog meer dan één uitgave over is.
   if (remaining.length > 1) {
     const hints = [];
-    try { const h = await kdAskModel(info, remaining, progress); if (h) hints.push(h); } catch (e) { hints.push(`Visiemodel (Qwen): niet gebruikt (${e.message || e}).`); }
+    try { const h = await kdMeasure(info, remaining, progress); if (h) hints.push(h); } catch (e) { hints.push(`Meting (PaddleOCR v6): niet gelukt (${e.message || e}).`); }
     try { const h = await kdComparePhotos(remaining, progress); if (h) hints.push(h); } catch (e) { hints.push(`Foto's vergelijken: niet gelukt (${e.message || e}).`); }
     if (hints.length) outcome.hints = hints;
   }
   return { steps, cands, diffs, remaining, outcome };
 }
 
-/** Gesloten vraag aan het lokale visiemodel (Qwen via Ollama): welke van de resterende
- *  matrixcodes staat op de afgerolde binnenring? Telt alleen als hulp. */
-async function kdAskModel(info, remaining, progress) {
+/** Meting met PaddleOCR v6: hoe waarschijnlijk vindt het leesmodel elk van de resterende
+ *  matrixcodes op het plaatje van de matrixregel? Het rekent per code de kans uit dat precies
+ *  die tekens er staan (uit de kansen per positie), dus "12 B9" tegen "12 B1". Kiest alleen bij
+ *  een duidelijke marge; anders blijft het onbeslist. Telt als hulp, niet als hard bewijs. */
+const KD_MARGIN = Math.log(20); // de beste moet minstens 20× waarschijnlijker zijn
+async function kdMeasure(info, remaining, progress) {
   const withMx = remaining.filter((c) => c.f.matrix.length);
   if (withMx.length < 2 || !(info.ringImgs || []).length) return null;
-  // Per kandidaat de codes, zonder "MASTERED BY …" en opmerkingen.
   const opts = [];
-  for (const c of withMx) for (const v of c.f.matrix) { const code = kdMatrixCode(v); if (code && !opts.some((o) => o.code === code)) opts.push({ code, id: c.r.id }); }
-  if (opts.length < 2 || opts.length > 8) return null;
-  // De ringregels die op deze codes lijken (de matrixregel), anders alle regels van de speelkant.
-  const near = info.ringImgs.filter((x) => opts.some((o) => kdFind(kdNorm(x.text).slice(0, 8), o.code) >= 0.6));
-  const pick = (near.length ? near : info.ringImgs.filter((x) => x.side === "speelkant")).slice(0, 2);
-  const imgs = pick.flatMap((x) => x.imgs).slice(0, 4);
-  if (!imgs.length) return null;
-  const st = await invoke("ollama_status");
-  if (!st.running || !st.model) return `Visiemodel (Qwen): niet beschikbaar (${st.message}).`;
-  progress("Het visiemodel kijkt naar de binnenring (gesloten vraag)…");
-  const choices = [...opts.map((o) => o.code), "geen van deze"];
-  const prompt = `These images show engraved text from the inner ring of a CD, unrolled into straight lines (it may be mirrored or upside down, and split into pieces). Which ONE of these codes is engraved there? Options: ${choices.map((c) => `"${c}"`).join(", ")}. Look closely at the last characters. If none matches, answer "geen van deze".`;
-  const schema = { type: "object", properties: { answer: { type: "string", enum: choices } }, required: ["answer"] };
-  const res = await invoke("ollama_read", { images: imgs, prompt, schema });
-  const ans = res && res.answer;
-  const hit = opts.find((o) => o.code === ans);
-  if (!hit) return `Visiemodel (Qwen, hulp): koos geen van de codes${ans ? ` ("${ans}")` : ""}.`;
-  const c = remaining.find((x) => x.r.id === hit.id);
-  if (c) c.hint = (c.hint || "") + "Qwen koos deze matrix. ";
-  return `Visiemodel (Qwen, hulp, geen hard bewijs): koos "${hit.code}" → r${hit.id}. Controleer dit met eigen ogen op de binnenring.`;
+  for (const c of withMx) for (const v of c.f.matrix) { const code = kdMatrixCode(v); if (code && !opts.some((o) => o.code === code)) opts.push({ code, ids: [] }); }
+  for (const c of withMx) for (const v of c.f.matrix) { const o = opts.find((x) => x.code === kdMatrixCode(v)); if (o && !o.ids.includes(c.r.id)) o.ids.push(c.r.id); }
+  if (opts.length < 2) return null;
+  // De ringregel(s) die op deze codes lijken: de stukken van die regel naast elkaar in één plaatje.
+  const lines = info.ringImgs.filter((x) => opts.some((o) => kdFind(kdNorm(x.text).slice(0, 8), o.code) >= 0.6));
+  if (!lines.length) return "Meting (PaddleOCR v6): geen ringregel gevonden die op een van de matrixcodes lijkt.";
+  progress("PaddleOCR v6 meet welke matrixcode op de binnenring staat…");
+  let best = null;
+  for (const l of lines.slice(0, 3)) {
+    const img = await kdJoinPieces(l.imgs);
+    const sc = await Paddle.score(img, opts.map((o) => o.code));
+    const order = sc.map((v, i) => ({ v, o: opts[i] })).sort((a, b) => b.v - a.v);
+    if (!isFinite(order[0].v)) continue;
+    if (!best || order[0].v > best[0].v) best = order;
+  }
+  if (!best) return "Meting (PaddleOCR v6): de codes bevatten tekens die het model niet kent.";
+  const margin = best[0].v - best[1].v;
+  const times = !isFinite(margin) ? "veel" : margin > 20 ? "meer dan een miljard" : `ongeveer ${Math.round(Math.exp(margin)).toLocaleString("nl-NL")}`;
+  if (margin < KD_MARGIN) return `Meting (PaddleOCR v6, hulp): onbeslist. "${best[0].o.code}" en "${best[1].o.code}" zijn ongeveer even waarschijnlijk (${times}× verschil, nodig is 20×).`;
+  for (const id of best[0].o.ids) { const c = remaining.find((x) => x.r.id === id); if (c) c.hint = (c.hint || "") + "PaddleOCR-meting wijst deze matrix aan. "; }
+  return `Meting (PaddleOCR v6, hulp, geen hard bewijs): "${best[0].o.code}" is ${times}× waarschijnlijker dan "${best[1].o.code}" → ${best[0].o.ids.map((i) => `r${i}`).join(", ")}.`;
+}
+
+/** Stukken van één ringregel (base64, al in leesstand) naast elkaar in één plaatje, even hoog,
+ *  met een kleine tussenruimte in de achtergrondkleur. */
+async function kdJoinPieces(imgs) {
+  const bmps = [];
+  for (const b of imgs) bmps.push(await createImageBitmap(await (await fetch("data:image/jpeg;base64," + b)).blob()));
+  const H = 64, gap = 24, ws = bmps.map((b) => Math.round((b.width * H) / b.height));
+  const c = document.createElement("canvas"); c.width = ws.reduce((a, w) => a + w, 0) + gap * (bmps.length + 1); c.height = H;
+  const x = c.getContext("2d", { willReadFrequently: true });
+  // Achtergrond: de mediane kleur van de rand van het eerste stuk.
+  const t = document.createElement("canvas"); t.width = ws[0]; t.height = H;
+  const tx = t.getContext("2d", { willReadFrequently: true }); tx.drawImage(bmps[0], 0, 0, ws[0], H);
+  const d = tx.getImageData(0, 0, ws[0], H).data, edge = [];
+  for (let i = 0; i < ws[0]; i++) { edge.push(d[4 * i]); edge.push(d[4 * ((H - 1) * ws[0] + i)]); }
+  edge.sort((a, b) => a - b);
+  const g = edge[edge.length >> 1];
+  x.fillStyle = `rgb(${g},${g},${g})`; x.fillRect(0, 0, c.width, H);
+  let at = gap;
+  bmps.forEach((b, i) => { x.drawImage(b, at, 0, ws[i], H); at += ws[i] + gap; b.close(); });
+  return c.toDataURL("image/jpeg", 0.92).split(",")[1];
 }
 
 /** De cd op een beeld rond afgerold (48 stralen van 25% tot 98% van de straal × 256

@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-mod ollama;
 mod scanner;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -37,10 +36,6 @@ struct Settings {
     discogs_data_dir: String,
     /// Map voor de lokale MusicBrainz-data (uitgaven met een disc-ID uit mbdump.tar.bz2).
     mb_data_dir: String,
-    /// Ollama op deze pc (leeg = http://localhost:11434) en het visiemodel (leeg = automatisch).
-    /// Alleen voor de gesloten vraag over de binnenring ("B1, B2, B7 of B9?").
-    ollama_url: String,
-    ollama_model: String,
 }
 
 /// Eén ripproces: een album van één of meer cd's.
@@ -601,34 +596,6 @@ async fn discogs_image(url: String) -> Res<tauri::ipc::Response> {
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-// ---------------------------------------------------------------- Ollama (gesloten vraag)
-
-#[tauri::command]
-async fn ollama_status(app: AppHandle) -> Res<ollama::Status> {
-    let s = load_settings(&app);
-    tauri::async_runtime::spawn_blocking(move || ollama::status(&s.ollama_url, &s.ollama_model))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// Laadt het visiemodel alvast (eerste keer: minuten).
-#[tauri::command]
-async fn ollama_load(app: AppHandle) -> Res<String> {
-    let s = load_settings(&app);
-    tauri::async_runtime::spawn_blocking(move || ollama::load(&s.ollama_url, &s.ollama_model))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-/// Stelt het lokale visiemodel een vraag over beelden (JPEG, base64); antwoord volgens `schema`.
-#[tauri::command]
-async fn ollama_read(app: AppHandle, images: Vec<String>, prompt: String, schema: serde_json::Value) -> Res<serde_json::Value> {
-    let s = load_settings(&app);
-    tauri::async_runtime::spawn_blocking(move || ollama::ask(&s.ollama_url, &s.ollama_model, images, &prompt, schema))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
 /// Eén GET op de Discogs-API met het token uit Instellingen. Alleen paden op api.discogs.com.
 #[tauri::command]
 async fn discogs_get(app: AppHandle, path: String) -> Res<serde_json::Value> {
@@ -920,9 +887,6 @@ fn main() {
             discogs_get,
             discogs_image,
             concept_save,
-            ollama_status,
-            ollama_load,
-            ollama_read,
             mbdump_status,
             mbdump_import,
             mb_local,
