@@ -1166,6 +1166,10 @@ fn main() {
         .setup(|app| {
             use tauri::menu::{MenuBuilder, SubmenuBuilder};
             let h = app.handle();
+            // Versienummer in de titelbalk.
+            if let Some(w) = h.get_webview_window("main") {
+                let _ = w.set_title(&format!("CD-Ripper {}", h.package_info().version));
+            }
             let file = SubmenuBuilder::new(h, "&Bestand")
                 .text("read", "Cd &inlezen")
                 .text("rip", "&Rippen")
