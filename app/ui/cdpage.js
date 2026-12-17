@@ -438,17 +438,22 @@ async function readLabelSide(path, onPart) {
 
 // ---------------------------------------------------------------- Discogs
 let lastDiscogsCall = 0;
-async function discogsApi(path, params = {}) {
+async function discogsApi(path, params = {}, tries = 0) {
   const wait = lastDiscogsCall + 1100 - Date.now();
   if (wait > 0) await sleep(wait);
   lastDiscogsCall = Date.now();
   const url = new URL("https://api.discogs.com" + path);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   url.searchParams.set("token", settings.discogs_token);
-  const res = await fetch(url);
-  if (res.status === 429) {
-    await sleep(5000);
-    return discogsApi(path, params);
+  // Nooit eindeloos wachten: een vraag die na 30 s geen antwoord heeft, geeft het op
+  // (anders bleef het herkennen hangen).
+  const res = await fetch(url, { signal: AbortSignal.timeout(30000) }).catch((e) => {
+    log(`Discogs gaf geen antwoord op ${path}: ${e.name === "TimeoutError" ? "na 30 s opgegeven" : e.message || e}`);
+    throw e;
+  });
+  if (res.status === 429 && tries < 6) {
+    await sleep(5000 * (tries + 1));
+    return discogsApi(path, params, tries + 1);
   }
   if (!res.ok) throw new Error(`Discogs ${res.status}`);
   return res.json();
@@ -873,7 +878,7 @@ async function identifyDisc(k) {
         if (allLines.length && allLines.rot) {
           try {
             const np = await saveLabelUpright(sp.label, allLines.rot);
-            if (np !== sp.label) sp.label = np;
+            if (np && np !== sp.label) sp.label = np;
             log(`Labelkant rechtgezet opgeslagen (${(((allLines.rot % 360) + 360) % 360).toFixed(1)}°).`);
           } catch (e) { log(`Labelkant rechtzetten lukte niet: ${e.message || e}`); }
         }

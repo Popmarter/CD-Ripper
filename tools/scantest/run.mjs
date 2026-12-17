@@ -18,6 +18,7 @@ const ui = path.resolve(here, "../../app/ui");
 const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf(name); if (i < 0) return def; const v = args[i + 1]; args.splice(i, 2); return v; };
 const max = Number(opt("--max", "10"));
+const perDisc = Number(opt("--minuten", "10")) * 60 * 1000;
 let browser = opt("--browser", "");
 const roots = args;
 if (!roots.length) { console.log("Gebruik: node tools/scantest/run.mjs <map> [...] [--max 10]"); process.exit(1); }
@@ -32,7 +33,7 @@ const ollamaUrl = (settings.ollama_url || "http://localhost:11434").replace(/\/$
 
 // Cd's zoeken.
 const side = (dir, name) => {
-  for (const f of [`${name}-origineel.png`, `${name}.png`, `${name}.jpg`, `${name}.jpeg`]) if (fs.existsSync(path.join(dir, f))) return path.join(dir, f);
+  for (const f of [`${name}.png`, `${name}.jpg`, `${name}.jpeg`, `${name}-origineel.png`]) if (fs.existsSync(path.join(dir, f))) return path.join(dir, f);
   return null;
 };
 const discs = [];
@@ -97,6 +98,8 @@ const server = http.createServer(async (req, res) => {
       else if (cmd === "ollama_load") out = (await ollamaRead({ images: [], prompt: "ok", schema: { type: "object", properties: { ok: { type: "string" } } } }).catch(() => null), "geladen");
       else if (cmd === "ollama_read") out = await ollamaRead(a);
       else if (cmd === "drives" || cmd === "rips") out = [];
+      // De test verandert nooit iets aan de scans in je archief.
+      else if (cmd === "scan_write") throw new Error("de scantest slaat niets op");
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ ok: out }));
     }
@@ -163,21 +166,30 @@ const report = [`Scantest CD-Ripper ${new Date().toLocaleString("nl-NL")}`, ""];
 for (const [i, d] of discs.entries()) {
   current = d;
   console.log(`\n[${i + 1}/${discs.length}] ${d.dir}`);
-  await send("Page.navigate", { url: `http://127.0.0.1:${port}/index.html` });
-  await sleep(1500);
   const t0 = Date.now();
+  let r;
+  try {
+  await send("Page.navigate", { url: `http://127.0.0.1:${port}/index.html` });
+  // Wachten tot de pagina en de app-code geladen zijn.
+  for (let n = 0; n < 60; n++) {
+    await sleep(500);
+    if (await evaluate(`typeof identifyDisc === 'function' && typeof invoke === 'function' && !!document.querySelector('#log')`).catch(() => false)) break;
+  }
   await evaluate(`(async () => { scanProj = await invoke('scan_project'); identifyDisc(1); })()`);
   let state = "";
-  while (Date.now() - t0 < 20 * 60 * 1000) {
+  while (Date.now() - t0 < perDisc) {
     await sleep(3000);
-    state = await evaluate(`(cdInfo[1] || {}).state || ''`);
+    state = await evaluate(`(cdInfo[1] || {}).state || ''`).catch(() => "");
     if (state === "done") break;
   }
-  const r = await evaluate(`(() => {
+  r = await evaluate(`(() => {
     const info = cdInfo[1] || {};
     const rows = (info.results || []).slice(0, 5).map((x) => ({ id: x.rel.id, title: (x.rel.artists || []).map(a => a.name).join(', ') + ' – ' + x.rel.title, label: (x.rel.labels || []).map(l => l.catno).join(' / '), country: x.rel.country, score: x.score, points: Math.round(x.points * 10) / 10, why: document.createElement('div').appendChild(Object.assign(document.createElement('span'), { innerHTML: candidateWhy(x) })).textContent }));
     return { certainty: info.certainty, margin: info.margin, rows, summary: document.querySelector('#cd-summary').textContent, doubts: info.doubts || [], codes: (info.codes || []).map(c => (c.unconfirmed ? 'aanwijzing ' : 'feit ') + (c.type) + ': ' + c.text), log: document.querySelector('#log').value.split('\\n').slice(-60) };
   })()`);
+  } catch (e) {
+    r = { certainty: "", margin: 0, rows: [], summary: `Testfout: ${e.message || e}`, doubts: [], codes: [], log: [] };
+  }
   const secs = Math.round((Date.now() - t0) / 1000);
   const top = r.rows[0];
   const verdict = !d.known ? "onbekend (geen eerdere koppeling)" : top && String(top.id) === d.known ? "KLOPT" : `FOUT (eerder gekoppeld: ${d.known})`;
