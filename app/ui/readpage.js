@@ -42,6 +42,24 @@ const RIGHTS = /\b(BIEM|GEMA|STEMRA|SACEM|SDRM|S\.?I\.?A\.?E\.?|SGAE|SABAM|JASRA
 const PLANTS = /\b(SONY\s?DADC|DADC|PDO|PHILIPS|DUPLI\s?COLOR|SONOPRESS|ZYX|WME|WEA\s?MANUFACTURING|EMI\s?(SWINDON|UDEN)?|NIMBUS|DISCTRONICS|OPTIMAL|OPTIMES|MPO|DOCDATA|JVC|DENON|TECHNICOLOR|CINRAM|MDS|DISC\s?CENTER|EDC|POLYGRAM|MASTERED\s?BY|MASTERING|DIGITAL\s?AUDIO\s?MASTERING)\b/i;
 
 const clean = (t) => String(t || "").replace(/\s+/g, " ").trim();
+/** Alleen Latijns schrift, cijfers en leestekens: het leesmodel kent ook Chinese tekens en
+ *  kiest er soms een bij twijfel (用, 血). Die horen niet op een westerse cd. */
+const latin = (t) => clean(String(t || "").replace(/[^\p{Script=Latin}\p{N}\p{P}\p{Zs}℗©®+=<>|~^$&]/gu, " "));
+
+/** Hoe sterk twee lezingen op elkaar lijken (0..1), op letters en cijfers. */
+function likeness(a, b) {
+  a = key(a); b = key(b);
+  if (!a || !b) return 0;
+  if (a.includes(b) || b.includes(a)) return Math.min(a.length, b.length) / Math.max(a.length, b.length) >= 0.5 ? 1 : 0.6;
+  const m = a.length, n = b.length;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return 1 - prev[n] / Math.max(m, n);
+}
 const key = (t) => clean(t).toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 /** Een cd-scan laden en het midden van de cd zoeken. */
@@ -81,7 +99,7 @@ async function readRing(path) {
       let best = null;
       for (const img of [l.plain, l.turned, l.mirrored, await flipV(l.plain)]) {
         const r = await Paddle.read(img);
-        const text = clean(r.text);
+        const text = latin(r.text);
         if (key(text).length < 3) continue;
         if (!best || r.conf > best.conf) best = { text, conf: r.conf };
       }
@@ -106,7 +124,7 @@ async function readLabel(path) {
       const c = document.createElement("canvas"); c.width = im.width; c.height = im.height;
       c.getContext("2d").drawImage(im, 0, 0);
       im.close();
-      const all = (await Paddle.readAll(c)).filter((x) => x.conf >= 0.5 && key(x.text).length >= 2).map((x) => ({ ...x, text: clean(x.text) }));
+      const all = (await Paddle.readAll(c)).filter((x) => x.conf >= 0.5 && key(x.text).length >= 2).map((x) => ({ ...x, text: latin(x.text) })).filter((x) => key(x.text).length >= 2);
       const score = all.reduce((a, x) => a + x.conf * key(x.text).length, 0);
       if (!best || score > best.score) best = { score, lines: all, rot };
     }
@@ -114,6 +132,58 @@ async function readLabel(path) {
     d.bmp.close();
   }
   return best || { lines: [], rot: 0 };
+}
+
+/** De tekst langs de buitenrand van het label ("Made in Austria", copyrighttekst): die
+ *  staat in een boog. De rand wordt afgerold tot een rechte strook en in stukken gelezen,
+ *  gewoon en 180° gedraaid (tekst onderaan staat vanaf het midden op zijn kop). */
+async function readRim(path) {
+  const d = await loadDisc(path);
+  const ppm = 12, rMin = 46, rMax = 59.5;
+  let strip;
+  try {
+    const half = (rMax + 1) * d.pxPerMm, scale = Math.min(1, (ppm * 1.5) / d.pxPerMm), sp = Math.round(2 * half * scale);
+    const c = document.createElement("canvas"); c.width = c.height = sp;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, sp, sp);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(d.bmp, d.x - half, d.y - half, 2 * half, 2 * half, 0, 0, sp, sp);
+    const sd = ctx.getImageData(0, 0, sp, sp).data;
+    // Iets meer dan een hele ronde, zodat tekst op de naad ook heel blijft.
+    strip = unwrapRing(sd, sp, sp, sp / 2, sp / 2, d.pxPerMm * scale, rMin, rMax, -Math.PI / 2, 1.5 * Math.PI + 0.6, ppm);
+  } finally {
+    d.bmp.close();
+  }
+  const full = document.createElement("canvas"); full.width = strip.width; full.height = strip.height;
+  full.getContext("2d").putImageData(new ImageData(strip.data, strip.width, strip.height), 0, 0);
+  const out = [], step = 1100, w = 1500;
+  for (let x0 = 0; x0 < full.width; x0 += step) {
+    const cw = Math.min(w, full.width - x0);
+    if (cw < 200) break;
+    for (const turned of [false, true]) {
+      const c = document.createElement("canvas"); c.width = cw; c.height = full.height;
+      const ctx = c.getContext("2d");
+      if (turned) { ctx.translate(cw, full.height); ctx.rotate(Math.PI); }
+      ctx.drawImage(full, x0, 0, cw, full.height, 0, 0, cw, full.height);
+      for (const l of await Paddle.readAll(c)) {
+        const text = latin(l.text);
+        if (l.conf >= 0.6 && key(text).length >= 4) out.push({ text, conf: l.conf });
+      }
+    }
+  }
+  return out;
+}
+
+/** Lezingen van dezelfde tekst (twee schalen, overlappende stukken) samenvoegen: per groep
+ *  alleen de beste. `list`: [{ text, conf, side }]. */
+function bestReadings(list, same = 0.55) {
+  const kept = [];
+  for (const r of [...list].sort((a, b) => b.conf - a.conf || key(b.text).length - key(a.text).length)) {
+    const host = kept.find((k) => likeness(k.text, r.text) >= same);
+    if (host) { if (!host.sides.includes(r.side)) host.sides.push(r.side); continue; }
+    kept.push({ ...r, sides: [r.side] });
+  }
+  return kept;
 }
 
 /** PNG zonder pHYs (canvas.toBlob) krijgt de resolutie terug, anders weet de app bij het
@@ -166,7 +236,7 @@ async function saveLabelUpright(path, rot) {
 // ---------------------------------------------------------------- Vaste regels
 
 /** Labelregels in rijen zetten. `lines`: [{ text, box }] van boven naar beneden. */
-function classifyLabel(lines) {
+function classifyLabel(lines, opts = {}) {
   const out = [];
   const put = (field, value) => value && out.push({ field, value: clean(value) });
   const used = new Set();
@@ -226,7 +296,7 @@ function classifyLabel(lines) {
   // Artiest en titel: de twee bovenste regels die groot gedrukt zijn (minstens half zo
   // hoog als de grootste); de bovenste is meestal de artiest.
   const maxH = Math.max(0, ...left.map((l) => l.box.h));
-  const pair = left.filter((l) => l.box.h >= maxH * 0.5).sort((a, b) => a.box.y - b.box.y).slice(0, 2);
+  const pair = opts.noTitle ? [] : left.filter((l) => l.box.h >= maxH * 0.5).sort((a, b) => a.box.y - b.box.y).slice(0, 2);
   if (pair[0]) { put("artist", pair[0].rest); used.add(pair[0].i); }
   if (pair[1]) { put("title", pair[1].rest); used.add(pair[1].i); }
   for (const l of left) if (!used.has(l.i)) put("other", l.rest);
@@ -268,6 +338,7 @@ async function readScans(k) {
     { id: "save", label: "Rechtgezet label opslaan (PNG)", secs: 8 },
     { id: "play", label: "Binnenring van de speelkant lezen", secs: 25 },
     { id: "ring", label: "Binnenring door het label heen lezen", secs: 25 },
+    { id: "rim", label: "Tekst langs de rand van het label lezen", secs: 20 },
   ]);
   const add = (field, value, side, how) => {
     if (!value) return;
@@ -293,11 +364,22 @@ async function readScans(k) {
       log(`Labelkant rechtzetten lukte niet: ${e.message || e}`);
     }
     // De binnenring: op de speelkant, en door het doorzichtige plastic van de labelkant.
+    // Per regel alleen de beste lezing (de andere schaal of stand gaf vaak een verminkte).
     readSteps.step("play");
-    for (const r of await readRing(sp.play)) for (const part of splitRing(r.text)) add(classifyRing(part), part, "speelkant (binnenring)", "scanner");
-    renderRead();
+    const ring = [];
+    for (const r of await readRing(sp.play)) for (const part of splitRing(r.text)) ring.push({ text: part, conf: r.conf, side: "speelkant (binnenring)" });
     readSteps.step("ring");
-    for (const r of await readRing(sp.label)) for (const part of splitRing(r.text)) add(classifyRing(part), part, "labelkant (binnenring)", "scanner");
+    for (const r of await readRing(sp.label)) for (const part of splitRing(r.text)) ring.push({ text: part, conf: r.conf, side: "labelkant (binnenring)" });
+    for (const r of bestReadings(ring)) for (const side of r.sides) add(classifyRing(r.text), r.text, side, "scanner");
+    renderRead();
+    readSteps.step("rim");
+    const rim = bestReadings((await readRim(sp.label)).map((r) => ({ ...r, side: "labelkant (rand)" })));
+    // Wat al op het label gelezen is (of een stukje daarvan), niet nog eens.
+    const lines = rim.filter((r) => !info.rows.some((x) => likeness(x.value, r.text) >= 0.7)).map((r) => ({ text: r.text, box: { x: 0, y: 0, w: 0, h: 0 } }));
+    for (const c of classifyLabel(lines, { noTitle: true })) add(c.field, c.value, "labelkant (rand)", "scanner");
+    // Losse brokjes van de randtekst die eerder op het label gelezen waren ("ASTRA", "OMPAC"):
+    // nu de hele regel er staat, weg ermee.
+    info.rows = info.rows.filter((x) => !(x.field === "other" && x.sides.includes("labelkant") && rim.some((r) => key(r.text).includes(key(x.value)) || likeness(r.text, x.value) >= 0.6)));
     // Wat de cd zelf gaf tijdens het rippen.
     const ri = ripInfo[k];
     if (ri) {
