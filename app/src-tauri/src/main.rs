@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod ollama;
 mod scanner;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -34,6 +35,10 @@ struct Settings {
     discogs_token: String,
     /// Map voor de lokale Discogs-data (alleen cd's uit de maandelijkse dump).
     discogs_data_dir: String,
+    /// Ollama op deze pc (leeg = http://localhost:11434) en het visiemodel (leeg = automatisch).
+    /// Alleen voor de gesloten vraag over de binnenring ("B1, B2, B7 of B9?").
+    ollama_url: String,
+    ollama_model: String,
 }
 
 /// Eén ripproces: een album van één of meer cd's.
@@ -528,6 +533,68 @@ fn mb_save(dir: String, json: String) -> Res<()> {
     std::fs::write(dir.join("musicbrainz.json"), json).map_err(|e| e.to_string())
 }
 
+/// Een concept-inzending voor Discogs (tekst) in de map van de rip.
+#[tauri::command]
+fn concept_save(dir: String, text: String) -> Res<String> {
+    let dir = std::path::PathBuf::from(dir);
+    if !dir.is_dir() {
+        return Err("map van de rip niet gevonden".into());
+    }
+    let f = dir.join("discogs-inzending.txt");
+    std::fs::write(&f, text).map_err(|e| e.to_string())?;
+    Ok(f.display().to_string())
+}
+
+/// Een foto van Discogs (alleen i.discogs.com), als ruwe bytes.
+#[tauri::command]
+async fn discogs_image(url: String) -> Res<tauri::ipc::Response> {
+    if !url.starts_with("https://i.discogs.com/") {
+        return Err("alleen foto's van i.discogs.com".into());
+    }
+    let bytes = blocking(move || {
+        let resp = ureq::AgentBuilder::new()
+            .timeout(std::time::Duration::from_secs(30))
+            .user_agent("CD-Ripper/1.0")
+            .build()
+            .get(&url)
+            .call()?;
+        let mut buf = Vec::new();
+        use std::io::Read;
+        resp.into_reader().take(20 << 20).read_to_end(&mut buf)?;
+        Ok(buf)
+    })
+    .await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+// ---------------------------------------------------------------- Ollama (gesloten vraag)
+
+#[tauri::command]
+async fn ollama_status(app: AppHandle) -> Res<ollama::Status> {
+    let s = load_settings(&app);
+    tauri::async_runtime::spawn_blocking(move || ollama::status(&s.ollama_url, &s.ollama_model))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Laadt het visiemodel alvast (eerste keer: minuten).
+#[tauri::command]
+async fn ollama_load(app: AppHandle) -> Res<String> {
+    let s = load_settings(&app);
+    tauri::async_runtime::spawn_blocking(move || ollama::load(&s.ollama_url, &s.ollama_model))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Stelt het lokale visiemodel een vraag over beelden (JPEG, base64); antwoord volgens `schema`.
+#[tauri::command]
+async fn ollama_read(app: AppHandle, images: Vec<String>, prompt: String, schema: serde_json::Value) -> Res<serde_json::Value> {
+    let s = load_settings(&app);
+    tauri::async_runtime::spawn_blocking(move || ollama::ask(&s.ollama_url, &s.ollama_model, images, &prompt, schema))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Eén GET op de Discogs-API met het token uit Instellingen. Alleen paden op api.discogs.com.
 #[tauri::command]
 async fn discogs_get(app: AppHandle, path: String) -> Res<serde_json::Value> {
@@ -557,6 +624,9 @@ struct ScanDisc {
     image_dir: PathBuf,
     play: Option<PathBuf>,
     label: Option<PathBuf>,
+    /// Extra scans met de cd gedraaid (voor de binnenring).
+    play2: Option<PathBuf>,
+    label2: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -580,7 +650,14 @@ fn scan_project(state: State<'_, AppState>) -> Option<ScanProject> {
             let dir = scans_dir(d);
             // Eén bestand per kant: PNG (vanaf 0.9.8), oudere scans nog JPEG.
             let file = |n: &str| ["png", "jpg"].iter().map(|e| dir.join(format!("{n}.{e}"))).find(|f| f.is_file());
-            ScanDisc { disc: i as u32 + 1, image_dir: d.image_dir.clone(), play: file("speelkant"), label: file("labelkant") }
+            ScanDisc {
+                disc: i as u32 + 1,
+                image_dir: d.image_dir.clone(),
+                play: file("speelkant"),
+                label: file("labelkant"),
+                play2: file("speelkant-2"),
+                label2: file("labelkant-2"),
+            }
         })
         .collect();
     Some(ScanProject { id: p.id.clone(), discs: p.discs, ripped_all: p.done(), list })
@@ -668,12 +745,20 @@ async fn scan_read(state: State<'_, AppState>, path: String) -> Res<tauri::ipc::
 /// Legt vast welke scan de speelkant en welke de labelkant is
 /// (speelkant.png / labelkant.png in de map Scans van de cd; één bestand per kant).
 #[tauri::command]
-async fn scan_assign(state: State<'_, AppState>, disc: u32, play: Option<String>, label: Option<String>) -> Res<()> {
+async fn scan_assign(
+    state: State<'_, AppState>,
+    disc: u32,
+    play: Option<String>,
+    label: Option<String>,
+    extra: Option<bool>,
+) -> Res<()> {
     let d = project_disc(&state, disc)?;
     let dir = scans_dir(&d);
+    // Extra scans (cd gedraaid) krijgen de namen speelkant-2 / labelkant-2.
+    let (np, nl) = if extra.unwrap_or(false) { ("speelkant-2", "labelkant-2") } else { ("speelkant", "labelkant") };
     // Eerst naar tijdelijke namen, zodat omwisselen ook werkt.
     let mut moves = Vec::new();
-    for (src, name) in [(play, "speelkant"), (label, "labelkant")] {
+    for (src, name) in [(play, np), (label, nl)] {
         let Some(src) = src else { continue };
         let src = PathBuf::from(src);
         check_scan_path(&state, &src)?;
@@ -799,6 +884,11 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             discogs_get,
+            discogs_image,
+            concept_save,
+            ollama_status,
+            ollama_load,
+            ollama_read,
             mb_get,
             mb_save,
             mb_ping,

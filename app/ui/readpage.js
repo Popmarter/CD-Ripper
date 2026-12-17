@@ -100,19 +100,118 @@ async function flipV(b64) {
   return c.toDataURL("image/jpeg", 0.92).split(",")[1];
 }
 
-/** De tekst in de binnenring: elke tekstband afgerold tot rechte regels, op twee schalen.
- *  Elke regel in vier standen gelezen (gewoon, op zijn kop, gespiegeld, gespiegeld op zijn
- *  kop: op de speelkant staat de tekst in spiegelschrift); de stand met de hoogste
- *  zekerheid telt. Geeft [{ text, conf }]. */
-async function readRing(path) {
+/** Een regelbeeld (base64 JPEG) in een andere stand en/of bewerkt, weer als base64 JPEG.
+ *  stand: 0 gewoon, 1 op zijn kop, 2 gespiegeld, 3 gespiegeld op zijn kop.
+ *  bewerking: "" niets, "inv" omgekeerd (licht op donker), "contrast" sterk lokaal contrast,
+ *  "edge" randfilter langs de letters (gegraveerde tekst), "up" 2× opgeschaald. */
+async function lineVariant(b64, o, fx) {
+  const im = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + b64)).blob());
+  const k = fx === "up" ? 2 : 1;
+  const c = document.createElement("canvas"); c.width = im.width * k; c.height = im.height * k;
+  const x = c.getContext("2d", { willReadFrequently: true });
+  x.imageSmoothingQuality = "high";
+  if (o === 1) { x.translate(c.width, c.height); x.rotate(Math.PI); }
+  else if (o === 2) { x.translate(c.width, 0); x.scale(-1, 1); }
+  else if (o === 3) { x.translate(0, c.height); x.scale(1, -1); }
+  x.drawImage(im, 0, 0, c.width, c.height);
+  im.close();
+  if (fx === "inv" || fx === "contrast" || fx === "edge") {
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    const d = x.getImageData(0, 0, c.width, c.height), p = d.data, W = c.width, H = c.height;
+    const L = new Float32Array(W * H);
+    for (let q = 0; q < W * H; q++) L[q] = 0.299 * p[q * 4] + 0.587 * p[q * 4 + 1] + 0.114 * p[q * 4 + 2];
+    let out = L;
+    if (fx === "inv") out = L.map((v) => 255 - v);
+    else if (fx === "contrast") {
+      // Per kolomvenster (±H) naar het volle bereik rekken: zwakke gravure wordt zichtbaar.
+      out = new Float32Array(W * H);
+      const r = Math.max(8, H);
+      const cmin = new Float32Array(W), cmax = new Float32Array(W);
+      for (let xx = 0; xx < W; xx++) { let lo = 255, hi = 0; for (let y = 0; y < H; y++) { const v = L[y * W + xx]; if (v < lo) lo = v; if (v > hi) hi = v; } cmin[xx] = lo; cmax[xx] = hi; }
+      for (let xx = 0; xx < W; xx++) {
+        let lo = 255, hi = 0;
+        for (let d2 = -r; d2 <= r; d2++) { const z = Math.min(W - 1, Math.max(0, xx + d2)); if (cmin[z] < lo) lo = cmin[z]; if (cmax[z] > hi) hi = cmax[z]; }
+        const span = Math.max(24, hi - lo);
+        for (let y = 0; y < H; y++) out[y * W + xx] = ((L[y * W + xx] - lo) / span) * 255;
+      }
+    } else {
+      // Randfilter (Sobel, beide richtingen): de randen van gegraveerde letters donker op wit.
+      out = new Float32Array(W * H).fill(255);
+      let mx = 1;
+      const g = new Float32Array(W * H);
+      for (let y = 1; y < H - 1; y++) for (let xx = 1; xx < W - 1; xx++) {
+        const a = (yy, xq) => L[yy * W + xq];
+        const gx = a(y - 1, xx + 1) + 2 * a(y, xx + 1) + a(y + 1, xx + 1) - a(y - 1, xx - 1) - 2 * a(y, xx - 1) - a(y + 1, xx - 1);
+        const gy = a(y + 1, xx - 1) + 2 * a(y + 1, xx) + a(y + 1, xx + 1) - a(y - 1, xx - 1) - 2 * a(y - 1, xx) - a(y - 1, xx + 1);
+        const m = Math.hypot(gx, gy); g[y * W + xx] = m; if (m > mx) mx = m;
+      }
+      for (let q = 0; q < W * H; q++) out[q] = 255 - Math.min(255, (g[q] / mx) * 400);
+    }
+    for (let q = 0; q < W * H; q++) { const v = Math.max(0, Math.min(255, out[q])); p[q * 4] = p[q * 4 + 1] = p[q * 4 + 2] = v; }
+    x.putImageData(d, 0, 0);
+  }
+  return c.toDataURL("image/jpeg", 0.92).split(",")[1];
+}
+
+/** Een vingerafdruk van de binnenring rond de cd (randenergie per halve graad, in 6
+ *  banden van de straal): om de draaiing tussen twee scans van dezelfde kant te vinden. */
+function ringSignature(d) {
+  // 15–40 mm: buiten het gat (dat is overal gelijk), met de binnenring en de rand van het label.
+  const ppm = 4, rMin = 15, rMax = 40, a0 = -Math.PI / 2;
+  const half = (rMax + 1) * d.pxPerMm, scale = Math.min(1, (ppm * 2) / d.pxPerMm), sp = Math.round(2 * half * scale);
+  const c = document.createElement("canvas"); c.width = c.height = sp;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(d.bmp, d.x - half, d.y - half, 2 * half, 2 * half, 0, 0, sp, sp);
+  const st = unwrapRing(ctx.getImageData(0, 0, sp, sp).data, sp, sp, sp / 2, sp / 2, d.pxPerMm * scale, rMin, rMax, a0, a0 + 2 * Math.PI, ppm);
+  const W = st.width, H = st.height, N = 720, bands = 6, sig = new Float32Array(bands * N);
+  const lum = (q) => 0.299 * st.data[q * 4] + 0.587 * st.data[q * 4 + 1] + 0.114 * st.data[q * 4 + 2];
+  for (let y = 0; y < H - 1; y++) {
+    const b = Math.min(bands - 1, Math.floor((y / H) * bands));
+    for (let x = 0; x < W; x++) {
+      const q = y * W + x, e = Math.abs(lum(y * W + ((x + 1) % W)) - lum(q)) + Math.abs(lum(q + W) - lum(q));
+      sig[b * N + Math.floor((x / W) * N)] += e;
+    }
+  }
+  // Per band normaliseren (gemiddelde eraf), zodat helderheid en licht niet meetellen.
+  for (let b = 0; b < bands; b++) {
+    let m = 0; for (let i = 0; i < N; i++) m += sig[b * N + i]; m /= N;
+    let v = 0; for (let i = 0; i < N; i++) { sig[b * N + i] -= m; v += sig[b * N + i] ** 2; }
+    v = Math.sqrt(v) || 1; for (let i = 0; i < N; i++) sig[b * N + i] /= v;
+  }
+  return sig;
+}
+
+/** Hoeveel graden scan B gedraaid is ten opzichte van scan A, en hoe zeker (0..1). */
+function ringOffset(a, b) {
+  const N = 720, bands = a.length / N;
+  let best = -Infinity, at = 0;
+  const all = new Float32Array(N);
+  for (let off = 0; off < N; off++) {
+    let s = 0;
+    for (let bnd = 0; bnd < bands; bnd++) for (let i = 0; i < N; i++) s += a[bnd * N + i] * b[bnd * N + ((i + off) % N)];
+    all[off] = s;
+    if (s > best) { best = s; at = off; }
+  }
+  // Zekerheid: hoe ver de piek boven de rest uitsteekt (buiten ±5°).
+  let second = -Infinity;
+  for (let off = 0; off < N; off++) { const dd = Math.min(Math.abs(off - at), N - Math.abs(off - at)); if (dd > 10 && all[off] > second) second = all[off]; }
+  return { deg: at / 2, sure: best > 0 ? Math.max(0, Math.min(1, (best - second) / best)) : 0 };
+}
+
+/** Eén scan: alle regels van de binnenring, elk in vier standen gelezen, en in de beste
+ *  stand ook nog bewerkt (omgekeerd, sterk contrast, randfilter, opgeschaald); de zekerste
+ *  lezing per regel telt. Geeft { pieces, sig }. */
+async function readRingScan(path, withSig) {
   const d = await loadDisc(path);
-  let sets;
+  let sets, sig = null;
   try {
     sets = [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }].map((o) => ringTextLines(d.bmp, d.pxPerMm, d.x, d.y, o));
+    if (withSig) sig = ringSignature(d);
   } finally {
     d.bmp.close();
   }
   const out = [];
+  const ok = (t) => key(t).length >= 3 || (key(t).length === 2 && /\d/.test(t));
   for (const set of sets) {
     for (const l of (set.each || []).slice(0, 10)) {
       let best = null;
@@ -121,22 +220,51 @@ async function readRing(path) {
         const r = await Paddle.read(imgs[o]);
         const text = latin(r.text);
         // Korte stukjes ("12", "B9") alleen als er een cijfer in staat.
-        if (key(text).length < 3 && !(key(text).length === 2 && /\d/.test(text))) continue;
+        if (!ok(text)) continue;
         // Gedraaid of gespiegeld gelezen: de tekst loopt dan tegen de richting van de ring in.
-        if (!best || r.conf > best.conf) best = { text, conf: r.conf, back: o === 1 || o === 2 };
+        if (!best || r.conf > best.conf) best = { text, conf: r.conf, o, img: imgs[o], back: o === 1 || o === 2 };
+      }
+      // Bewerkte versies in de beste stand (of in alle standen als niets las).
+      const tries = best ? [best.o] : [0, 1, 2, 3];
+      for (const o of tries) for (const fx of ["contrast", "edge", "inv", "up"]) {
+        const img = await lineVariant(l.plain, o, fx);
+        const r = await Paddle.read(img);
+        const text = latin(r.text);
+        if (!ok(text)) continue;
+        if (!best || r.conf > best.conf + 0.02) best = { text, conf: r.conf, o, img, back: o === 1 || o === 2, fx };
       }
       if (best && best.conf >= 0.5) out.push({ ...best, r: l.r, deg: l.deg, span: l.span });
     }
   }
-  // Dezelfde plek in de ring (twee schalen) is dezelfde tekst: alleen de zekerste lezing.
-  const overlap = (a, b) => {
-    if (a.deg == null || b.deg == null || Math.abs(a.r - b.r) > 1.2) return false;
-    const d = (((b.deg - a.deg) % 360) + 540) % 360 - 180; // b ten opzichte van a, -180..180
-    const lo = Math.max(0, d), hi = Math.min(a.span, d + b.span);
-    return hi - lo > 0.4 * Math.min(a.span, b.span);
+  return { pieces: out, sig };
+}
+
+/** De binnenring van een kant, uit één of twee scans (de tweede met de cd gedraaid). De
+ *  draaiing wordt zelf bepaald; per plek in de ring telt de best leesbare lezing. Daarna
+ *  vormen stukken op dezelfde ring één regel. Geeft [{ text, conf, pieces?, imgs? }]. */
+async function readRing(path, extraPath, note) {
+  const a = await readRingScan(path, !!extraPath);
+  let all = a.pieces.map((p) => ({ ...p, scan: 1 }));
+  if (extraPath) {
+    try {
+      const b = await readRingScan(extraPath, true);
+      const off = ringOffset(a.sig, b.sig);
+      if (note) note(`gedraaid ${Math.round(off.deg)}° (${off.sure >= 0.15 ? "zeker" : "onzeker"})`);
+      // Pas als de draaiing duidelijk is, tellen de stukken van scan 2 op hun plek mee.
+      if (off.sure >= 0.15) all = all.concat(b.pieces.map((p) => ({ ...p, deg: (((p.deg - off.deg) % 360) + 360) % 360, scan: 2 })));
+    } catch (e) {
+      if (note) note(`extra scan niet te gebruiken (${e.message || e})`);
+    }
+  }
+  // Dezelfde plek in de ring (twee schalen, twee scans) is dezelfde tekst: alleen de zekerste lezing.
+  const overlap = (p, q) => {
+    if (p.deg == null || q.deg == null || Math.abs(p.r - q.r) > 1.2) return false;
+    const dd = (((q.deg - p.deg) % 360) + 540) % 360 - 180; // q ten opzichte van p, -180..180
+    const lo = Math.max(0, dd), hi = Math.min(p.span, dd + q.span);
+    return hi - lo > 0.4 * Math.min(p.span, q.span);
   };
   const kept = [];
-  for (const r of out.sort((a, b) => b.conf - a.conf)) if (!kept.some((k) => overlap(k, r))) kept.push(r);
+  for (const r of all.sort((x, y) => y.conf - x.conf)) if (!kept.some((k) => overlap(k, r))) kept.push(r);
   return joinRing(kept);
 }
 
@@ -167,7 +295,7 @@ function joinRing(pieces) {
       if (gap > gapMax) { gapMax = gap; gapAt = (i + 1) % items.length; }
     }
     const ordered = [...items.slice(gapAt), ...items.slice(0, gapAt)];
-    out.push({ text: ordered.map((p) => p.text).join(" "), conf: Math.min(...ordered.map((p) => p.conf)), r: g.r, pieces: ordered.map((p) => p.text) });
+    out.push({ text: ordered.map((p) => p.text).join(" "), conf: Math.min(...ordered.map((p) => p.conf)), r: g.r, pieces: ordered.map((p) => p.text), imgs: ordered.map((p) => p.img).filter(Boolean) });
   }
   return out;
 }
@@ -470,8 +598,8 @@ async function readScans(k) {
     { id: "paddle", label: "PaddleOCR laden", secs: 4 },
     { id: "label", label: "Label rechtzetten en lezen", secs: 25 },
     { id: "save", label: "Rechtgezet label opslaan (PNG)", secs: 8 },
-    { id: "play", label: "Binnenring van de speelkant lezen", secs: 25 },
-    { id: "ring", label: "Binnenring door het label heen lezen", secs: 25 },
+    { id: "play", label: "Binnenring van de speelkant lezen", secs: 45 },
+    { id: "ring", label: "Binnenring door het label heen lezen", secs: 45 },
     { id: "rim", label: "Tekst langs de rand van het label lezen", secs: 20 },
   ]);
   const add = (field, value, side, how, pieces) => {
@@ -501,9 +629,12 @@ async function readScans(k) {
     // Per regel alleen de beste lezing (de andere schaal of stand gaf vaak een verminkte).
     readSteps.step("play");
     const ring = [];
-    for (const r of await readRing(sp.play)) { const parts = splitRing(r.text); for (const part of parts) ring.push({ text: part, conf: r.conf, side: "speelkant (binnenring)", pieces: parts.length === 1 ? r.pieces : null }); }
+    info.ringImgs = [];
+    const keepImgs = (r, side) => { const imgs = r.imgs || (r.img ? [r.img] : []); if (imgs.length) info.ringImgs.push({ side, text: r.text, imgs }); };
+    const turnNote = (side) => (t) => log(`${side}: extra scan ${t}.`);
+    for (const r of await readRing(sp.play, sp.play2, turnNote("Speelkant"))) { keepImgs(r, "speelkant"); const parts = splitRing(r.text); for (const part of parts) ring.push({ text: part, conf: r.conf, side: "speelkant (binnenring)", pieces: parts.length === 1 ? r.pieces : null }); }
     readSteps.step("ring");
-    for (const r of await readRing(sp.label)) { const parts = splitRing(r.text); for (const part of parts) ring.push({ text: part, conf: r.conf, side: "labelkant (binnenring)", pieces: parts.length === 1 ? r.pieces : null }); }
+    for (const r of await readRing(sp.label, sp.label2, turnNote("Labelkant"))) { keepImgs(r, "labelkant"); const parts = splitRing(r.text); for (const part of parts) ring.push({ text: part, conf: r.conf, side: "labelkant (binnenring)", pieces: parts.length === 1 ? r.pieces : null }); }
     for (const r of bestReadings(ring)) {
       // Uit welke stukken op de ring deze regel bestaat ("CDEPC-463390 + 12 + B9").
       const src = ring.find((x) => x.text === r.text && x.pieces && x.pieces.length > 1);

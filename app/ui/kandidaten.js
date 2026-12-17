@@ -90,6 +90,7 @@ function kdFeatures(r) {
     label: [...new Set((r.labels || []).map((l) => String(l.name || "").replace(/\s*\(\d+\)$/, "")))],
     country: r.country ? [r.country] : [],
     year: r.released ? [String(r.released).slice(0, 4)] : [],
+    isrc: [...new Set([...of(/isrc/i), ...String(r.notes || "").matchAll(/\b([A-Z]{2}-?[A-Z0-9]{3}-?\d{2}-?\d{5})\b/g)].map((x) => (typeof x === "string" ? x : x[1]).replace(/-/g, "").toUpperCase()))],
     notes: String(r.notes || "").split(/\r?\n|(?<=[.!?])\s+/).map((x) => x.trim()).filter((x) => x.length >= 6),
   };
   return f;
@@ -191,6 +192,19 @@ async function kdIdentify(info, progress) {
       c.pts += { ok: 1, deels: 0.5, lijkt: 0.5, niet: 0 }[best.mark] * (k === "matrix" ? 3 : k === "mastering" || k === "mould" ? 2 : 1);
     }
   }
+  // Gemeten van de cd tijdens het rippen: MCN (de barcode in het subkanaal) en ISRC's.
+  const ripIsrc = info.rows.filter((r) => r.field === "isrc" && r.how === "rip").map((r) => String(r.value).replace(/^\d+\.\s*/, "").replace(/-/g, "").toUpperCase());
+  steps.push(`Gemeten tijdens het rippen: ${ripBarcode ? `MCN ${ripBarcode}` : "geen MCN (de cd gaf geen barcode)"}${ripIsrc.length ? `, ${ripIsrc.length} ISRC's` : ", geen ISRC's"}.`);
+  // Hard bewijs: ISRC's. Noemt Discogs bij een kandidaat minstens twee ISRC's en zit daar geen
+  // enkele van de rip bij, dan is het een andere opname of uitgave.
+  if (ripIsrc.length) {
+    for (const c of cands) {
+      if (c.f.isrc.length < 2) continue;
+      const hit = c.f.isrc.filter((x) => ripIsrc.includes(x)).length;
+      if (!hit) c.out = "andere ISRC's dan de rip gaf";
+      else c.pts += 1;
+    }
+  }
   // Hard bewijs 1: de barcode uit de rip.
   if (ripBarcode) {
     const d = ripBarcode.replace(/\D/g, "").replace(/^0+/, "");
@@ -244,7 +258,135 @@ async function kdIdentify(info, progress) {
   // Uitgaven die alleen passen omdat Discogs een veld leeg laat, apart melden.
   const empties = remaining.filter((c) => !(outcome.kind === "one" && c.r.id !== outcome.release) && diffs.some((k) => KD_ON_DISC.has(k) && c.marks[k] && c.marks[k].mark === "leeg"));
   if (empties.length) outcome.empty = empties.map((c) => `r${c.r.id}: ${diffs.filter((k) => KD_ON_DISC.has(k) && c.marks[k].mark === "leeg").map((k) => KD_NAMES[k]).join(", ")} leeg op Discogs`);
+  // Hulp (geen hard bewijs): het lokale visiemodel en de foto's op Discogs, alleen als er
+  // nog meer dan één uitgave over is.
+  if (remaining.length > 1) {
+    const hints = [];
+    try { const h = await kdAskModel(info, remaining, progress); if (h) hints.push(h); } catch (e) { hints.push(`Visiemodel (Qwen): niet gebruikt (${e.message || e}).`); }
+    try { const h = await kdComparePhotos(remaining, progress); if (h) hints.push(h); } catch (e) { hints.push(`Foto's vergelijken: niet gelukt (${e.message || e}).`); }
+    if (hints.length) outcome.hints = hints;
+  }
   return { steps, cands, diffs, remaining, outcome };
+}
+
+/** Gesloten vraag aan het lokale visiemodel (Qwen via Ollama): welke van de resterende
+ *  matrixcodes staat op de afgerolde binnenring? Telt alleen als hulp. */
+async function kdAskModel(info, remaining, progress) {
+  const withMx = remaining.filter((c) => c.f.matrix.length);
+  if (withMx.length < 2 || !(info.ringImgs || []).length) return null;
+  // Per kandidaat de codes, zonder "MASTERED BY …" en opmerkingen.
+  const opts = [];
+  for (const c of withMx) for (const v of c.f.matrix) { const code = kdMatrixCode(v); if (code && !opts.some((o) => o.code === code)) opts.push({ code, id: c.r.id }); }
+  if (opts.length < 2 || opts.length > 8) return null;
+  // De ringregels die op deze codes lijken (de matrixregel), anders alle regels van de speelkant.
+  const near = info.ringImgs.filter((x) => opts.some((o) => kdFind(kdNorm(x.text).slice(0, 8), o.code) >= 0.6));
+  const pick = (near.length ? near : info.ringImgs.filter((x) => x.side === "speelkant")).slice(0, 2);
+  const imgs = pick.flatMap((x) => x.imgs).slice(0, 4);
+  if (!imgs.length) return null;
+  const st = await invoke("ollama_status");
+  if (!st.running || !st.model) return `Visiemodel (Qwen): niet beschikbaar (${st.message}).`;
+  progress("Het visiemodel kijkt naar de binnenring (gesloten vraag)…");
+  const choices = [...opts.map((o) => o.code), "geen van deze"];
+  const prompt = `These images show engraved text from the inner ring of a CD, unrolled into straight lines (it may be mirrored or upside down, and split into pieces). Which ONE of these codes is engraved there? Options: ${choices.map((c) => `"${c}"`).join(", ")}. Look closely at the last characters. If none matches, answer "geen van deze".`;
+  const schema = { type: "object", properties: { answer: { type: "string", enum: choices } }, required: ["answer"] };
+  const res = await invoke("ollama_read", { images: imgs, prompt, schema });
+  const ans = res && res.answer;
+  const hit = opts.find((o) => o.code === ans);
+  if (!hit) return `Visiemodel (Qwen, hulp): koos geen van de codes${ans ? ` ("${ans}")` : ""}.`;
+  const c = remaining.find((x) => x.r.id === hit.id);
+  if (c) c.hint = (c.hint || "") + "Qwen koos deze matrix. ";
+  return `Visiemodel (Qwen, hulp, geen hard bewijs): koos "${hit.code}" → r${hit.id}. Controleer dit met eigen ogen op de binnenring.`;
+}
+
+/** Kenmerken van een afbeelding die niet afhangen van hoe de cd gedraaid ligt: een
+ *  kleurhistogram van het middenvierkant en het kleurverloop van binnen naar buiten. */
+function kdImageFeatures(src, cx, cy, rad) {
+  const S = 96, c = document.createElement("canvas"); c.width = c.height = S;
+  const x = c.getContext("2d", { willReadFrequently: true });
+  x.drawImage(src, cx - rad, cy - rad, 2 * rad, 2 * rad, 0, 0, S, S);
+  const p = x.getImageData(0, 0, S, S).data;
+  const hist = new Float32Array(64), rings = new Float32Array(12 * 3), cnt = new Float32Array(12);
+  let n = 0;
+  for (let y = 0; y < S; y++) for (let xx = 0; xx < S; xx++) {
+    const dx = xx - S / 2 + 0.5, dy = y - S / 2 + 0.5, r = Math.hypot(dx, dy) / (S / 2);
+    if (r > 1) continue;
+    const q = (y * S + xx) * 4, R = p[q], G = p[q + 1], B = p[q + 2];
+    hist[(R >> 6) * 16 + (G >> 6) * 4 + (B >> 6)]++; n++;
+    const k = Math.min(11, Math.floor(r * 12)); rings[k * 3] += R; rings[k * 3 + 1] += G; rings[k * 3 + 2] += B; cnt[k]++;
+  }
+  for (let i = 0; i < 64; i++) hist[i] /= n || 1;
+  for (let k = 0; k < 12; k++) for (let j = 0; j < 3; j++) rings[k * 3 + j] /= (cnt[k] || 1) * 255;
+  return { hist, rings };
+}
+function kdImageSim(a, b) {
+  let h = 0; for (let i = 0; i < 64; i++) h += Math.min(a.hist[i], b.hist[i]);
+  let d = 0; for (let i = 0; i < a.rings.length; i++) d += Math.abs(a.rings[i] - b.rings[i]);
+  return 0.5 * h + 0.5 * Math.max(0, 1 - d / 6);
+}
+
+/** De labelkant vergelijken met de foto's van de resterende uitgaven op Discogs (API met
+ *  token). Telt alleen als hulp: foto's verschillen in licht, hoek en uitsnede. */
+async function kdComparePhotos(remaining, progress) {
+  if (!settings.discogs_token) return "Foto's vergelijken: vul je Discogs-token in bij Instellingen.";
+  const sp = scanProj && scanProj.list.find((d) => d.disc === readShown);
+  if (!sp || !sp.label) return null;
+  progress("Foto's van de uitgaven op Discogs vergelijken met je labelscan…");
+  const { bytes, bmp, scale } = await loadScan(sp.label, 1600);
+  let mine;
+  try {
+    const dpi = readDpi(bytes);
+    const ppm = ((dpi >= 150 ? dpi : settings.scan_dpi || 1200) / 25.4) * scale;
+    const d = singleDisc(bmp, ppm);
+    mine = kdImageFeatures(bmp, d.x, d.y, Math.min(CD_GEOM.outerR * ppm, d.x, d.y, bmp.width - d.x, bmp.height - d.y));
+  } finally {
+    bmp.close();
+  }
+  const res = [];
+  for (const c of remaining.slice(0, 4)) {
+    let rel;
+    try { rel = await invoke("discogs_get", { path: `/releases/${c.r.id}` }); } catch { continue; }
+    let best = -1;
+    for (const im of (rel.images || []).slice(0, 6)) {
+      try {
+        const buf = await invoke("discogs_image", { url: im.uri || im.uri150 });
+        const b = await createImageBitmap(new Blob([buf]));
+        const f = kdImageFeatures(b, b.width / 2, b.height / 2, Math.min(b.width, b.height) / 2);
+        b.close();
+        best = Math.max(best, kdImageSim(mine, f));
+      } catch { /* foto overslaan */ }
+    }
+    if (best >= 0) res.push({ c, best });
+  }
+  if (!res.length) return "Foto's vergelijken: geen foto's gevonden bij de resterende uitgaven.";
+  res.sort((a, b) => b.best - a.best);
+  const line = res.map((x) => `r${x.c.r.id} ${Math.round(x.best * 100)}%`).join(", ");
+  if (res.length > 1 && res[0].best - res[1].best >= 0.05) {
+    res[0].c.hint = (res[0].c.hint || "") + "Foto's lijken het meest. ";
+    return `Foto's (hulp, geen hard bewijs): je labelscan lijkt het meest op de foto's van r${res[0].c.r.id} (${line}).`;
+  }
+  return `Foto's (hulp): geen duidelijk verschil tussen de foto's (${line}).`;
+}
+
+/** Concept-inzending voor Discogs als geen enkele uitgave past: alle gelezen velden en de
+ *  scans, om zelf op de website in te dienen (de API kan geen releases toevoegen). */
+function kdConcept(info, res) {
+  const L = [];
+  L.push("CONCEPT-INZENDING VOOR DISCOGS (zelf indienen via https://www.discogs.com/release/add)");
+  L.push(`Gemaakt door CD-Ripper op ${new Date().toLocaleString("nl-NL")}. Controleer alles met de cd zelf.`, "");
+  for (const [field, name] of READ_ROWS) {
+    const rows = info.rows.filter((r) => r.field === field);
+    if (!rows.length) continue;
+    L.push(`${name}:`);
+    for (const r of rows) L.push(`  ${r.value}${r.sides && r.sides.length ? `  [${r.sides.join(", ")}; ${r.how === "rip" ? "gelezen tijdens het rippen" : r.how === "scanner" ? "gescand" : r.how}]` : ""}`);
+  }
+  L.push("", "Scans (bijvoegen als afbeeldingen):");
+  const sp = scanProj && scanProj.list.find((d) => d.disc === readShown);
+  for (const f of sp ? [sp.play, sp.label, sp.play2, sp.label2].filter(Boolean) : []) L.push(`  ${f}`);
+  if (res && res.cands && res.cands.length) {
+    L.push("", "Dichtstbijzijnde uitgaven op Discogs (passen niet):");
+    for (const c of res.cands.slice(0, 6)) L.push(`  https://www.discogs.com/release/${c.r.id}  ${kdTitle(c.r)}${c.out ? ` – ${c.out}` : ""}`);
+  }
+  return L.join("\r\n");
 }
 
 const kdTitle = (r) => `${(r.artists || []).join(", ")} – ${r.title} (${((r.labels || [])[0] || {}).name || ""} ${((r.labels || [])[0] || {}).catno || ""}, ${r.country || "?"} ${String(r.released || "").slice(0, 4)}) r${r.id}`;
@@ -261,6 +403,8 @@ function renderKd(res) {
   if (o.lines && o.lines.length) html += `<ul style="margin:4px 0 4px 18px;padding:0">${o.lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`;
   if (o.ask) html += `<div>${esc(o.ask)}</div>`;
   if (o.empty) html += `<div class="muted">Let op: ${esc(o.empty.join("; "))}.</div>`;
+  if (o.hints && o.hints.length) html += `<div style="margin:4px 0"><b>Hulp</b> (telt niet als bewijs):<ul style="margin:2px 0 2px 18px;padding:0">${o.hints.map((h) => `<li>${esc(h)}</li>`).join("")}</ul></div>`;
+  if (o.kind === "none") html += `<div style="margin-top:4px"><button id="kd-concept">Concept-inzending opslaan</button> <button id="kd-submit">Discogs: nieuwe release toevoegen</button> <span id="kd-concept-msg" class="muted"></span></div>`;
   if (o.kind === "one") html += `<div style="margin-top:4px"><button id="kd-collect" data-id="${o.release}">Toevoegen aan mijn Discogs-collectie</button> <span id="kd-collect-msg" class="muted"></span></div>`;
   html += `</div>`;
   if (res.cands.length) {
@@ -275,12 +419,21 @@ function renderKd(res) {
         const vals = (mk.values || []).length ? mk.values.slice(0, 3).map(esc).join("<br>") : `<span class="muted">(leeg op Discogs)</span>`;
         html += `<td title="${esc(KD_TIP[mk.mark] || "")}${mk.seen ? `: ${esc(mk.seen)}` : ""}">${KD_MARK[mk.mark] ? `<b>${KD_MARK[mk.mark]}</b> ` : ""}${vals}</td>`;
       }
-      html += `<td>${c.out ? esc(c.out) : "past"}</td></tr>`;
+      const noMx = !c.out && res.diffs.includes("matrix") && c.marks.matrix && c.marks.matrix.mark === "leeg";
+      html += `<td>${c.out ? esc(c.out) : noMx ? "niet te controleren (geen matrix op Discogs)" : "past"}${c.hint ? `<br><span class="muted">hulp: ${esc(c.hint.trim())}</span>` : ""}</td></tr>`;
     }
     html += `</table><div class="muted" style="margin-top:4px">✓ gelezen in de scan · ½ alleen het begin gelezen · ≈ lijkt erop · – niet gelezen (sluit niets uit)</div>`;
   }
   box.innerHTML = html;
   box.querySelectorAll("a[data-url]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); invoke("open_url", { url: a.dataset.url }); }));
+  const cb = $("kd-concept");
+  if (cb) cb.onclick = async () => {
+    const info = readInfo[readShown];
+    try { $("kd-concept-msg").textContent = `Opgeslagen: ${await invoke("concept_save", { dir: info.dir, text: kdConcept(info, res) })}`; }
+    catch (e) { $("kd-concept-msg").textContent = String(e); }
+  };
+  const sb = $("kd-submit");
+  if (sb) sb.onclick = () => invoke("open_url", { url: "https://www.discogs.com/release/add" });
   const b = $("kd-collect");
   if (b) b.onclick = async () => {
     b.disabled = true;
