@@ -419,11 +419,15 @@ async function readLabelSide(path, onPart) {
       if (into) into.push(...r); else merged.push([...r]);
     }
     ranked = merged.sort((a, b) => b.length - a.length);
-    const t = type[f] || "other";
+    let t = type[f] || "other";
+    // Een "labelcode" zonder LC ervoor (zoals "CPCD 71363") is geen labelcode maar een
+    // persingscode: als tekst op het label bewaren, niet als labelcode vergelijken.
+    if (f === "label_code" && !/^\s*LC\s?-?\s?\d/i.test(ranked[0][0])) t = "other";
+    const fld = t === "other" && f === "label_code" ? "printed_code" : f;
     if (ranked[0].length >= 2) {
-      codes.push({ type: t, text: ranked[0][0], confidence: "high", source: `labelkant, ${ranked[0].length}× gelijk gelezen`, field: f });
+      codes.push({ type: t, text: ranked[0][0], confidence: "high", source: `labelkant, ${ranked[0].length}× gelijk gelezen`, field: fld });
     } else {
-      for (const v of ranked.slice(0, 2)) codes.push({ type: t, text: v[0], confidence: "low", unconfirmed: true, source: "labelkant, 1× gelezen, niet bevestigd", field: f });
+      for (const v of ranked.slice(0, 2)) codes.push({ type: t, text: v[0], confidence: "low", unconfirmed: true, source: "labelkant, 1× gelezen, niet bevestigd", field: fld });
       // Alleen waarschuwen als het om een herkenningsgegeven gaat: op een label staan vaak
       // meerdere namen of teksten die allemaal kloppen (CBS en Epic).
       if (ranked.length > 1 && ["artist", "title", "catno", "label_code"].includes(f)) doubts.push(`De ${what[f]} op het label is verschillend gelezen: ${ranked.slice(0, 3).map((v) => `"${v[0]}"`).join(", ")}. Kijk zelf op het label.`);
@@ -482,7 +486,7 @@ function collapseVariants(codes) {
 /** Sorteren: uitgaven die een feit tegenspreekt en andere albums onderaan, verder op
  *  punten (hoeveel van hun Discogs-gegevens in de scan terugkomen). */
 function sortResults(results) {
-  results.sort((a, b) => (a.excluded ? 1 : 0) - (b.excluded ? 1 : 0) || (a.otherAlbum ? 1 : 0) - (b.otherAlbum ? 1 : 0) || b.points - a.points || (b.ripHint ? 1 : 0) - (a.ripHint ? 1 : 0));
+  results.sort((a, b) => (a.excluded ? 1 : 0) - (b.excluded ? 1 : 0) || (a.otherAlbum ? 1 : 0) - (b.otherAlbum ? 1 : 0) || b.score - a.score || b.points - a.points || (b.ripHint ? 1 : 0) - (a.ripHint ? 1 : 0));
 }
 
 /** Zekerheid = voorsprong van nr. 1 op nr. 2 (in punten; matrix telt 4, barcode 3,
@@ -492,7 +496,9 @@ function judge(info) {
   const top = ok[0], next = ok[1];
   for (const x of info.results) delete x.tie;
   if (!top || top.score < 35) { info.certainty = "onzeker"; info.margin = 0; return; }
-  info.margin = next ? top.points - next.points : top.points;
+  // Voorsprong in punten op de sterkste andere uitgave (die kan door een hoger
+  // percentage lager staan, maar meer bewijs hebben: dan is het twijfel).
+  info.margin = next ? top.points - Math.max(...ok.slice(1).map((x) => x.points)) : top.points;
   info.certainty = info.margin >= 1.5 ? "vrijwel zeker" : info.margin >= 0.6 ? "waarschijnlijk" : "twijfel";
   if (info.certainty === "twijfel") {
     const tied = ok.filter((x) => top.points - x.points < 0.6);
@@ -515,6 +521,17 @@ async function findReleases(codes, ripCands, onStatus, mcn, ev) {
   const cand = new Map(); // id -> hits
   const hit = (id, w) => cand.set(id, (cand.get(id) || 0) + w);
   const queries = buildQueries(active);
+  // Catalogusnummer + labelnaam van het label (beide zeker gelezen): de meest gerichte
+  // zoekvraag, dus als eerste.
+  const factCat = active.find((c) => c.type === "catno" && !c.unconfirmed);
+  const factLabel = active.find((c) => c.field === "label" && !c.unconfirmed);
+  if (factCat && factLabel && norm(labelCore(factLabel.text)).length >= 3) {
+    const lab = labelCore(factLabel.text);
+    onStatus(`Zoeken op Discogs: ${factCat.text} van ${lab}`);
+    const data = await discogsApi("/database/search", { catno: factCat.text, label: lab, type: "release", format: "CD", per_page: 50 }).catch(() => ({ results: [] }));
+    log(`Zoeken op catalogusnummer "${factCat.text}" + label "${lab}": ${(data.results || []).length} uitgaven.`);
+    for (const r of data.results || []) hit(r.id, 3);
+  }
   for (const [i, q] of queries.entries()) {
     if (q.fallbackOnly && cand.size) continue;
     onStatus(`Zoeken op Discogs ${i + 1}/${queries.length}: "${q.q}"`);
@@ -671,7 +688,7 @@ function renderCd(k = cdShown) {
   const hintRows = [];
   for (const c of info.codes) {
     if (c.type === "labeltext") { hintRows.push(factRow("Tekst op het label", c.text, "aanwijzing", "PaddleOCR, letterlijk")); continue; }
-    const name = { label: "Label", rights: "Rechtenorganisatie", made_in: "Land van herkomst" }[c.field] || CodeTypes[c.type] || c.type;
+    const name = { label: "Label", rights: "Rechtenorganisatie", made_in: "Land van herkomst", printed_code: "Code op het label" }[c.field] || CodeTypes[c.type] || c.type;
     if (c.unconfirmed) hintRows.push(factRow(name, c.text, "aanwijzing", `${c.source}, lokaal gelezen`));
     else rows.push(factRow(name, c.text, "feit", `${c.source}, lokaal gelezen`));
   }

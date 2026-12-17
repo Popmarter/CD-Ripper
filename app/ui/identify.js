@@ -329,7 +329,19 @@ function diffMarks(a, b) {
 // another pressing (several characters different) only a little.
 const hintCredit = (sim) => (sim >= 0.5 ? ((sim - 0.5) / 0.5) ** 2 : 0);
 
-const MATCH_WEIGHTS = { matrix: 4, barcode: 3, catno: 2, title: 1.5, tracks: 1.5, artist: 1, sid: 0.5, label_code: 0.5, country: 0.5 };
+const MATCH_WEIGHTS = { matrix: 4, barcode: 3, catno: 2, title: 1.5, tracks: 1.5, artist: 1, label: 1, sid: 0.5, label_code: 0.5, country: 0.5, plant: 0.5 };
+
+/** A distinctive code holds its own number: a word of at least 5 characters with a digit
+ *  ("CPCD", "71363", "S1107G"). A plant line such as "1-1-2 CAPITOL JAX 2C" is on
+ *  thousands of discs: it says where it was made, not which release it is. */
+function isDistinctive(t) {
+  return String(t || "").split(/[\s@·•|\/,;:]+/).some((w) => norm(w).length >= 5 && /\d/.test(w));
+}
+
+/** A label name without the generic words ("Gold Castle Records, Inc." → "GOLD CASTLE"). */
+function labelCore(t) {
+  return String(t || "").replace(/\s*\(\d+\)$/, "").replace(/\b(records?|recordings|music|inc|ltd|gmbh|corp|corporation|company|co|b\.?v|s\.?a)\b\.?/gi, " ").replace(/[^\p{L}\p{N} ]/gu, " ").replace(/\s+/g, " ").trim();
+}
 const COUNTRY_WORDS = { AUSTRIA: ["Austria", "Europe"], GERMANY: ["Germany", "Europe", "West Germany"], HOLLAND: ["Netherlands", "Europe"], NETHERLANDS: ["Netherlands", "Europe"], UK: ["UK", "Europe"], ENGLAND: ["UK", "Europe"], FRANCE: ["France", "Europe"], ITALY: ["Italy", "Europe"], EEC: ["Europe"], EU: ["Europe"], USA: ["US"], "U.S.A.": ["US"], JAPAN: ["Japan"], CANADA: ["Canada"] };
 
 /** Score one Discogs release against facts and hints.
@@ -350,8 +362,9 @@ function matchRelease(release, ev) {
   const field = (kind, name, values, texts, opts = {}) => {
     const w = W[kind];
     if (!texts.length && !opts.factOnly) return;
+    // Not on Discogs: nothing to compare, so it does not count (no minus, no plus).
+    if (!values.length) { fields.push({ kind, name, absent: true, w: 0 }); return; }
     max += w;
-    if (!values.length) { fields.push({ kind, name, absent: true, w }); return; }
     let best = { sim: 0, seen: "", value: values[0] };
     for (const v of values) {
       if (!norm(v).length) continue;
@@ -370,8 +383,8 @@ function matchRelease(release, ev) {
   if (ev.mcn) {
     const digits = (x) => String(x).replace(/\D/g, "").replace(/^0+/, "");
     const bars = of(/barcode/i);
-    max += W.barcode;
-    if (!bars.length) fields.push({ kind: "barcode", name: "Barcode", absent: true, w: W.barcode, fact: true });
+    if (bars.length) max += W.barcode;
+    if (!bars.length) fields.push({ kind: "barcode", name: "Barcode", absent: true, w: 0, fact: true });
     else if (bars.some((b) => digits(b) === digits(ev.mcn))) { points += W.barcode; fields.push({ kind: "barcode", name: "Barcode", value: ev.mcn, seen: ev.mcn, sim: 1, credit: 1, w: W.barcode, fact: true, from: "subkanaal van de cd" }); }
     else { excluded = `barcode in de cd (${ev.mcn}) staat niet bij deze uitgave`; fields.push({ kind: "barcode", name: "Barcode", value: bars[0], seen: ev.mcn, sim: 0, credit: 0, w: W.barcode, fact: true, against: true }); }
   }
@@ -384,18 +397,21 @@ function matchRelease(release, ev) {
     const core = clean.replace(/\b(MASTERED|MADE|MANUFACTURED|PRINTED)\b.*$/i, "").trim();
     return [...new Set([clean, core, code].filter((x) => norm(x).length >= 5))];
   });
-  field("matrix", "Matrix / runout", matrixVals, ring);
+  const plantVals = matrixVals.filter((v) => !isDistinctive(v));
+  const codeVals = matrixVals.filter((v) => isDistinctive(v));
+  field("matrix", "Matrix / runout", codeVals, ring);
   // A matrix code that is a fact (read the same twice) and is not exactly this release's
   // value: one character off is then another stamper / pressing ("12 B9" vs "12 B1"),
   // not a misread. Such a near hit counts for little.
   const mf = fields[fields.length - 1];
-  if (mf && mf.kind === "matrix" && !mf.absent && mf.sim < 0.999 && fact("matrix").some((c) => norm(c.text).length >= 8)) {
-    const exact = fact("matrix").some((c) => matrixVals.some((v) => approxFind(v, c.text).sim >= 0.999));
+  if (mf && mf.kind === "matrix" && !mf.absent && mf.sim < 0.999 && fact("matrix").some((c) => norm(c.text).length >= 8 && isDistinctive(c.text))) {
+    const exact = fact("matrix").some((c) => codeVals.some((v) => approxFind(v, c.text).sim >= 0.999));
     if (!exact && mf.credit > 0.3) { points -= mf.w * (mf.credit - 0.3); mf.credit = 0.3; mf.factNear = true; }
   }
+  if (plantVals.length) field("plant", "Fabrieksregel", plantVals, ring);
   for (const c of fact("matrix")) {
-    if (norm(c.text).length < 8 || !matrixVals.length) continue;
-    const r = Math.max(...matrixVals.map((v) => Math.max(approxFind(c.text, v).sim, approxFind(v, c.text).sim)));
+    if (norm(c.text).length < 8 || !codeVals.length || !isDistinctive(c.text)) continue;
+    const r = Math.max(...codeVals.map((v) => Math.max(approxFind(c.text, v).sim, approxFind(v, c.text).sim)));
     if (r < 0.7) { excluded = excluded || `matrixcode ${c.text} (zeker gelezen) staat niet bij deze uitgave`; fields.push({ kind: "matrix", name: "Matrix (feit)", value: matrixVals[0], seen: c.text, sim: r, credit: 0, w: 0, fact: true, against: true }); }
   }
   const sids = of(/sid/i);
@@ -405,6 +421,17 @@ function matchRelease(release, ev) {
     if (!catnos.length) continue;
     const r = Math.max(...catnos.map((v) => approxFind(v, c.text).sim));
     if (r < 0.8) excluded = excluded || `catalogusnummer ${c.text} (zeker gelezen) hoort niet bij deze uitgave`;
+  }
+  // Label name: Discogs labels against the label text; a label that is a fact and matches
+  // none of this release's labels or companies rules it out (Gold Castle ≠ Capitol).
+  const labelNames = [...new Set((release.labels || []).map((l) => labelCore(l.name)).filter((n) => norm(n).length >= 3))];
+  if (label.length) field("label", "Label", labelNames, label);
+  const companies = (release.companies || []).map((c) => labelCore(c.name)).filter((n) => norm(n).length >= 3);
+  for (const c of facts.filter((c) => c.field === "label" && !c.unconfirmed)) {
+    const core = labelCore(c.text), all = labelNames.concat(companies);
+    if (norm(core).length < 4 || !labelNames.length) continue;
+    const r = Math.max(...all.map((n) => Math.max(approxFind(n, core).sim, approxFind(core, n).sim)));
+    if (r < 0.75) excluded = excluded || `label ${c.text} (zeker gelezen) hoort niet bij deze uitgave`;
   }
   if (label.length) {
     field("artist", "Artiest", artists, label);
@@ -461,7 +488,7 @@ function buildQueries(codes) {
     if (q.length < 4) return;
     if (!qs.some(x => x.q.toUpperCase() === q.toUpperCase())) qs.push({ q, weight, from, fallbackOnly });
   };
-  const order = { matrix: 0, other: 1, mould_sid: 2, mastering_sid: 2, label_code: 3 };
+  const order = { catno: -1, matrix: 0, other: 1, mould_sid: 2, mastering_sid: 2, label_code: 3 };
   const sorted = [...codes].sort((a, b) => (order[a.type] ?? 9) - (order[b.type] ?? 9));
   for (const c of sorted.filter(c => c.type === "barcode")) {
     // The disc's own barcode first: Discogs' barcode search hits it exactly.
@@ -477,6 +504,9 @@ function buildQueries(codes) {
     } else if (c.type === "matrix" || c.type === "other") {
       // Text without digits ("Sony DADC") matches thousands of releases: use it only for scoring.
       if (!/\d/.test(t)) continue;
+      // A plant line without its own number ("1-1-2 CAPITOL JAX 2C") is on thousands of
+      // discs: only for scoring, not to search with.
+      if (!isDistinctive(t)) continue;
       add(t, 3, c);
       // Tokens that look like catalogue numbers / pressing codes (letters+digits, ≥5 chars)
       const tokens = t.split(/[\s@·•|\/]+/).filter(x => norm(x).length >= 5 && /\d/.test(x));
