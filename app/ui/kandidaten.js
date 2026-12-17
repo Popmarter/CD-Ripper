@@ -151,9 +151,10 @@ function kdDifferences(cands) {
   });
 }
 
-/** Wat de scans en de rip gaven, als één verzameling teksten. */
-function kdPool(info) {
-  return info.rows.filter((r) => r.how === "scanner" || r.how === "rip").map((r) => r.value);
+/** Wat de scans en de rip gaven, als één verzameling teksten. `sure`: alleen wat gemeten is
+ *  (rip) of door beide leesmodellen hetzelfde gelezen (bevestigd). */
+function kdPool(info, sure = false) {
+  return info.rows.filter((r) => (r.how === "scanner" || r.how === "rip") && (!sure || r.how === "rip" || r.check === "ja")).map((r) => r.value);
 }
 
 /** Eén waarde van een kandidaat controleren in de scans: { mark, sim, seen }. */
@@ -177,6 +178,7 @@ function kdCheck(value, pool, kind) {
 async function kdIdentify(info, progress) {
   const steps = [];
   const pool = kdPool(info);
+  const poolSure = kdPool(info, true);
   const ripBarcode = (info.rows.find((r) => r.field === "barcode" && r.how === "rip") || {}).value || "";
   const m = typeof mbInfo === "object" ? mbInfo[readShown] : null;
   const mbRel = m && m.choice === "ja" && m.releases.length ? mbBest(m, info).r : null;
@@ -250,15 +252,21 @@ async function kdIdentify(info, progress) {
   }
   // Hard bewijs 2: de matrix. Las de scan een matrix die bij een kandidaat (bijna) exact past,
   // dan vallen kandidaten af waarvan de matrix duidelijk anders is.
+  // Alleen een bevestigde lezing (v6 en v4 lazen hetzelfde) sluit uit; een onbevestigde
+  // helpt wel kiezen, maar laat niets afvallen.
   if (diffs.includes("matrix")) {
-    const sims = cands.filter((c) => c.f.matrix.length).map((c) => c.marks.matrix.sim);
-    const top = Math.max(0, ...sims);
-    const anyPartial = cands.some((c) => c.marks.matrix && c.marks.matrix.mark === "deels");
+    const sure = new Map(cands.filter((c) => c.f.matrix.length).map((c) => {
+      const ch = c.f.matrix.map((v) => kdCheck(v, poolSure, "matrix")).sort((a, b) => b.sim - a.sim)[0];
+      return [c, ch];
+    }));
+    const top = Math.max(0, ...[...sure.values()].map((x) => x.sim));
+    const anyPartial = [...sure.values()].some((x) => x.mark === "deels");
+    if (top < 0.85 && !anyPartial && Math.max(0, ...cands.filter((c) => c.f.matrix.length).map((c) => c.marks.matrix.sim)) >= 0.85) steps.push("De matrix is gelezen, maar niet bevestigd door het tweede leesmodel: die sluit daarom niets uit.");
     for (const c of cands) {
       if (c.out || !c.f.matrix.length) continue;
-      const s = c.marks.matrix.sim;
+      const s = sure.get(c).sim;
       if (top >= 0.95 && s < top - 0.04) c.out = `matrix past niet (gelezen: ${c.marks.matrix.seen || "?"})`;
-      else if ((top >= 0.85 || anyPartial) && s < 0.6 && c.marks.matrix.mark !== "deels") c.out = "matrix past niet bij wat de scan las";
+      else if ((top >= 0.85 || anyPartial) && s < 0.6 && sure.get(c).mark !== "deels") c.out = "matrix past niet bij wat de scan las";
     }
   }
   const remaining = cands.filter((c) => !c.out).sort((a, b) => b.pts - a.pts);

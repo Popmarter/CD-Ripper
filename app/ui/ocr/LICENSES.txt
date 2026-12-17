@@ -1,2 +1,3 @@
 ort.wasm.min.js, ort-wasm-simd-threaded.wasm/.mjs: ONNX Runtime Web 1.31.1 (MIT License, Microsoft).
 ch_PP-OCRv4_rec_infer.onnx, ppocr_keys_v1.txt: PaddleOCR PP-OCRv4 recognition model (Apache License 2.0, PaddlePaddle), ONNX export as distributed in @gutenye/ocr-models 1.4.2 (MIT).
+PP-OCRv6_det_small.onnx, PP-OCRv6_rec_small.onnx: PaddleOCR PP-OCRv6 small detection and recognition models (Apache License 2.0, PaddlePaddle), ONNX conversion by RapidOCR v3.10.0 (Apache License 2.0), as distributed unchanged in npm @deepailab/ocr-detector / @deepailab/ocr-recognizer 3.10.0. ppocrv6_keys.txt = the character list stored in the recognition model's metadata.

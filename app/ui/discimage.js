@@ -392,7 +392,11 @@ function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
   const src = document.createElement("canvas"); src.width = src.height = sp;
   const sctx = src.getContext("2d", { willReadFrequently: true });
   sctx.imageSmoothingQuality = "high";
+  // Labelkant: de binnenring is door het plastic heen te zien, maar de rasterpuntjes van de
+  // labeldruk eromheen storen het lezen. Een lichte vervaging (0,045 mm) haalt ze weg.
+  if (opts.blurMm) sctx.filter = `blur(${(opts.blurMm * pxPerMm * srcScale).toFixed(2)}px)`;
   sctx.drawImage(bmp, cx - half, cy - half, 2 * half, 2 * half, 0, 0, sp, sp);
+  sctx.filter = "none";
   const sd = sctx.getImageData(0, 0, sp, sp).data;
   const spm = pxPerMm * srcScale;
   const lumOf = (img) => {
@@ -419,7 +423,7 @@ function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
     else bands.push({ y0: y, y1: y });
   }
   // Rows → radius (row 0 = rMax), with a margin of 0.6 mm; at least 1.2 mm high.
-  const lines = [];
+  const lines = [], fullBands = [];
   for (const b of bands) {
     let r1 = rMax - b.y0 / 8 + 0.6, r0 = rMax - (b.y1 + 1) / 8 - 0.6;
     if (r1 - r0 < 1.2) continue;
@@ -432,6 +436,21 @@ function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
     const sl = lumOf(strip), SW = strip.width;
     const lum = new Float32Array(W * H);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) lum[y * W + x] = sl[y * SW + Math.min(SW - 1, Math.floor((x * SW) / W))];
+    // De hele band rond (plus 20° overlap over de naad), voor het zoeken naar tekst met
+    // PaddleOCR: ook kleine tekst naast lege balken (IFPI-codes) blijft zo binnen beeld.
+    {
+      const gapB = 14, extra = Math.round(W * 20 / 360), BW = W + extra;
+      const img = new ImageData(BW, H);
+      for (let yy = 0; yy < H; yy++) for (let x = 0; x < BW; x++) {
+        const v = lum[yy * W + (x % W)], o = 4 * (yy * BW + x);
+        img.data[o] = img.data[o + 1] = img.data[o + 2] = v; img.data[o + 3] = 255;
+      }
+      const st = new ImageData(localStretchGray(img, Math.max(4, Math.round(H / 3))).data, BW, H);
+      const one = document.createElement("canvas"); one.width = BW + 2 * gapB; one.height = H + 2 * gapB;
+      const octx = one.getContext("2d"); octx.fillStyle = "#fff"; octx.fillRect(0, 0, one.width, one.height);
+      octx.putImageData(st, gapB, gapB);
+      fullBands.push({ canvas: one, r0, r1, r: rc, W, gap: gapB, ppm, deg: 0 });
+    }
     // Column energy (vertical strokes) and where the gaps are.
     const colE = new Float32Array(W);
     for (let x = 0; x < W; x++) {
@@ -487,7 +506,7 @@ function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
         // (up to 8 mm) and the whole still fits: "CDEPC-463390   12   B9" stays one line.
         const prev = lines[lines.length - 1];
         if (prev && prev.lum === lum && x0 - prev.x1 < ppm * 8 && x1 - prev.x0 <= maxW) prev.x1 = x1;
-        else lines.push({ lum, W, H, x0, x1, r: rc });
+        else lines.push({ lum, W, H, x0, x1, r: rc, r0, r1 });
       }
       s = hard ? cut - Math.round(ppm * 6) : cut;
       if (s <= x0) s = x0 + maxW;
@@ -524,6 +543,8 @@ function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
       // lezingen van dezelfde plek als één regel te herkennen.
       deg: ((((l.x0 % l.W) + l.W) % l.W) / l.W) * 360,
       span: ((l.x1 - l.x0) / l.W) * 360,
+      // Om een plek in het plaatje terug te rekenen naar de ring: kolom → graden, rij → straal.
+      r0: l.r0, r1: l.r1, W: l.W, gap, ppm,
       plain: one.toDataURL("image/jpeg", 0.92).split(",")[1],
       turned: flip((x, c) => { x.translate(c.width, c.height); x.rotate(Math.PI); }),
       mirrored: flip((x, c) => { x.translate(c.width, 0); x.scale(-1, 1); }),
@@ -537,6 +558,7 @@ function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
   };
   return {
     lines: lines.length,
+    bands: fullBands,
     each: lines.map((l) => l.img),
     plain: canvas.toDataURL("image/jpeg", 0.92).split(",")[1],
     turned: variant((x) => { x.translate(outW, outH); x.rotate(Math.PI); }),

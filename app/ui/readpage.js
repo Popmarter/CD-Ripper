@@ -198,42 +198,84 @@ function ringOffset(a, b) {
   return { deg: at / 2, sure: best > 0 ? Math.max(0, Math.min(1, (best - second) / best)) : 0 };
 }
 
-/** Eén scan: alle regels van de binnenring, elk in vier standen gelezen, en in de beste
- *  stand ook nog bewerkt (omgekeerd, sterk contrast, randfilter, opgeschaald); de zekerste
- *  lezing per regel telt. Geeft { pieces, sig }. */
-async function readRingScan(path, withSig) {
+/** Eén scan: alle regels van de binnenring. Per band van de ring zoekt PaddleOCR v6 eerst
+ *  waar de tekst precies staat (een band bevat vaak meerdere regels: de code, "MADE IN …",
+ *  een IFPI-code); elk gevonden stuk wordt in vier standen gelezen, in de beste stand zo
+ *  nodig ook bewerkt, en daarna door v4 nog eens gelezen als controle. Lukt het zoeken niet,
+ *  dan wordt de hele band gelezen zoals voorheen. Geeft { pieces, sig }. */
+async function readRingScan(path, withSig, opts = {}) {
   const d = await loadDisc(path);
   let sets, sig = null;
   try {
-    sets = [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }].map((o) => ringTextLines(d.bmp, d.pxPerMm, d.x, d.y, o));
+    sets = [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }].map((o) => ringTextLines(d.bmp, d.pxPerMm, d.x, d.y, { ...o, blurMm: opts.blurMm }));
     if (withSig) sig = ringSignature(d);
   } finally {
     d.bmp.close();
   }
   const out = [];
   const ok = (t) => key(t).length >= 3 || (key(t).length === 2 && /\d/.test(t));
-  for (const set of sets) {
-    for (const l of (set.each || []).slice(0, 10)) {
-      let best = null;
-      const imgs = [l.plain, l.turned, l.mirrored, await flipV(l.plain)];
-      for (let o = 0; o < imgs.length; o++) {
-        const r = await Paddle.read(imgs[o]);
-        const text = latin(r.text);
-        // Korte stukjes ("12", "B9") alleen als er een cijfer in staat.
-        if (!ok(text)) continue;
-        // Gedraaid of gespiegeld gelezen: de tekst loopt dan tegen de richting van de ring in.
-        if (!best || r.conf > best.conf) best = { text, conf: r.conf, o, img: imgs[o], back: o === 1 || o === 2 };
-      }
-      // Bewerkte versies in de beste stand (of in alle standen als niets las).
+  // Eén plaatje (base64) in vier standen lezen, in de beste stand ook bewerkt.
+  const readBest = async (plain) => {
+    let best = null;
+    const imgs = [plain, await lineVariant(plain, 1, ""), await lineVariant(plain, 2, ""), await flipV(plain)];
+    for (let o = 0; o < imgs.length; o++) {
+      const r = await Paddle.read(imgs[o]);
+      const text = latin(r.text);
+      // Korte stukjes ("12", "B9") alleen als er een cijfer in staat.
+      if (!ok(text)) continue;
+      // Gedraaid of gespiegeld gelezen: de tekst loopt dan tegen de richting van de ring in.
+      if (!best || r.conf > best.conf) best = { text, conf: r.conf, o, img: imgs[o], back: o === 1 || o === 2 };
+    }
+    if (!best || best.conf < 0.9) {
       const tries = best ? [best.o] : [0, 1, 2, 3];
       for (const o of tries) for (const fx of ["contrast", "edge", "inv", "up"]) {
-        const img = await lineVariant(l.plain, o, fx);
+        const img = await lineVariant(plain, o, fx);
         const r = await Paddle.read(img);
         const text = latin(r.text);
         if (!ok(text)) continue;
         if (!best || r.conf > best.conf + 0.02) best = { text, conf: r.conf, o, img, back: o === 1 || o === 2, fx };
       }
-      if (best && best.conf >= 0.5) out.push({ ...best, r: l.r, deg: l.deg, span: l.span });
+    }
+    if (!best || best.conf < 0.5) return null;
+    // Controle door het tweede model, op precies hetzelfde plaatje.
+    best.check = await Paddle.check(best.img, best.text);
+    best.check.text = latin(best.check.text);
+    return best;
+  };
+  // Een plaatje van (een stuk van) de ring: tekst zoeken met v6 en elk gevonden stuk lezen.
+  // l: { canvas of plain, deg, W, gap, ppm, r1 }. Geeft het aantal gelezen stukken.
+  const fromStrip = async (l, c) => {
+    const boxes = (await Paddle.detect(c, true)).filter((b) => b.w >= b.h * 1.2 && b.h >= 6);
+    let found = 0;
+    for (const b of boxes) {
+      // Begint het stuk pas na een hele ronde, dan is het de overlap over de naad: dat stuk
+      // is aan het begin van de strook al gelezen.
+      if (b.x - l.gap >= l.W) continue;
+      const k = document.createElement("canvas"); k.width = Math.round(b.w); k.height = Math.round(b.h);
+      k.getContext("2d").drawImage(c, b.x, b.y, b.w, b.h, 0, 0, k.width, k.height);
+      const best = await readBest(k.toDataURL("image/jpeg", 0.92).split(",")[1]);
+      if (!best) continue;
+      found++;
+      // Plek in de ring: kolom → graden (met de klok mee vanaf boven), rij → straal.
+      const deg = (((l.deg + ((b.x - l.gap) / l.W) * 360) % 360) + 360) % 360;
+      const r = l.r1 - (b.y + b.h / 2 - l.gap) / l.ppm;
+      out.push({ ...best, r, deg, span: (b.w / l.W) * 360 });
+    }
+    return found;
+  };
+  for (const set of sets) {
+    // Eerst elke band helemaal rond; alleen als daar niets uit komt de losse stukken.
+    let found = 0;
+    for (const band of set.bands || []) found += await fromStrip(band, band.canvas);
+    if (found) continue;
+    for (const l of (set.each || []).slice(0, 10)) {
+      const im = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + l.plain)).blob());
+      const c = document.createElement("canvas"); c.width = im.width; c.height = im.height;
+      c.getContext("2d").drawImage(im, 0, 0);
+      im.close();
+      if (await fromStrip(l, c)) continue;
+      const best = await readBest(l.plain);
+      if (best) out.push({ ...best, r: l.r, deg: l.deg, span: l.span });
     }
   }
   return { pieces: out, sig };
@@ -242,12 +284,12 @@ async function readRingScan(path, withSig) {
 /** De binnenring van een kant, uit één of twee scans (de tweede met de cd gedraaid). De
  *  draaiing wordt zelf bepaald; per plek in de ring telt de best leesbare lezing. Daarna
  *  vormen stukken op dezelfde ring één regel. Geeft [{ text, conf, pieces?, imgs? }]. */
-async function readRing(path, extraPath, note) {
-  const a = await readRingScan(path, !!extraPath);
+async function readRing(path, extraPath, note, opts = {}) {
+  const a = await readRingScan(path, !!extraPath, opts);
   let all = a.pieces.map((p) => ({ ...p, scan: 1 }));
   if (extraPath) {
     try {
-      const b = await readRingScan(extraPath, true);
+      const b = await readRingScan(extraPath, true, opts);
       const off = ringOffset(a.sig, b.sig);
       if (note) note(`gedraaid ${Math.round(off.deg)}° (${off.sure >= 0.15 ? "zeker" : "onzeker"})`);
       // Pas als de draaiing duidelijk is, tellen de stukken van scan 2 op hun plek mee.
@@ -264,8 +306,24 @@ async function readRing(path, extraPath, note) {
     return hi - lo > 0.4 * Math.min(p.span, q.span);
   };
   const kept = [];
-  for (const r of all.sort((x, y) => y.conf - x.conf)) if (!kept.some((k) => overlap(k, r))) kept.push(r);
+  for (const r of all.sort((x, y) => y.conf - x.conf)) {
+    const i = kept.findIndex((k) => overlap(k, r));
+    if (i < 0) { kept.push(r); continue; }
+    // Een langere lezing van dezelfde plek die de kortere helemaal bevat ("IFPI" ⊂ "IFPI L134")
+    // is beter, ook al is het model er iets minder zeker van.
+    const kk = key(kept[i].text), kr = key(r.text);
+    if (kr.length > kk.length && kr.includes(kk) && r.conf >= 0.6) kept[i] = r;
+  }
   return joinRing(kept);
+}
+
+/** Is (een deel van) een lezing bevestigd door het tweede model (v4)? Dat las dan precies
+ *  dezelfde letters en cijfers op hetzelfde plaatje (spaties en leestekens tellen niet). */
+function confirmedBy(check, text) {
+  if (!check) return false;
+  const f = (t) => key(String(t || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, ""));
+  const k = f(text);
+  return !!k && (check.same || f(check.text).includes(k));
 }
 
 /** Stukken op dezelfde ring (zelfde afstand tot het midden) horen bij één regel, hoe groot
@@ -295,9 +353,28 @@ function joinRing(pieces) {
       if (gap > gapMax) { gapMax = gap; gapAt = (i + 1) % items.length; }
     }
     const ordered = [...items.slice(gapAt), ...items.slice(0, gapAt)];
-    out.push({ text: ordered.map((p) => p.text).join(" "), conf: Math.min(...ordered.map((p) => p.conf)), r: g.r, pieces: ordered.map((p) => p.text), imgs: ordered.map((p) => p.img).filter(Boolean) });
+    out.push({ text: ordered.map((p) => p.text).join(" "), conf: Math.min(...ordered.map((p) => p.conf)), r: g.r, pieces: ordered.map((p) => p.text), imgs: ordered.map((p) => p.img).filter(Boolean),
+      check: { text: ordered.map((p) => (p.check ? p.check.text : "")).join(" "), same: ordered.every((p) => p.check && p.check.same) } });
   }
   return out;
+}
+
+/** "LC" en "PC" staan op een label vaak in een logo (rondje) vlak voor het nummer; de
+ *  tekstzoeker ziet dat als twee stukken. Een los "LC"/"PC" met rechts ernaast, op dezelfde
+ *  hoogte, een nummer wordt één regel ("LC 5896"). Bevestigd als beide stukken het zijn. */
+function joinLogoCodes(lines) {
+  const used = new Set(), out = [];
+  for (const a of lines) {
+    if (used.has(a) || !/^(LC|PC)$/.test(key(a.text)) || !a.box) continue;
+    const ay = a.box.y + a.box.h / 2;
+    const b = lines.filter((x) => x !== a && !used.has(x) && x.box && /^\d{1,5}$/.test(key(x.text)) && Math.abs(x.box.y + x.box.h / 2 - ay) < a.box.h * 0.6 && x.box.x > a.box.x && x.box.x - (a.box.x + a.box.w) < a.box.h * 3)
+      .sort((p, q) => p.box.x - q.box.x)[0];
+    if (!b) continue;
+    used.add(a); used.add(b);
+    const check = { text: `${a.check ? a.check.text : ""} ${b.check ? b.check.text : ""}`.trim(), same: !!(a.check && a.check.same && b.check && b.check.same) };
+    out.push({ text: `${key(a.text)} ${key(b.text)}`, conf: Math.min(a.conf, b.conf), check, box: a.box });
+  }
+  return [...lines.filter((x) => !used.has(x)), ...out];
 }
 
 /** Het label: de richting van de tekst bepalen (zonder AI), rechtop zetten en lezen; op
@@ -315,7 +392,7 @@ async function readLabel(path) {
       const c = document.createElement("canvas"); c.width = im.width; c.height = im.height;
       c.getContext("2d").drawImage(im, 0, 0);
       im.close();
-      const all = (await Paddle.readAll(c)).filter((x) => x.conf >= 0.5 && key(x.text).length >= 2).map((x) => ({ ...x, text: latin(x.text) })).filter((x) => key(x.text).length >= 2);
+      const all = joinLogoCodes((await Paddle.readAll(c)).filter((x) => x.conf >= 0.5 && key(x.text).length >= 1).map((x) => ({ ...x, text: latin(x.text) })).filter((x) => key(x.text).length >= 1)).filter((x) => key(x.text).length >= 2);
       const score = all.reduce((a, x) => a + x.conf * key(x.text).length, 0);
       if (!best || score > best.score) best = { score, lines: all, rot };
     }
@@ -358,7 +435,7 @@ async function readRim(path) {
       ctx.drawImage(full, x0, 0, cw, full.height, 0, 0, cw, full.height);
       for (const l of await Paddle.readAll(c)) {
         const text = latin(l.text);
-        if (l.conf >= 0.6 && key(text).length >= 4) out.push({ text, conf: l.conf });
+        if (l.conf >= 0.6 && key(text).length >= 4) out.push({ text, conf: l.conf, check: l.check });
       }
     }
   }
@@ -370,9 +447,13 @@ async function readRim(path) {
 function bestReadings(list, same = 0.55) {
   const kept = [];
   for (const r of [...list].sort((a, b) => b.conf - a.conf || key(b.text).length - key(a.text).length)) {
-    const host = kept.find((k) => likeness(k.text, r.text) >= same);
+    // Twee IFPI-codes ("IFPI L134", "IFPI 0404") lijken op elkaar door het woord IFPI, maar
+    // zijn verschillende codes: dan alleen het deel na IFPI vergelijken.
+    const ifpi = (t) => (/IFPI/i.test(t) ? key(t).replace(/^.*IFPI/, "") : null);
+    const host = kept.find((k) => (ifpi(k.text) !== null && ifpi(r.text) !== null ? likeness(ifpi(k.text), ifpi(r.text)) >= 0.8 : likeness(k.text, r.text) >= same));
     if (host) {
       if (!host.sides.includes(r.side)) host.sides.push(r.side);
+      if (r.ok && key(r.text) === key(host.text)) host.ok = true;
       // Een langere lezing die de kortere helemaal bevat ("CDEPC-463390" ⊂ "CDEPC-46339012B9")
       // is beter: anders valt het stuk erachter (12 B9) weg.
       const kh = key(host.text), kr = key(r.text);
@@ -602,11 +683,25 @@ async function readScans(k) {
     { id: "ring", label: "Binnenring door het label heen lezen", secs: 45 },
     { id: "rim", label: "Tekst langs de rand van het label lezen", secs: 20 },
   ]);
-  const add = (field, value, side, how, pieces) => {
+  // check: "ja" (v6 en v4 lazen hetzelfde), "nee" (alleen v6; v4 las iets anders), of leeg
+  // (niet gescand). v4: wat het tweede model las, om te tonen.
+  const add = (field, value, side, how, pieces, check, v4) => {
     if (!value) return;
     const same = info.rows.find((r) => r.field === field && key(r.value) === key(value));
-    if (same) { if (!same.sides.includes(side)) same.sides.push(side); return; }
-    info.rows.push({ field, value: clean(value), sides: [side], how, ...(pieces ? { pieces } : {}) });
+    if (same) {
+      if (!same.sides.includes(side)) same.sides.push(side);
+      if (check === "ja") same.check = "ja";
+      return;
+    }
+    info.rows.push({ field, value: clean(value), sides: [side], how, ...(pieces ? { pieces } : {}), ...(check ? { check, v4: v4 || "" } : {}) });
+  };
+  // Een waarde van het label (soms uit meerdere regels samengesteld) is bevestigd als elke
+  // regel waaruit hij bestaat door v4 hetzelfde gelezen is.
+  const labelCheck = (value, lines) => {
+    const k = key(value);
+    const used = lines.filter((l) => key(l.text).length >= 2 && k.includes(key(l.text)));
+    if (!used.length) return ["nee", ""];
+    return [used.every((l) => confirmedBy(l.check, l.text)) ? "ja" : "nee", used.map((l) => (l.check ? l.check.text : "")).join(" ")];
   };
   try {
     readSteps.step("paddle");
@@ -615,7 +710,7 @@ async function readScans(k) {
     readSteps.step("label");
     const lab = await readLabel(sp.label);
     log(`Label gelezen (${lab.lines.length} regels): ${lab.lines.map((x) => x.text).join(" | ")}`);
-    for (const c of classifyLabel(lab.lines)) add(c.field, c.value, "labelkant", "scanner");
+    for (const c of classifyLabel(lab.lines)) add(c.field, c.value, "labelkant", "scanner", "", ...labelCheck(c.value, lab.lines));
     renderRead();
     readSteps.step("save");
     try {
@@ -632,20 +727,22 @@ async function readScans(k) {
     info.ringImgs = [];
     const keepImgs = (r, side) => { const imgs = r.imgs || (r.img ? [r.img] : []); if (imgs.length) info.ringImgs.push({ side, text: r.text, imgs }); };
     const turnNote = (side) => (t) => log(`${side}: extra scan ${t}.`);
-    for (const r of await readRing(sp.play, sp.play2, turnNote("Speelkant"))) { keepImgs(r, "speelkant"); const parts = splitRing(r.text); for (const part of parts) ring.push({ text: part, conf: r.conf, side: "speelkant (binnenring)", pieces: parts.length === 1 ? r.pieces : null }); }
+    const pushRing = (r, side) => { const parts = splitRing(r.text); for (const part of parts) ring.push({ text: part, conf: r.conf, side, pieces: parts.length === 1 ? r.pieces : null, ok: confirmedBy(r.check, part), v4: r.check ? r.check.text : "" }); };
+    for (const r of await readRing(sp.play, sp.play2, turnNote("Speelkant"))) { keepImgs(r, "speelkant"); pushRing(r, "speelkant (binnenring)"); }
     readSteps.step("ring");
-    for (const r of await readRing(sp.label, sp.label2, turnNote("Labelkant"))) { keepImgs(r, "labelkant"); const parts = splitRing(r.text); for (const part of parts) ring.push({ text: part, conf: r.conf, side: "labelkant (binnenring)", pieces: parts.length === 1 ? r.pieces : null }); }
+    // Door het label heen: de rasterpuntjes van de labeldruk eerst wegvagen.
+    for (const r of await readRing(sp.label, sp.label2, turnNote("Labelkant"), { blurMm: 0.045 })) { keepImgs(r, "labelkant"); pushRing(r, "labelkant (binnenring)"); }
     for (const r of bestReadings(ring)) {
       // Uit welke stukken op de ring deze regel bestaat ("CDEPC-463390 + 12 + B9").
       const src = ring.find((x) => x.text === r.text && x.pieces && x.pieces.length > 1);
-      for (const side of r.sides) add(classifyRing(r.text), r.text, side, "scanner", src ? src.pieces.join(" + ") : "");
+      for (const side of r.sides) add(classifyRing(r.text), r.text, side, "scanner", src ? src.pieces.join(" + ") : "", r.ok ? "ja" : "nee", r.v4);
     }
     renderRead();
     readSteps.step("rim");
     const rim = bestReadings((await readRim(sp.label)).map((r) => ({ ...r, side: "labelkant (rand)" })));
     // Wat al op het label gelezen is (of een stukje daarvan), niet nog eens.
-    const lines = rim.filter((r) => !info.rows.some((x) => likeness(x.value, r.text) >= 0.7)).map((r) => ({ text: r.text, box: { x: 0, y: 0, w: 0, h: 0 } }));
-    for (const c of classifyLabel(lines, { noTitle: true })) add(c.field, c.value, "labelkant (rand)", "scanner");
+    const lines = rim.filter((r) => !info.rows.some((x) => likeness(x.value, r.text) >= 0.7)).map((r) => ({ text: r.text, check: r.check, box: { x: 0, y: 0, w: 0, h: 0 } }));
+    for (const c of classifyLabel(lines, { noTitle: true })) add(c.field, c.value, "labelkant (rand)", "scanner", "", ...labelCheck(c.value, lines));
     // Losse brokjes van de randtekst die eerder op het label gelezen waren ("ASTRA", "OMPAC"):
     // nu de hele regel er staat, weg ermee.
     info.rows = info.rows.filter((x) => !(x.field === "other" && x.sides.includes("labelkant") && rim.some((r) => key(r.text).includes(key(x.value)) || likeness(r.text, x.value) >= 0.6)));
@@ -677,7 +774,13 @@ function renderRead(k = readShown) {
   $("read-discogs").disabled = readBusy || info.state === "busy" || !info.rows.length;
   $("read-mb").disabled = readBusy || !k || !info.dir;
   if (typeof renderDiscogs === "function") renderDiscogs(info.discogs);
-  const how = { rip: "gelezen van de cd tijdens het rippen", scanner: "gescand (PaddleOCR)" };
+  const how = { rip: "gelezen van de cd tijdens het rippen", scanner: "gescand (PaddleOCR v6)" };
+  const howCell = (r) => {
+    let h = esc(how[r.how] || r.how);
+    if (r.how === "scanner" && r.check === "ja") h += `<br><span class="ok">bevestigd: v4 las hetzelfde</span>`;
+    else if (r.how === "scanner" && r.check === "nee") h += `<br><span class="warn">onbevestigd: v4 las ${r.v4 ? `"${esc(r.v4)}"` : "niets"}</span>`;
+    return h;
+  };
   // Kolom MusicBrainz: alleen als de gebruiker na de rip "Ja" koos.
   const mb = typeof mbColumn === "function" && k ? mbColumn(k, info) : null;
   const mbState = typeof mbInfo === "object" && mbInfo[k];
@@ -702,7 +805,7 @@ function renderRead(k = readShown) {
       continue;
     }
     const span = rows.length > 1 ? ` rowspan="${rows.length}"` : "";
-    rows.forEach((r, i) => html.push(`<tr><td>${i ? "" : esc(name)}</td>${i ? "" : mbCell(field).replace("<td", `<td${span}`)}<td class="mono">${esc(r.value)}${r.pieces ? `<br><span class="muted">stukken op dezelfde ring: ${esc(r.pieces)}</span>` : ""}</td><td>${esc(r.sides.join(", "))}</td><td>${esc(how[r.how] || r.how)}</td></tr>`));
+    rows.forEach((r, i) => html.push(`<tr><td>${i ? "" : esc(name)}</td>${i ? "" : mbCell(field).replace("<td", `<td${span}`)}<td class="mono">${esc(r.value)}${r.pieces ? `<br><span class="muted">stukken op dezelfde ring: ${esc(r.pieces)}</span>` : ""}</td><td>${esc(r.sides.join(", "))}</td><td>${howCell(r)}</td></tr>`));
   }
   $("read-rows").innerHTML = html.join("");
 }

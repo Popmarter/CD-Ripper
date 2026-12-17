@@ -142,6 +142,23 @@ fn extract(src: &Path, work: &Path, cancel: &AtomicBool, progress: &mut dyn FnMu
             }
             out.flush()?;
             found.insert(table);
+        } else {
+            // Tabellen die niet nodig zijn toch zelf doorlezen (anders doet tar dat stil bij de
+            // volgende tabel): zo loopt de voortgang door en werkt Stoppen ook hier. Sommige
+            // (track, recording) zijn gigabytes groot en kosten minuten.
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                if entry.read(&mut buf)? == 0 {
+                    break;
+                }
+                if last.elapsed().as_millis() > 500 {
+                    last = std::time::Instant::now();
+                    progress(read.load(Ordering::Relaxed), total, 0);
+                    if cancel.load(Ordering::SeqCst) {
+                        anyhow::bail!("import gestopt");
+                    }
+                }
+            }
         }
         if last.elapsed().as_millis() > 500 {
             last = std::time::Instant::now();

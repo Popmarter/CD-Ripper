@@ -1,38 +1,46 @@
-// PaddleOCR (PP-OCRv4 recognition) as a second, independent reader, fully local: ONNX Runtime
-// Web (WebAssembly) in the app window, model and character list in ui/ocr. It reads one
-// straightened text line at a time and only transcribes what is there (no language model).
-// License: PaddleOCR models Apache-2.0, ONNX Runtime MIT.
+// PaddleOCR, fully local: ONNX Runtime Web (WebAssembly) in the app window, models and
+// character lists in ui/ocr. It only transcribes what is there (no language model).
+//   PP-OCRv6 small: finds the text lines (detection) and reads them: the main reader.
+//   PP-OCRv4: reads the same line once more as an independent check. Same text from both
+//   = bevestigd; different = onbevestigd (nothing is guessed in between).
+// License: PaddleOCR models Apache-2.0, ONNX Runtime MIT (see ocr/LICENSES.txt).
 const Paddle = {
-  session: null,
-  det: null,
-  keys: null,
+  rec: {},   // "v6" / "v4" → { session, keys }
+  det: null, // PP-OCRv6 detection
   loading: null,
   async load() {
-    if (this.session) return;
+    if (this.det) return;
     if (!this.loading) {
       this.loading = (async () => {
         ort.env.wasm.numThreads = 1;
         ort.env.wasm.wasmPaths = new URL("ocr/", location.href).href;
-        const keys = await (await fetch("ocr/ppocr_keys_v1.txt")).text();
-        const list = keys.split(/\r?\n/);
-        if (list[list.length - 1] === "") list.pop();
-        this.keys = ["", ...list, " "]; // 0 = blank (CTC), last = space
-        const model = await (await fetch("ocr/ch_PP-OCRv4_rec_infer.onnx")).arrayBuffer();
-        this.session = await ort.InferenceSession.create(model, { executionProviders: ["wasm"] });
+        const session = async (f) => ort.InferenceSession.create(await (await fetch("ocr/" + f)).arrayBuffer(), { executionProviders: ["wasm"] });
+        const keys = async (f) => {
+          const list = (await (await fetch("ocr/" + f)).text()).split(/\r?\n/);
+          if (list[list.length - 1] === "") list.pop();
+          return ["", ...list, " "]; // 0 = blank (CTC), last = space
+        };
+        this.rec.v6 = { session: await session("PP-OCRv6_rec_small.onnx"), keys: await keys("ppocrv6_keys.txt") };
+        this.rec.v4 = { session: await session("ch_PP-OCRv4_rec_infer.onnx"), keys: await keys("ppocr_keys_v1.txt") };
+        this.det = await session("PP-OCRv6_det_small.onnx");
       })();
     }
     await this.loading;
   },
-  /** Find text lines (PP-OCRv4 detection) on a canvas that is already upright. Returns boxes
-   *  {x, y, w, h} in canvas pixels, top to bottom. */
-  async detect(canvas) {
+  /** Find text lines on a canvas that is already upright. Returns boxes {x, y, w, h} in
+   *  canvas pixels, top to bottom. `keepAspect`: keep the shape of the picture (for long, low
+   *  ring strips; squeezing them into a square makes the letters too small to find). */
+  async detect(canvas, keepAspect = false) {
     await this.load();
-    if (!this.det) {
-      const model = await (await fetch("ocr/ch_PP-OCRv4_det_infer.onnx")).arrayBuffer();
-      this.det = await ort.InferenceSession.create(model, { executionProviders: ["wasm"] });
+    let W, H;
+    if (keepAspect) {
+      const k = Math.min(1, 4000 / canvas.width, 1600 / canvas.height);
+      W = Math.max(32, 32 * Math.round((canvas.width * k) / 32));
+      H = Math.max(32, 32 * Math.round((canvas.height * k) / 32));
+    } else {
+      W = H = 32 * Math.round(Math.min(1280, Math.max(canvas.width, canvas.height)) / 32);
     }
-    const S = 32 * Math.round(Math.min(1280, Math.max(canvas.width, canvas.height)) / 32);
-    const W = S, H = S, c = document.createElement("canvas"); c.width = W; c.height = H;
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
     const ctx = c.getContext("2d", { willReadFrequently: true });
     ctx.drawImage(canvas, 0, 0, W, H);
     const d = ctx.getImageData(0, 0, W, H).data, n = W * H, x = new Float32Array(3 * n);
@@ -59,26 +67,31 @@ const Paddle = {
       const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
       if (bh < 4 || bw < 6 || score / area < 0.6) continue;
       const grow = (1.6 * bw * bh) / (2 * (bw + bh)); // DB "unclip" ratio 1.6, for a rectangle
-      const k = canvas.width / W;
-      boxes.push({ x: Math.max(0, (x0 - grow) * k), y: Math.max(0, (y0 - grow) * k), w: (bw + 2 * grow) * k, h: (bh + 2 * grow) * k });
+      const kx = canvas.width / W, ky = canvas.height / H;
+      const bx = Math.max(0, (x0 - grow) * kx), by = Math.max(0, (y0 - grow) * ky);
+      boxes.push({ x: bx, y: by, w: Math.min(canvas.width - bx, (bw + 2 * grow) * kx), h: Math.min(canvas.height - by, (bh + 2 * grow) * ky) });
     }
     return boxes.sort((a, b) => a.y - b.y || a.x - b.x);
   },
-  /** All text on an upright canvas: detect lines, read each. Returns [{text, conf, box}]. */
+  /** All text on an upright canvas: find the lines, read each with v6 and check with v4.
+   *  Returns [{text, conf, check, box}]. */
   async readAll(canvas) {
     const out = [];
     for (const b of await this.detect(canvas)) {
       if (b.w < b.h * 1.2) continue; // vertical or tiny: not a readable horizontal line
       const c = document.createElement("canvas"); c.width = Math.round(b.w); c.height = Math.round(b.h);
       c.getContext("2d").drawImage(canvas, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
-      const r = await this.read(c.toDataURL("image/jpeg", 0.92).split(",")[1]);
-      if (r.text) out.push({ ...r, box: b });
+      const img = c.toDataURL("image/jpeg", 0.92).split(",")[1];
+      const r = await this.read(img);
+      if (r.text) out.push({ ...r, check: await this.check(img, r.text), box: b });
     }
     return out;
   },
-  /** Read one line (base64 JPEG). Returns { text, conf } — conf is the mean character probability. */
-  async read(b64) {
+  /** Read one line (base64 JPEG) with v6 (or `which`). Returns { text, conf } — conf is the
+   *  mean character probability. */
+  async read(b64, which = "v6") {
     await this.load();
+    const m = this.rec[which];
     const bmp = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + b64)).blob());
     const H = 48, W = Math.min(2400, Math.max(32, Math.round((bmp.width * H) / bmp.height)));
     const c = document.createElement("canvas"); c.width = W; c.height = H;
@@ -88,15 +101,22 @@ const Paddle = {
     bmp.close();
     const d = ctx.getImageData(0, 0, W, H).data, n = W * H, x = new Float32Array(3 * n);
     for (let i = 0; i < n; i++) for (let ch = 0; ch < 3; ch++) x[ch * n + i] = (d[4 * i + 2 - ch] / 255 - 0.5) / 0.5; // BGR
-    const out = await this.session.run({ [this.session.inputNames[0]]: new ort.Tensor("float32", x, [1, 3, H, W]) });
-    const t = out[this.session.outputNames[0]], [, T, C] = t.dims, p = t.data;
+    const out = await m.session.run({ [m.session.inputNames[0]]: new ort.Tensor("float32", x, [1, 3, H, W]) });
+    const t = out[m.session.outputNames[0]], [, T, C] = t.dims, p = t.data;
     let text = "", last = 0, sum = 0, cnt = 0;
     for (let s = 0; s < T; s++) {
       let bi = 0, bv = -1;
       for (let k = 0; k < C; k++) if (p[s * C + k] > bv) { bv = p[s * C + k]; bi = k; }
-      if (bi !== 0 && bi !== last) { text += this.keys[bi] || ""; sum += bv; cnt++; }
+      if (bi !== 0 && bi !== last) { text += m.keys[bi] || ""; sum += bv; cnt++; }
       last = bi;
     }
     return { text: text.trim(), conf: cnt ? sum / cnt : 0 };
+  },
+  /** The second, independent reading (v4) of the same picture. `same`: true when both models
+   *  give the same letters and digits (spaces and punctuation do not count). */
+  async check(b64, text) {
+    const r = await this.read(b64, "v4");
+    const k = (t) => String(t || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    return { text: r.text, conf: r.conf, same: !!k(text) && k(text) === k(r.text) };
   },
 };
