@@ -76,8 +76,9 @@ function dgScore(rel, ev) {
   // 1. Labelgegevens: zoeken én uitsluiten.
   const relCatnos = (rel.labels || []).map((l) => l.catno || "").filter((c) => c && !/none/i.test(c));
   if (ev.catnos.length && relCatnos.length) {
-    const best = Math.max(...ev.catnos.flatMap((a) => relCatnos.map((b) => dgSim(a, b))));
-    field(2, best >= 0.99 ? 1 : best >= 0.85 ? 0.6 : 0, `catalogusnummer ${relCatnos[0]}`);
+    let best = -1, bestCat = "";
+    for (const a of ev.catnos) for (const b of relCatnos) { const v = dgSim(a, b); if (v > best) { best = v; bestCat = b; } }
+    field(2, best >= 0.99 ? 1 : best >= 0.85 ? 0.6 : 0, `catalogusnummer ${bestCat}`);
     if (best < 0.6) out = `ander catalogusnummer (${relCatnos.join(", ")})`;
   }
   const relBarcodes = idv(/barcode/i).map(dgDigits).filter((d) => d.length >= 12);
@@ -101,8 +102,11 @@ function dgScore(rel, ev) {
   // 2. Ringtekst tegen identifiers, Notes en Companies.
   const relMatrix = idv(/matrix|runout/i);
   if (ev.matrix.length && relMatrix.length) {
-    const best = Math.max(...ev.matrix.flatMap((a) => relMatrix.map((b) => dgSim(a, b))));
-    field(4, best >= 0.95 ? 1 : best >= 0.8 ? 0.6 : best >= 0.65 ? 0.25 : 0, `matrix ${relMatrix[0]}`);
+    // De Discogs-code die het best op de scan lijkt (een uitgave heeft er vaak meer).
+    let best = -1, bestCode = "";
+    for (const a of ev.matrix) for (const b of relMatrix) { const v = dgSim(a, b); if (v > best) { best = v; bestCode = b; } }
+    const got = best >= 0.95 ? 1 : best >= 0.8 ? 0.6 : best >= 0.65 ? 0.25 : 0;
+    field(4, got, got === 1 ? `matrix ${bestCode}` : `matrix lijkt op ${bestCode} (${Math.round(best * 100)}%)`);
   }
   const relSids = idv(/SID/i);
   if (ev.sids.length && relSids.length) field(1, ev.sids.some((a) => relSids.some((b) => dgNorm(a) === dgNorm(b))) ? 1 : 0, "SID-code");

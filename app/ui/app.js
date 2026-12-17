@@ -348,7 +348,7 @@ function verdict(found, v) {
   return v.confidence > 0 ? `<span class="ok">Accuraat (${v.confidence})</span>` : `<span class="err">Niet accuraat</span>`;
 }
 
-function ripDone(done) {
+async function ripDone(done) {
   const r = done.result;
   if (disc) ripInfo[done.disc] = disc;
   ripping = false;
@@ -390,6 +390,8 @@ function ripDone(done) {
   }
   refreshProject();
   updateButtons();
+  // MusicBrainz raadplegen en laten bevestigen, daarna pas verder naar het scannen.
+  await mbAfterRip(done);
   if (done.disc >= done.discs) openScanPage();
 }
 
@@ -415,6 +417,7 @@ async function scanWithoutRip() {
     for (const k of Object.keys(firstScan)) delete firstScan[k];
     for (const k of Object.keys(previews)) delete previews[k];
     for (const k of Object.keys(ripInfo)) delete ripInfo[k];
+    for (const k of Object.keys(mbInfo)) delete mbInfo[k];
     for (const k of Object.keys(readInfo)) delete readInfo[k];
     scanDisc = 1;
     log("Scannen zonder rip: de scans komen in het scanarchief.");

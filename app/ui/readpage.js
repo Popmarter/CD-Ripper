@@ -429,14 +429,30 @@ function renderRead(k = readShown) {
   $("read-discogs").disabled = readBusy || info.state === "busy" || !info.rows.length;
   if (typeof renderDiscogs === "function") renderDiscogs(info.discogs);
   const how = { rip: "gelezen van de cd tijdens het rippen", scanner: "gescand (PaddleOCR)" };
+  // Kolom MusicBrainz: alleen als de gebruiker na de rip "Ja" koos.
+  const mb = typeof mbColumn === "function" && k ? mbColumn(k, info) : null;
+  const mbState = typeof mbInfo === "object" && mbInfo[k];
+  $("mb-head").innerHTML = mb ? mb.head
+    : mbState && mbState.choice === "nee" ? `<span class="muted">MusicBrainz: je koos na de rip "Nee", dus de kolom MusicBrainz blijft leeg.</span>`
+    : mbState && mbState.state !== "done" ? `<span class="muted">MusicBrainz: niets gevonden voor deze cd.</span>` : "";
+  const mbCell = (field) => {
+    if (!mb) return `<td></td>`;
+    const v = mb.f[field] || [];
+    if (!v.length) return `<td></td>`;
+    let h = v.map(esc).join("<br>");
+    if (mb.conflict[field]) h += `<br><span class="err">wijkt af van wat op de cd staat</span>`;
+    if (mb.diff[field]) h += `<br><span class="muted">andere MB-uitgave(n) met deze disc-ID: ${mb.diff[field].map(esc).join("; ")}</span>`;
+    return `<td class="mono mb-col">${h}</td>`;
+  };
   const html = [];
   for (const [field, name] of READ_ROWS) {
     const rows = info.rows.filter((r) => r.field === field);
     if (!rows.length) {
-      html.push(`<tr><td>${esc(name)}</td><td class="muted">${info.state === "busy" ? "…" : "niet gevonden"}</td><td></td><td></td></tr>`);
+      html.push(`<tr><td>${esc(name)}</td>${mbCell(field)}<td class="muted">${info.state === "busy" ? "…" : "niet gevonden"}</td><td></td><td></td></tr>`);
       continue;
     }
-    rows.forEach((r, i) => html.push(`<tr><td>${i ? "" : esc(name)}</td><td class="mono">${esc(r.value)}</td><td>${esc(r.sides.join(", "))}</td><td>${esc(how[r.how] || r.how)}</td></tr>`));
+    const span = rows.length > 1 ? ` rowspan="${rows.length}"` : "";
+    rows.forEach((r, i) => html.push(`<tr><td>${i ? "" : esc(name)}</td>${i ? "" : mbCell(field).replace("<td", `<td${span}`)}<td class="mono">${esc(r.value)}</td><td>${esc(r.sides.join(", "))}</td><td>${esc(how[r.how] || r.how)}</td></tr>`));
   }
   $("read-rows").innerHTML = html.join("");
 }

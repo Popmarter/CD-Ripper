@@ -50,6 +50,12 @@ fn get(url: &str) -> anyhow::Result<Option<serde_json::Value>> {
     }
 }
 
+/// Eén GET op de MusicBrainz-API (pad na /ws/2/, zonder fmt). `Null` als MB het niet kent.
+pub fn api(path: &str) -> anyhow::Result<serde_json::Value> {
+    let sep = if path.contains('?') { '&' } else { '?' };
+    Ok(get(&format!("https://musicbrainz.org/ws/2/{path}{sep}fmt=json"))?.unwrap_or(serde_json::Value::Null))
+}
+
 /// Wat MusicBrainz over deze cd weet.
 #[derive(Debug, Default, Clone)]
 pub struct Found {

@@ -104,9 +104,10 @@
         <button id="read-folder" disabled>Map openen</button>
         <button id="read-discogs" disabled>Zoek op Discogs</button>
       </div>
+      <div id="mb-head" style="padding:4px 2px"></div>
       <div class="list" style="flex:1">
         <table>
-          <thead><tr><th style="width:210px">Gegeven</th><th>Waarde</th><th style="width:200px">Kant</th><th style="width:260px">Hoe gevonden</th></tr></thead>
+          <thead><tr><th style="width:190px">Gegeven</th><th style="width:28%">MusicBrainz</th><th>Waarde (van de cd)</th><th style="width:150px">Kant</th><th style="width:210px">Hoe gevonden</th></tr></thead>
           <tbody id="read-rows"></tbody>
         </table>
       </div>
@@ -141,6 +142,13 @@
   </div>
 
   <!-- ============ Nieuw project ============ -->
+  <div id="mb-dialog" class="modal hidden">
+    <div class="dialog" style="width:520px">
+      <div class="dialog-title">MusicBrainz</div>
+      <div class="dialog-body" id="mb-body"></div>
+      <div class="dialog-foot" id="mb-foot"></div>
+    </div>
+  </div>
   <div id="project-dialog" class="modal hidden">
     <div class="dialog" style="width:420px">
       <div class="dialog-title">Nieuw project</div>
@@ -220,5 +228,6 @@
   <script src="derive.js"></script>
   <script src="readpage.js"></script>
   <script src="discogs.js"></script>
+  <script src="musicbrainz.js"></script>
 </body>
 </html>

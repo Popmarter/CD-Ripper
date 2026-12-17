@@ -268,6 +268,8 @@ struct RipDone {
     discs: u32,
     /// `true` als de lade na de rip open is gegaan.
     ejected: bool,
+    /// MusicBrainz disc-ID van deze cd.
+    mb_disc_id: String,
 }
 
 #[tauri::command]
@@ -281,6 +283,7 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
         .filter(|p| !p.done())
         .ok_or("Geef eerst aan hoeveel cd's het album heeft.")?;
     let cddb = format!("{:08X}", info.ids.cddb);
+    let mb_disc_id = cdrip::musicbrainz::disc_id(&info.toc);
     if let Some(i) = project.ripped.iter().position(|d| d.cddb == cddb) {
         return Err(format!(
             "Deze cd is al geript als cd {} van dit project. Plaats cd {} van {}.",
@@ -357,7 +360,7 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
                         tracks_dir: r.tracks_dir.clone(),
                     });
                 }
-                let _ = app.emit("rip-done", RipDone { result: r, disc: disc_no, discs, ejected });
+                let _ = app.emit("rip-done", RipDone { result: r, disc: disc_no, discs, ejected, mb_disc_id });
             }
             Err(e) => {
                 let cancelled = e.downcast_ref::<Cancelled>().is_some();
@@ -403,10 +406,29 @@ async fn open_folder(app: AppHandle, path: String) -> Res<()> {
 #[tauri::command]
 async fn open_url(app: AppHandle, url: String) -> Res<()> {
     use tauri_plugin_opener::OpenerExt;
-    if !url.starts_with("https://www.discogs.com/") {
-        return Err("alleen Discogs-pagina's".into());
+    if !url.starts_with("https://www.discogs.com/") && !url.starts_with("https://musicbrainz.org/") {
+        return Err("alleen Discogs- en MusicBrainz-pagina's".into());
     }
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Eén GET op de MusicBrainz-API (pad na /ws/2/). `null` als MusicBrainz het niet kent.
+#[tauri::command]
+async fn mb_get(path: String) -> Res<serde_json::Value> {
+    if path.contains("://") || path.starts_with('/') {
+        return Err("ongeldig MusicBrainz-pad".into());
+    }
+    blocking(move || cdrip::musicbrainz::api(&path)).await
+}
+
+/// Bewaart wat MusicBrainz gaf en de keuze (Ja/Nee) als musicbrainz.json in de map van de rip.
+#[tauri::command]
+fn mb_save(dir: String, json: String) -> Res<()> {
+    let dir = std::path::PathBuf::from(dir);
+    if !dir.is_dir() {
+        return Err("map van de rip niet gevonden".into());
+    }
+    std::fs::write(dir.join("musicbrainz.json"), json).map_err(|e| e.to_string())
 }
 
 /// Eén GET op de Discogs-API met het token uit Instellingen. Alleen paden op api.discogs.com.
@@ -680,6 +702,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             discogs_get,
+            mb_get,
+            mb_save,
             open_url,
             get_settings,
             save_settings,
