@@ -690,20 +690,19 @@ async function identifyDisc(k) {
     { id: "play1", label: "Speelkant lezen, regel voor regel", secs: 30 },
     { id: "play2", label: "Speelkant lezen, op zijn kop", secs: 10 },
     { id: "play3", label: "Speelkant ter controle nog eens lezen", secs: 10 },
-    ...[1, 2, 3, 4].map((n) => ({ id: "ring" + n, label: `Ring op de labelkant lezen (${n}/4)`, secs: 10 })),
+    { id: "ring1", label: "Ring op de labelkant lezen met PaddleOCR", secs: 5 },
     { id: "labelocr", label: "Labelkant lezen met PaddleOCR", secs: 8 },
     ...[1, 2, 3].map((n) => ({ id: "label" + n, label: `Labelkant lezen met het leesmodel (${n}/3)`, secs: 12 })),
     { id: "search", label: "Zoeken op Discogs en vergelijken", secs: 25 },
   ]);
   const rr = new RingReader();
   const labelPool = [];
-  // Het leesmodel laden op de achtergrond, terwijl PaddleOCR al leest.
-  const modelReady = (async () => {
+  // Het leesmodel pas laden als het nodig is (meestal niet).
+  const modelReady = async () => {
     const st = await invoke("ollama_status");
     if (!st.running || !st.model) throw new Error(st.message);
     await invoke("ollama_load");
-  })();
-  modelReady.catch(() => {});
+  };
   const hasMatrixIn = (codes) => codes.some((c) => c.type === "matrix" && !c.unconfirmed);
   const hasMatrix = () => hasMatrixIn(info.codes);
   try {
@@ -726,17 +725,23 @@ async function identifyDisc(k) {
     }
     info.codes = confirmCodes(rr.reads);
     renderCd(k);
-    // 2. Het leesmodel: nodig voor het label, en voor de speelkant alleen als PaddleOCR
-    //    daar geen matrixcode twee keer gelijk las.
-    cdSteps.step("model");
-    let modelOk = true;
-    try {
-      await modelReady;
-    } catch (e) {
-      modelOk = false;
-      info.doubts.push(`Het leesmodel (Ollama) is niet beschikbaar: ${e.message || e}. Alleen PaddleOCR is gebruikt; het label is niet gelezen.`);
-    }
-    if (modelOk && a && !hasMatrix()) {
+    // 2. Het leesmodel (traag) alleen als PaddleOCR op de speelkant helemaal geen code
+    //    vond: elke PaddleOCR-lezing telt als aanwijzing, ook een half goede.
+    let modelOk = null;
+    const needModel = async () => {
+      if (modelOk !== null) return modelOk;
+      cdSteps.step("model");
+      try {
+        await modelReady();
+        modelOk = true;
+      } catch (e) {
+        modelOk = false;
+        info.doubts.push(`Het leesmodel (Ollama) is niet beschikbaar: ${e.message || e}. Alleen PaddleOCR is gebruikt.`);
+      }
+      return modelOk;
+    };
+    const paddleCode = rr.pool.some((p) => /^speelkant/.test(p.from) && norm(p.text).length >= 8 && /\d/.test(p.text));
+    if (a && !hasMatrix() && !paddleCode && (await needModel())) {
       try {
         let n = 0;
         const each = a.each.slice(0, 8);
@@ -752,8 +757,8 @@ async function identifyDisc(k) {
       } catch (e) {
         info.doubts.push(`De speelkant kon niet gelezen worden: ${e.message || e}`);
       }
-    } else if (hasMatrix()) {
-      log("Speelkant: PaddleOCR las de matrixcode twee keer gelijk; het leesmodel hoeft de speelkant niet te lezen.");
+    } else if (paddleCode || hasMatrix()) {
+      log("Speelkant: PaddleOCR vond een code; het leesmodel hoeft de speelkant niet te lezen.");
     }
     if (!rr.reads.length) info.doubts.push("Op de speelkant is niets gelezen.");
     info.codes = confirmCodes(rr.reads);
@@ -763,14 +768,12 @@ async function identifyDisc(k) {
         try {
           // De ring door het plastic van de labelkant: PaddleOCR altijd (snel), op twee
           // schalen; het leesmodel alleen als er dan nog geen matrixcode vaststaat.
+          cdSteps.step("ring1");
           const [l, l2] = await ringLines(sp.label, [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }]);
           l.tag = "l"; l2.tag = "m";
           await rr.paddle(l, "labelkant (ring)", false).catch(() => 0);
           await rr.paddle(l2, "labelkant (ring)", false).catch(() => 0);
-          if (!modelOk || hasMatrixIn(confirmCodes(rr.reads))) throw new Error("klaar");
-          const views = (img, mirror) => (mirror ? [[img.mirrored, true], [img.mirroredTurned, true]] : [[img.plain, false], [img.turned, false]]);
-          for (const [i, [img, m]] of [...views(l, false), ...views(l, true)].entries()) await rr.read(img, "labelkant (ring)", m, () => cdSteps.step("ring" + (i + 1)));
-          rr.summary("labelkant (ring)");
+          // Het leesmodel leest de ring niet meer: te traag voor wat het toevoegt.
         } catch (_) { /* alleen ter bevestiging */ }
         info.codes = confirmCodes(rr.reads);
         renderCd(k);
@@ -787,9 +790,9 @@ async function identifyDisc(k) {
         log(`PaddleOCR labelkant werkte niet: ${e.message || e}`);
       }
       const pc = labelPaddleCodes(info.labelText);
-      const enough = info.labelText.length >= 3 && pc.some((c) => c.type === "catno");
+      const enough = info.labelText.length >= 3;
       for (const c of pc) info.codes.push({ ...c, confidence: "low", unconfirmed: true, source: "labelkant (PaddleOCR), 1× gelezen" });
-      if (modelOk && !enough) try {
+      if (!enough && (await needModel())) try {
         const lab = await readLabelSide(sp.label, (i) => cdSteps.step("label" + (i + 1)));
         // Wat het leesmodel las en ook letterlijk in de PaddleOCR-tekst staat, is bevestigd.
         for (const c of lab.codes) {
