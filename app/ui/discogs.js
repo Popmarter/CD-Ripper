@@ -144,13 +144,19 @@ function dgScore(rel, ev) {
   }
 
   // 2. Ringtekst tegen identifiers, Notes en Companies.
-  const relMatrix = idv(/matrix|runout/i);
+  // Matrixcodes zonder toevoegingen als "MASTERED BY DADC AUSTRIA" of [opmerkingen].
+  const relMatrix = idv(/matrix|runout/i).map((v) => v.replace(/\[[^\]]*\]/g, " ").replace(/\s*\b(MASTERED|MANUFACTURED|MADE|PRESSED)\b.*$/i, "").trim()).filter(Boolean);
+  let partial = "";
   if (ev.matrix.length && relMatrix.length) {
     // De Discogs-code die het best op de scan lijkt (een uitgave heeft er vaak meer).
-    let best = -1, bestCode = "";
-    for (const a of ev.matrix) for (const b of relMatrix) { const v = dgSim(a, b); if (v > best) { best = v; bestCode = b; } }
+    let best = -1, bestCode = "", bestScan = "";
+    for (const a of ev.matrix) for (const b of relMatrix) { const v = dgSim(a, b); if (v > best) { best = v; bestCode = b; bestScan = a; } }
+    // Alleen het begin gelezen ("CDEPC-463390" van "CDEPC-463390 12 B9"): telt maar deels,
+    // want het stuk erna onderscheidt de persingen.
+    const na = dgNorm(bestScan), nb = dgNorm(bestCode);
+    if (na !== nb && nb.includes(na) && na.length < nb.length * 0.9) { best = Math.min(best, 0.85); partial = bestScan; }
     const got = best >= 0.95 ? 1 : best >= 0.8 ? 0.6 : best >= 0.65 ? 0.25 : 0;
-    field(4, got, got === 1 ? `matrix ${bestCode}` : `matrix lijkt op ${bestCode} (${Math.round(best * 100)}%)`);
+    field(4, got, got === 1 ? `matrix ${bestCode}` : partial ? `matrix begint als ${bestCode} (alleen "${partial}" gelezen)` : `matrix lijkt op ${bestCode} (${Math.round(best * 100)}%)`);
   }
   const relSids = idv(/SID/i);
   if (ev.sids.length && relSids.length) field(1, ev.sids.some((a) => relSids.some((b) => dgNorm(a) === dgNorm(b))) ? 1 : 0, "SID-code");
@@ -166,7 +172,7 @@ function dgScore(rel, ev) {
     const words = ev.plants.flatMap((p) => p.toUpperCase().split(/[^A-Z0-9]+/)).filter((w) => w.length >= 3 && !/^(MADE|IN|BY|THE|AND|CD|DISC)$/.test(w));
     if (words.length) field(0.5, words.some((w) => relText.includes(w)) ? 1 : 0, "tekst in notes/companies");
   }
-  return { pct: max ? Math.round((100 * pts) / max) : 0, reasons, out, plants: relPlants };
+  return { pct: max ? Math.round((100 * pts) / max) : 0, reasons, out, plants: relPlants, matrices: relMatrix, partial };
 }
 
 /** Zoekresultaat of versie van een master in één vorm: wat zonder de pagina te openen bekend is. */
@@ -313,6 +319,12 @@ function dgExplain(ok, ev) {
   const pb = (same.plants || []).filter((p) => !ours.includes(p));
   if (pa.length && pb.length && !(same.plants || []).some((p) => ours.includes(p)))
     return `Het verschil met ${name} zit in de perserij: ${pa.join(", ")}, niet ${pb.join(", ")}.`;
+  // Matrix maar deels gelezen: zeggen welk stuk het verschil maakt, zodat je op de cd kunt kijken.
+  if (a.partial && a.pct - same.pct < 5) {
+    const tail = (r) => [...new Set((r.matrices || []).filter((c) => dgNorm(c).includes(dgNorm(a.partial))).map((c) => c.slice(c.toUpperCase().indexOf(a.partial.toUpperCase().slice(-3)) + 3).trim()).filter(Boolean))].join(" of ");
+    const ta = tail(a), tb = tail(same);
+    if (ta && tb && ta !== tb) return `De matrix is maar deels gelezen ("${a.partial}"). Het stuk erna beslist: ${ta} = ${a.label} ${a.catno}, ${a.country} ${a.year}; ${tb} = ${same.label} ${same.catno}, ${same.country} ${same.year}. Kijk op de binnenring van je cd welke er staat.`;
+  }
   const extra = a.reasons.filter((r) => !/^andere /.test(r) && !same.reasons.includes(r));
   if (a.pct === same.pct || !extra.length) return `${name} past even goed (${same.pct}%); de gegevens van de cd maken geen verschil.`;
   return `Het verschil met ${name} (${same.pct}%) zit in: ${extra.join(", ")}.`;

@@ -39,7 +39,7 @@ const ISO_COUNTRY = {
 
 /** Tekst van een fabriek in de ring → de fabriek. `exact`: de naam staat er letterlijk. */
 const PLANT_NAMES = [
-  [/\bDADC\b.*\bAUSTRIA\b|\bDA[DG]C?\b.*\bAUST/i, "Sony DADC, Anif (Oostenrijk)"],
+  [/\bDADC\b.*\bAUSTRIA\b|\bDA[DG]?C?\b.*\bAUST/i, "Sony DADC, Anif (Oostenrijk)"],
   [/\bSONY\s?DADC\b|\bDADC\b/i, "Sony DADC"],
   [/\bPDO\b/i, "PDO (Philips and Du Pont Optical)"],
   [/\bSONOPRESS\b/i, "Sonopress (Bertelsmann)"],

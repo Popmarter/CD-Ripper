@@ -273,6 +273,7 @@ function mbColumn(k, info) {
   f.disc_id = [`MusicBrainz ${m.discId}`];
   // Waar MB iets anders zegt dan de cd zelf (scan of rip).
   const conflict = {};
+  const note = {};
   const own = (fld) => info.rows.filter((r) => r.field === fld && (r.how === "scanner" || r.how === "rip")).map((r) => r.value);
   const allText = info.rows.filter((r) => r.how === "scanner" || r.how === "rip").map((r) => r.value).join(" | ");
   const digits = allText.replace(/\D/g, "");
@@ -282,7 +283,9 @@ function mbColumn(k, info) {
   }
   // Label: staat de MB-labelnaam ergens op de cd? Alleen te beoordelen als de cd een label of LC liet zien.
   const relLabels = best.r.labels.map((l) => l.name).filter(Boolean);
-  if ((own("label").length || own("label_code").length) && relLabels.length && !relLabels.some((n) => allText.toLowerCase().includes(mbBare(n))))
+  // Ook afgeleide labels tellen ("Epic" uit EPC… of LC 0199): anders zegt de app "staat niet op de cd" terwijl hij het zelf afleidde.
+  const labelText = info.rows.filter((r) => r.field === "label").map((r) => r.value).join(" | ") + " | " + allText;
+  if ((own("label").length || own("label_code").length) && relLabels.length && !relLabels.some((n) => labelText.toLowerCase().includes(mbBare(n))))
     conflict.label = `staat niet op de cd${own("label").length ? ` (de cd zegt: ${own("label").join(", ")})` : ""}`;
   // Land: "Made in …" of de afgeleide markt tegen het uitgavegebied van MB.
   const made = info.rows.filter((r) => r.field === "made_in" || r.field === "market").map((r) => r.value.toUpperCase()).join(" ");
@@ -290,7 +293,12 @@ function mbColumn(k, info) {
     const ok = best.r.country === "XE"
       ? /AUSTRIA|GERMANY|HOLLAND|NETHERLANDS|\bUK\b|U\.K|ENGLAND|FRANCE|ITALY|SPAIN|BELGIUM|SWEDEN|EUROP|DUITSLAND|OOSTENRIJK|NEDERLAND|VERENIGD KONINKRIJK|FRANKRIJK/.test(made)
       : made.includes(DG_MADE_IN_REV[best.r.country] || "#") || made.includes((MB_AREA[best.r.country] || "#").toUpperCase()) || (best.r.country === "GB" && /U\.K|ENGLAND/.test(made));
-    if (!ok) conflict.market = "wijkt af van het land op de cd";
+    // Binnen Europa is het verschil vaak alleen het land van de MB-invoer (FR, NL, DE voor één
+    // Europese persing): dan geen rood, wel een opmerking.
+    const euCodes = ["XE", "DE", "NL", "GB", "FR", "AT", "IT", "ES", "BE", "SE", "CH", "DK", "NO", "IE", "PT"];
+    const cdEurope = /AUSTRIA|GERMANY|HOLLAND|NETHERLANDS|\bUK\b|U\.K|ENGLAND|FRANCE|ITALY|SPAIN|BELGIUM|SWEDEN|EUROP|DUITSLAND|OOSTENRIJK|NEDERLAND|VERENIGD KONINKRIJK|FRANKRIJK/.test(made);
+    if (!ok && cdEurope && euCodes.includes(best.r.country)) note.market = "de cd wijst op een ander Europees land; vaak is het dezelfde Europese persing";
+    else if (!ok) conflict.market = "wijkt af van het land op de cd";
   }
   let head = `MusicBrainz: <a class="link" data-mb="${esc(best.r.url)}">${esc(best.r.artist)} – ${esc(best.r.title)}</a>`;
   const bad = Object.keys(conflict).filter((k) => ["label", "catno", "barcode", "market"].includes(k));
@@ -299,7 +307,7 @@ function mbColumn(k, info) {
     head += best.why.length ? ` – gekozen uit ${best.total} uitgaven op ${best.why.join(", ")}` : ` – gekozen uit ${best.total} uitgaven, maar niets van de scans past bij een ervan`;
     if (best.tied > 1) head += `. <span class="err">${best.tied} uitgaven passen even goed; welke het is, is onduidelijk.</span>`;
   }
-  return { f, diff, conflict, head };
+  return { f, diff, conflict, note, head };
 }
 
 $("btn-mb-check").onclick = async () => {

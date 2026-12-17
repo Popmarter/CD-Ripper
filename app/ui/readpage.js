@@ -208,7 +208,14 @@ function bestReadings(list, same = 0.55) {
   const kept = [];
   for (const r of [...list].sort((a, b) => b.conf - a.conf || key(b.text).length - key(a.text).length)) {
     const host = kept.find((k) => likeness(k.text, r.text) >= same);
-    if (host) { if (!host.sides.includes(r.side)) host.sides.push(r.side); continue; }
+    if (host) {
+      if (!host.sides.includes(r.side)) host.sides.push(r.side);
+      // Een langere lezing die de kortere helemaal bevat ("CDEPC-463390" ⊂ "CDEPC-46339012B9")
+      // is beter: anders valt het stuk erachter (12 B9) weg.
+      const kh = key(host.text), kr = key(r.text);
+      if (kr.length > kh.length && kr.includes(kh) && r.conf >= 0.6) { host.text = r.text; host.conf = r.conf; }
+      continue;
+    }
     kept.push({ ...r, sides: [r.side] });
   }
   return kept;
@@ -361,6 +368,10 @@ function classifyLabel(lines, opts = {}) {
     const tx = clean(l.text);
     const letters = tx.replace(/[^A-Za-z]/g, "");
     if (letters.length < 3 || letters.replace(/[^A-Z]/g, "").length < letters.length * 0.7) continue;
+    // Geen losse brokjes ("AUSTA" van "Made in Austria"): minstens twee woorden of 8 letters,
+    // en niet iets dat op een land of "Made in" lijkt.
+    if (tx.split(/\s+/).length < 2 && letters.length < 8) continue;
+    if (/\b(MADE|PRINTED|MANUFACTURED)\b/i.test(tx) || ["AUSTRIA", "GERMANY", "HOLLAND", "ENGLAND", "FRANCE", "EUROPE"].some((c) => likeness(c, tx) >= 0.6)) continue;
     const h = l.box.h;
     const above = trackLines.filter((t) => t.box && t.box.h && l.box.y - (t.box.y + t.box.h) > -0.4 * h && l.box.y - (t.box.y + t.box.h) < 1.3 * h && Math.abs(l.box.x - t.box.x) < 8 * h)
       .sort((a, b) => b.box.y - a.box.y)[0];
@@ -369,7 +380,7 @@ function classifyLabel(lines, opts = {}) {
   // Artiest en titel: de grootste regels die nog over zijn (artiest staat meestal boven).
   const left = lines.map((l, i) => ({ ...l, i })).filter((l) => !used.has(l.i) && l.rest && key(l.rest).length >= 2 && !/^\d+$/.test(key(l.rest)));
   // Artiest of titel: geen losse logo-brokjes ("+he", "label") of onzekere lezingen.
-  const nameLike = (l) => key(l.rest).length >= 4 && !/^(THE|LABEL|LTD|STEREO|MONO|DIGITAL|AUDIO|COMPACT|DISC)$/.test(key(l.rest)) && (l.conf ?? 1) >= 0.8;
+  const nameLike = (l) => key(l.rest).length >= 4 && !["AUSTRIA", "GERMANY", "HOLLAND", "ENGLAND", "FRANCE"].some((c) => likeness(c, l.rest) >= 0.6) && !/^(THE|LABEL|LTD|STEREO|MONO|DIGITAL|AUDIO|COMPACT|DISC)$/.test(key(l.rest)) && (l.conf ?? 1) >= 0.8;
   // Artiest en titel: de twee bovenste regels die groot gedrukt zijn (minstens half zo
   // hoog als de grootste); de bovenste is meestal de artiest.
   const names = left.filter(nameLike);
@@ -404,6 +415,8 @@ function classifyRing(text) {
   const hasCode = t.split(/\s+/).some((w) => key(w).length >= 5 && /\d/.test(w));
   if (hasCode) return "matrix";
   if (PLANTS.test(t)) return "plant";
+  // Verlezen "MASTERED BY DADC AUSTRIA" ("AGTERED BY DA AUSTRIA"): …TERED BY of BY + land.
+  if (/[A-Z]{0,3}TERED\s?BY\b|\bBY\s+\S+\s+(AUSTRIA|GERMANY|HOLLAND|U\.?K|ENGLAND|FRANCE|USA)\b/i.test(t)) return "plant";
   return "other";
 }
 
@@ -507,6 +520,7 @@ function renderRead(k = readShown) {
     if (!v.length) return `<td></td>`;
     let h = v.map(esc).join("<br>");
     if (mb.conflict[field]) h += `<br><span class="err">${esc(mb.conflict[field])}</span>`;
+    if (mb.note && mb.note[field]) h += `<br><span class="muted">${esc(mb.note[field])}</span>`;
     if (mb.diff[field]) h += `<br><span class="muted">andere MB-uitgave(n) met deze disc-ID: ${mb.diff[field].map(esc).join("; ")}</span>`;
     return `<td class="mono mb-col">${h}</td>`;
   };
