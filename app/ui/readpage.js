@@ -19,10 +19,13 @@ const READ_ROWS = [
   ["label", "Label"],
   ["catno", "Catalogusnummer"],
   ["barcode", "Barcode"],
+  ["barcode_country", "Barcode: land van inschrijving"],
   ["label_code", "Labelcode (LC)"],
   ["rights", "Rechtenorganisatie"],
   ["made_in", "Land (Made in)"],
+  ["market", "Markt (verkoopland)"],
   ["year", "Copyright (℗ / ©, jaar)"],
+  ["period", "Periode"],
   ["company", "Marketed / distributed by"],
   ["credits", "Credits (produced by …)"],
   ["price_code", "Prijscode"],
@@ -33,7 +36,9 @@ const READ_ROWS = [
   ["mastering_sid", "Mastering SID-code"],
   ["mould_sid", "Mould SID-code"],
   ["plant", "Perserij / mastering"],
+  ["plant_name", "Perserij (naam)"],
   ["isrc", "ISRC"],
+  ["isrc_country", "ISRC: land van de opname-eigenaar"],
   ["disc_id", "Disc-ID (AccurateRip / CDDB)"],
   ["other", "Overige tekst"],
 ];
@@ -103,10 +108,19 @@ async function readRing(path) {
         if (key(text).length < 3) continue;
         if (!best || r.conf > best.conf) best = { text, conf: r.conf };
       }
-      if (best && best.conf >= 0.5) out.push(best);
+      if (best && best.conf >= 0.5) out.push({ ...best, r: l.r, deg: l.deg, span: l.span });
     }
   }
-  return out;
+  // Dezelfde plek in de ring (twee schalen) is dezelfde tekst: alleen de zekerste lezing.
+  const overlap = (a, b) => {
+    if (a.deg == null || b.deg == null || Math.abs(a.r - b.r) > 1.2) return false;
+    const d = (((b.deg - a.deg) % 360) + 540) % 360 - 180; // b ten opzichte van a, -180..180
+    const lo = Math.max(0, d), hi = Math.min(a.span, d + b.span);
+    return hi - lo > 0.4 * Math.min(a.span, b.span);
+  };
+  const kept = [];
+  for (const r of out.sort((a, b) => b.conf - a.conf)) if (!kept.some((k) => overlap(k, r))) kept.push(r);
+  return kept;
 }
 
 /** Het label: de richting van de tekst bepalen (zonder AI), rechtop zetten en lezen; op
@@ -299,7 +313,13 @@ function classifyLabel(lines, opts = {}) {
   const pair = opts.noTitle ? [] : left.filter((l) => l.box.h >= maxH * 0.5).sort((a, b) => a.box.y - b.box.y).slice(0, 2);
   if (pair[0]) { put("artist", pair[0].rest); used.add(pair[0].i); }
   if (pair[1]) { put("title", pair[1].rest); used.add(pair[1].i); }
-  for (const l of left) if (!used.has(l.i)) put("other", l.rest);
+  // Overige tekst: geen losse brokjes ("ASTRA" van "Made in Austria"). Korte stukjes
+  // zonder cijfers alleen als PaddleOCR er zeker van is.
+  for (const l of left) {
+    if (used.has(l.i)) continue;
+    const n = key(l.rest).length;
+    if (n >= 6 || (l.conf ?? 1) >= 0.9 || (/\d/.test(l.rest) && n >= 4)) put("other", l.rest);
+  }
   return out;
 }
 
@@ -387,6 +407,8 @@ async function readScans(k) {
       for (const t of ri.tracks || []) if (t.isrc) add("isrc", `${t.number}. ${t.isrc}`, "cd (subkanaal)", "rip");
       if (ri.ids) add("disc_id", `AccurateRip ${ri.ids.id1.toString(16).padStart(8, "0")} · CDDB ${ri.ids.cddb.toString(16).padStart(8, "0")}`, "cd (inhoudsopgave)", "rip");
     }
+    // Wat met een vaste betekenis volgt uit het gelezene (lokale lijsten, geen internet).
+    deriveRows(info, add);
     info.state = "done";
     await readSteps.done("Klaar");
   } catch (e) {

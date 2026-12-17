@@ -520,6 +520,10 @@ function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
     };
     l.img = {
       r: l.r,
+      // Waar de regel in de ring ligt (graden, met de klok mee vanaf boven): zo zijn twee
+      // lezingen van dezelfde plek als één regel te herkennen.
+      deg: ((((l.x0 % l.W) + l.W) % l.W) / l.W) * 360,
+      span: ((l.x1 - l.x0) / l.W) * 360,
       plain: one.toDataURL("image/jpeg", 0.92).split(",")[1],
       turned: flip((x, c) => { x.translate(c.width, c.height); x.rotate(Math.PI); }),
       mirrored: flip((x, c) => { x.translate(c.width, 0); x.scale(-1, 1); }),
