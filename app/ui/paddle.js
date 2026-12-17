@@ -75,15 +75,17 @@ const Paddle = {
   },
   /** All text on an upright canvas: find the lines, read each with v6 and check with v4.
    *  Returns [{text, conf, check, box}]. */
-  async readAll(canvas) {
+  async readAll(canvas, opts = {}) {
     const out = [];
-    for (const b of await this.detect(canvas)) {
-      if (b.w < b.h * 1.2) continue; // vertical or tiny: not a readable horizontal line
+    let boxes = (await this.detect(canvas, !!opts.keepAspect)).filter((b) => b.w >= b.h * 1.2); // vertical or tiny: not a readable horizontal line
+    // Alleen een steekproef (de breedste regels), bv. om de stand van een plaatje te bepalen.
+    if (opts.limit) boxes = [...boxes].sort((a, b) => b.w - a.w).slice(0, opts.limit);
+    for (const b of boxes) {
       const c = document.createElement("canvas"); c.width = Math.round(b.w); c.height = Math.round(b.h);
       c.getContext("2d").drawImage(canvas, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
       const img = c.toDataURL("image/jpeg", 0.92).split(",")[1];
       const r = await this.read(img);
-      if (r.text) out.push({ ...r, check: await this.check(img, r.text), box: b });
+      if (r.text) out.push({ ...r, check: opts.noCheck ? null : await this.check(img, r.text), box: b });
     }
     return out;
   },

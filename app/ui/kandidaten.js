@@ -197,6 +197,14 @@ async function kdIdentify(info, progress) {
   const scanCat = info.rows.filter((r) => r.field === "catno" && r.how === "scanner").map((r) => r.value);
   for (const c of scanCat) keys.push(`c:${c}`);
   if (scanCat.length) why.push("gescand catalogusnummer");
+  // Niets van de cd zelf om mee te zoeken: dan de inlay (alleen bevestigde waarden).
+  if (!keys.length) {
+    for (const r of info.rows.filter((x) => x.how === "inlay" && x.check === "ja")) {
+      if (r.field === "barcode") keys.push(`b:${String(r.value).replace(/\D/g, "").replace(/^0+/, "")}`);
+      if (r.field === "catno") keys.push(`c:${r.value}`);
+    }
+    if (keys.length) why.push("de inlay (de cd zelf gaf niets om mee te zoeken)");
+  }
   if (!keys.length) throw new Error("Geen barcode, MusicBrainz-link of catalogusnummer om mee te zoeken.");
   let found = await invoke("dump_lookup", { keys, max: 300 });
   // Alle cd-versies van hetzelfde album (master) erbij.
@@ -269,9 +277,33 @@ async function kdIdentify(info, progress) {
       else if ((top >= 0.85 || anyPartial) && s < 0.6 && sure.get(c).mark !== "deels") c.out = "matrix past niet bij wat de scan las";
     }
   }
-  const remaining = cands.filter((c) => !c.out).sort((a, b) => b.pts - a.pts);
+  let remaining = cands.filter((c) => !c.out).sort((a, b) => b.pts - a.pts);
   const outN = cands.length - remaining.length;
   steps.push(`Gecontroleerd in de scans: ${outN ? `${outN} vallen af (hard bewijs), ` : ""}${remaining.length} ${remaining.length === 1 ? "blijft" : "blijven"} over.`);
+
+  // 3b. Laatste controle: de inlay (achterkant van het doosje). Alleen bevestigde waarden
+  // (barcode met kloppend controlecijfer, of door v4 hetzelfde gelezen), en alleen op wat
+  // na de cd zelf nog over is. Zou de inlay alles laten afvallen, dan valt er niets af.
+  const inl = info.rows.filter((r) => r.how === "inlay" && r.check === "ja");
+  const inlBar = inl.filter((r) => r.field === "barcode").map((r) => String(r.value).replace(/\D/g, "").replace(/^0+/, ""));
+  const inlCat = inl.filter((r) => r.field === "catno").map((r) => r.value);
+  if (inlBar.length || inlCat.length) {
+    const why = (c) => {
+      if (inlBar.length && c.f.barcode.length && !c.f.barcode.some((b) => inlBar.includes(b.replace(/^0+/, "")))) return `andere barcode dan op de inlay (${inlBar.join(", ")})`;
+      if (inlCat.length && c.f.catno.length && !c.f.catno.some((x) => inlCat.some((v) => kdFind(v, x) >= 0.9 || kdFind(x, v) >= 0.9))) return `ander catalogusnummer dan op de inlay (${inlCat.join(", ")})`;
+      return null;
+    };
+    const verdict = remaining.map((c) => [c, why(c)]);
+    const off = verdict.filter(([, w]) => w);
+    const what = [inlBar.length ? `barcode ${inlBar.join(", ")}` : "", inlCat.length ? `catalogusnummer ${inlCat.join(", ")}` : ""].filter(Boolean).join(" en ");
+    if (!off.length) steps.push(`Laatste controle met de inlay (${what}): past bij ${remaining.length === 1 ? "de overgebleven uitgave" : `alle ${remaining.length} overgebleven uitgaven`}.`);
+    else if (off.length === remaining.length) steps.push(`Laatste controle met de inlay (${what}): past bij geen van de overgebleven uitgaven. Er valt daarom niets af; misschien hoort de inlay bij een andere uitgave dan de cd.`);
+    else {
+      for (const [c, w] of off) c.out = w;
+      remaining = remaining.filter((c) => !c.out);
+      steps.push(`Laatste controle met de inlay (${what}): ${off.length} ${off.length === 1 ? "valt" : "vallen"} af, ${remaining.length} ${remaining.length === 1 ? "blijft" : "blijven"} over.`);
+    }
+  }
 
   // 4. Uitslag.
   let outcome;

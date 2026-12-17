@@ -413,8 +413,10 @@ const SCANS_PER_DISC = 4;
 const firstScan = {}; // cd -> [{ path, score, preview }, …] (scans tot nu toe)
 const previews = {}; // cd -> { play, label } (dataURL's)
 const redo = new Set(); // cd's die opnieuw gescand worden
+const inlayWait = new Set(); // cd's waarvan de vier cd-scans binnen zijn; nu nog de inlay (scan 5)
 
 function scanState(d) {
+  if (inlayWait.has(d.disc)) return "inlay";
   if (firstScan[d.disc] && firstScan[d.disc].length) return "half";
   if (d.play && d.label && !redo.has(d.disc)) return "done";
   return "none";
@@ -473,7 +475,8 @@ function renderScan() {
     "draai de cd om: speelkant (de glimmende kant) naar beneden, en klik op Scan now (scan 3 van 4).",
     "draai de cd een stuk rond, speelkant nog steeds naar beneden, en klik op Scan now (scan 4 van 4).",
   ];
-  if (cur && n > 0) text = `Cd ${scanDisc}: ${steps[n]}`;
+  if (st === "inlay") text = `Cd ${scanDisc}: leg nu het inlaykaartje (de achterkant uit het doosje) met de bedrukte kant naar beneden op de glasplaat en klik op Scan now (scan 5 van 5). Geen inlay? Klik op Zonder inlay.`;
+  else if (cur && n > 0) text = `Cd ${scanDisc}: ${steps[n]}`;
   else if (!p || !p.list.length) text = "Rip eerst een cd, of kies Bestand > Scannen zonder rip.";
   else if (st === "none") text = `Cd ${scanDisc}: ${steps[0]}`;
   else if (p.list.every((d) => scanState(d) === "done") && p.ripped_all) text = `Alle cd's zijn aan beide kanten gescand en opgeslagen.`;
@@ -484,9 +487,11 @@ function renderScan() {
     .map((d) => {
       const s = scanState(d);
       const k = (firstScan[d.disc] || []).length;
-      const play = s === "done" ? "✓" : k > 2 ? `scan ${k - 2}` : "–";
-      const label = s === "done" || k >= 2 ? "✓" : k ? "scan 1" : "–";
-      return `<tr data-disc="${d.disc}" class="${d.disc === scanDisc ? "sel" : ""}"><td>Cd ${d.disc}</td><td>${play}</td><td>${label}</td></tr>`;
+      const done = s === "done" || s === "inlay";
+      const play = done ? "✓" : k > 2 ? `scan ${k - 2}` : "–";
+      const label = done || k >= 2 ? "✓" : k ? "scan 1" : "–";
+      const inlay = d.inlay ? "✓" : s === "inlay" ? "nu" : "–";
+      return `<tr data-disc="${d.disc}" class="${d.disc === scanDisc ? "sel" : ""}"><td>Cd ${d.disc}</td><td>${play}</td><td>${label}</td><td>${inlay}</td></tr>`;
     })
     .join("");
   for (const tr of document.querySelectorAll("#scan-discs tr")) {
@@ -502,6 +507,7 @@ function renderScan() {
   $("btn-scan-swap").disabled = !can || st !== "done";
   $("btn-scan-redo").disabled = !can || st === "none";
   $("btn-scan-stop").disabled = !scanBusy;
+  $("btn-scan-noinlay").disabled = !can || st !== "inlay";
   drawScanPreviews(cur, st);
 }
 
@@ -518,6 +524,7 @@ function drawDataUrl(canvas, url) {
 async function drawScanPreviews(cur, st) {
   const a = $("prev-a"), b = $("prev-b");
   if (!cur) { drawDataUrl(a, null); drawDataUrl(b, null); return; }
+  if (st === "inlay") st = "done";
   if (st === "half") {
     const list = firstScan[cur.disc];
     const last = list.length - 1;
@@ -605,7 +612,7 @@ async function analyseScan(path, dpi) {
     ctx.fillRect(0, 0, 300, 300);
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(bmp, disc.x - half, disc.y - half, 2 * half, 2 * half, 0, 0, 300, 300);
-    return { path, score, found: disc.found, preview: c.toDataURL("image/jpeg", 0.85) };
+    return { path, score, found: disc.found, wMm: bmp.width / pxPerMm, hMm: bmp.height / pxPerMm, ratio: Math.max(bmp.width, bmp.height) / Math.min(bmp.width, bmp.height), sure: !!dpi || fileDpi >= 150, preview: c.toDataURL("image/jpeg", 0.85) };
   } finally {
     bmp.close();
   }
@@ -613,6 +620,15 @@ async function analyseScan(path, dpi) {
 
 async function handleScan(res) {
   const k = scanDisc;
+  if (inlayWait.has(k)) {
+    // Scan 5: het inlaykaartje.
+    await invoke("scan_assign", { disc: k, inlay: res.path });
+    inlayWait.delete(k);
+    log(`Cd ${k}: inlay gescand en opgeslagen als inlay in de map Scans.`);
+    scanStatus("Inlay opgeslagen.");
+    await loadScanProject();
+    return { first: false, disc: k };
+  }
   scanStatus("Scan bekijken…");
   const cur = await analyseScan(res.path, res.dpi);
   const warn = cur.found ? "" : " Let op: er is geen cd herkend op de scan. Klik op Cd opnieuw als de scan niet goed is.";
@@ -635,15 +651,22 @@ async function handleScan(res) {
   previews[k] = { play: play[0].preview, label: label[0].preview };
   log(`Cd ${k} gescand: 2× labelkant en 2× speelkant opgeslagen in de map Scans van de cd.`);
   scanStatus(note + warn, !cur.found);
+  // Nu nog de inlay (scan 5), of Zonder inlay.
+  inlayWait.add(k);
   await loadScanProject();
-  return { first: false, disc: k };
+  return { first: true, n: SCANS_PER_DISC, found: true, inlayNext: true };
 }
 
 async function doScan(fromFile) {
   if (scanBusy) return;
   let source = null, after = null;
   if (fromFile) {
-    source = await window.__TAURI__.dialog.open({ multiple: false, filters: [{ name: "Scans", extensions: ["jpg", "jpeg", "png"] }] });
+    source = await window.__TAURI__.dialog.open({ multiple: true, filters: [{ name: "Scans", extensions: ["jpg", "jpeg", "png"] }] });
+    if (Array.isArray(source)) {
+      if (!source.length) return;
+      if (source.length > 1) return importMany(source);
+      source = source[0];
+    }
     if (!source) return;
   }
   scanBusy = true;
@@ -665,10 +688,17 @@ async function doScan(fromFile) {
       res = await invoke("scan_import", { disc: scanDisc, source });
     } else {
       await ensureScanner();
-      const region = await findDiscOnGlass();
-      scanStatus(`Cd gevonden. Scannen op ${dpi} dpi… (dat duurt even)`);
-      scanSteps.step("scan" + dpi);
-      res = await invoke("scan_now", { disc: scanDisc, preview: false, region });
+      if (inlayWait.has(scanDisc)) {
+        const region = await findInlayOnGlass();
+        scanStatus("Inlay gevonden. Scannen op 600 dpi…");
+        scanSteps.step("scan" + dpi);
+        res = await invoke("scan_now", { disc: scanDisc, preview: false, region, dpi: 600 });
+      } else {
+        const region = await findDiscOnGlass();
+        scanStatus(`Cd gevonden. Scannen op ${dpi} dpi… (dat duurt even)`);
+        scanSteps.step("scan" + dpi);
+        res = await invoke("scan_now", { disc: scanDisc, preview: false, region });
+      }
     }
     scanSteps.step("check");
     const h = await handleScan(res);
@@ -681,7 +711,13 @@ async function doScan(fromFile) {
   }
   scanBusy = false;
   renderScan();
-  if (after && after.first && after.found) {
+  if (after && after.inlayNext) {
+    try {
+      await window.__TAURI__.dialog.message(fromFile
+        ? "De vier scans van de cd zijn binnen.\n\nKies nu met Bestand… de scan van het inlaykaartje, of klik op Zonder inlay."
+        : "De vier scans van de cd zijn binnen.\n\nLeg nu het inlaykaartje (achterkant uit het doosje) met de bedrukte kant naar beneden op de glasplaat en klik op Scan now. Geen inlay? Klik op Zonder inlay.", { title: "Scan 5 van 5: inlay", kind: "info" });
+    } catch (_) { /* melding staat ook in de instructie */ }
+  } else if (after && after.first && after.found) {
     const next = [null, "Draai de cd een stuk rond (labelkant blijft beneden)", "Draai de cd om: speelkant naar beneden", "Draai de cd een stuk rond (speelkant blijft beneden)"][after.n];
     try {
       await window.__TAURI__.dialog.message(fromFile
@@ -696,6 +732,91 @@ async function doScan(fromFile) {
     // Label rechtzetten en alles lezen (PaddleOCR).
     readScans(after.disc);
   }
+}
+
+/** Overzichtsscan; het inlaykaartje is het grote niet-witte vlak op de glasplaat. Geeft het
+ *  gebied (mm) met 3 mm marge, of de hele glasplaat als er niets duidelijks te zien is. */
+async function findInlayOnGlass() {
+  scanStatus("Overzichtsscan van de glasplaat (de inlay zoeken)…");
+  scanSteps.step("pre");
+  const pre = await invoke("scan_now", { disc: scanDisc, preview: true });
+  scanSteps.step("find");
+  const { bmp } = await loadScan(pre.path);
+  try {
+    const pxPerMm = pre.dpi / 25.4, W = bmp.width, H = bmp.height;
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(bmp, 0, 0);
+    const d = x.getImageData(0, 0, W, H).data;
+    const dark = (i) => d[4 * i] * 0.3 + d[4 * i + 1] * 0.59 + d[4 * i + 2] * 0.11 < 225;
+    const cols = new Uint32Array(W), rows = new Uint32Array(H);
+    for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) if (dark(y * W + xx)) { cols[xx]++; rows[y]++; }
+    const span = (a, n) => { let lo = -1, hi = -1; for (let i = 0; i < a.length; i++) if (a[i] > n) { if (lo < 0) lo = i; hi = i; } return [lo, hi]; };
+    const [x0, x1] = span(cols, H * 0.1), [y0, y1] = span(rows, W * 0.1);
+    const mm = (v) => v / pxPerMm;
+    if (x0 < 0 || y0 < 0 || mm(x1 - x0) < 60 || mm(y1 - y0) < 60) return null;
+    const gx = Math.max(0, mm(x0) - 3), gy = Math.max(0, mm(y0) - 3);
+    return { x: Math.round(gx), y: Math.round(gy), w: Math.round(Math.min(mm(W) - gx, mm(x1 - x0) + 6)), h: Math.round(Math.min(mm(H) - gy, mm(y1 - y0) + 6)) };
+  } finally {
+    bmp.close();
+  }
+}
+
+/** Meerdere scanbestanden in één keer (tot 5 per cd). De app herkent zelf welk bestand de
+ *  labelkant, de speelkant of de inlay is: een inlay heeft geen cd en is ongeveer 151×118 mm;
+ *  de labelkant is het meest bedrukt. Twee scans van dezelfde kant: de tweede is de gedraaide
+ *  (bij het lezen wordt de draaiing gemeten; is die niet duidelijk, dan telt hij niet mee). */
+async function importMany(paths) {
+  if (scanBusy) return;
+  if (paths.length > 5) { scanStatus("Kies hoogstens 5 bestanden per cd (2× labelkant, 2× speelkant, inlay).", true); return; }
+  scanBusy = true;
+  renderScan();
+  const k = scanDisc;
+  let ok = false;
+  try {
+    scanSteps.start([{ id: "import", label: `${paths.length} bestanden overnemen`, secs: paths.length * 2 }, { id: "check", label: "Bekijken welke kant wat is", secs: paths.length * 5 }]);
+    scanSteps.step("import");
+    const got = [];
+    for (const source of paths) got.push(await invoke("scan_import", { disc: k, source }));
+    scanSteps.step("check");
+    const all = [];
+    for (const r of got) all.push(await analyseScan(r.path, r.dpi));
+    const near = (a, b) => Math.abs(a - b) <= 20;
+    // Een cd-scan is (bijna) vierkant. Een inlay is ongeveer 151×118 mm (verhouding 1,28); met
+    // een bekende resolutie in het bestand telt de maat, anders alleen de verhouding.
+    const isInlay = (a) => {
+      if (!a.found) return true;
+      if (a.ratio < 1.12) return false;
+      if (a.sure) return near(Math.max(a.wMm, a.hMm), 151) && near(Math.min(a.wMm, a.hMm), 118);
+      return a.ratio >= 1.15 && a.ratio <= 1.45;
+    };
+    const inlays = all.filter(isInlay), discs = all.filter((a) => !isInlay(a)).sort((a, b) => b.score - a.score);
+    if (inlays.length > 1) throw `${inlays.length} bestanden zonder cd erop (inlay?). Kies er hoogstens één.`;
+    if (discs.length < 2) throw "Kies minstens één scan van de labelkant en één van de speelkant.";
+    // Splitsen waar het verschil in bedrukking het grootst is.
+    let cut = 1, gap = -Infinity;
+    for (let i = 1; i < discs.length; i++) { const g = discs[i - 1].score / Math.max(1e-6, discs[i].score); if (g > gap) { gap = g; cut = i; } }
+    const label = discs.slice(0, cut), play = discs.slice(cut);
+    if (label.length > 2 || play.length > 2) throw "Meer dan twee scans van één kant gevonden. Kies per kant hoogstens twee scans.";
+    if (gap < 1.25) log("Let op: de kanten verschillen weinig in bedrukking; controleer of labelkant en speelkant goed herkend zijn (anders Wissel kanten).");
+    await invoke("scan_assign", { disc: k, play: play[0].path, label: label[0].path, extra: false });
+    if (play[1] || label[1]) await invoke("scan_assign", { disc: k, play: play[1] ? play[1].path : null, label: label[1] ? label[1].path : null, extra: true });
+    if (inlays[0]) await invoke("scan_assign", { disc: k, inlay: inlays[0].path });
+    delete firstScan[k];
+    inlayWait.delete(k);
+    redo.delete(k);
+    previews[k] = { play: play[0].preview, label: label[0].preview };
+    const what = `${label.length}× labelkant, ${play.length}× speelkant${inlays.length ? ", inlay" : ""}`;
+    log(`Cd ${k}: bestanden herkend als ${what}.`);
+    scanStatus(`Herkend: ${what}.`);
+    await scanSteps.done("Bestanden overgenomen");
+    ok = true;
+  } catch (e) {
+    scanSteps.fail("Overnemen mislukt");
+    scanStatus(String(e), true);
+  }
+  scanBusy = false;
+  await loadScanProject();
+  if (ok) readScans(k);
 }
 
 /** Nog geen scanner gekozen: zelf zoeken. Eén scanner (of één Epson/Perfection): die
@@ -722,6 +843,14 @@ $("btn-scan-stop").onclick = () => {
   scanStatus("Stoppen…");
 };
 $("btn-scan-file").onclick = () => doScan(true);
+$("btn-scan-noinlay").onclick = async () => {
+  const k = scanDisc;
+  if (!inlayWait.has(k)) return;
+  inlayWait.delete(k);
+  scanStatus("Zonder inlay verder.");
+  await loadScanProject();
+  readScans(k);
+};
 $("btn-scan-swap").onclick = async () => {
   const cur = scanProj && scanProj.list.find((d) => d.disc === scanDisc);
   if (!cur || !cur.play || !cur.label) return;
@@ -738,6 +867,7 @@ $("btn-scan-swap").onclick = async () => {
 };
 $("btn-scan-redo").onclick = () => {
   delete firstScan[scanDisc];
+  inlayWait.delete(scanDisc);
   delete previews[scanDisc];
   redo.add(scanDisc);
   scanStatus("Scan deze cd opnieuw; de nieuwe scans vervangen de oude.");

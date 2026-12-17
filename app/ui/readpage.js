@@ -339,8 +339,27 @@ function confirmedBy(check, text) {
 function joinRing(pieces) {
   // IFPI-codes en perserijtekst ("MASTERED BY DADC AUSTRIA", ook verlezen) zijn eigen regels.
   const ifpi = (p) => /IFPI/i.test(p.text) || classifyRing(p.text) === "plant" || /TERED|MASTER|MANUFACT|PRESSED|MADE\s?IN|AUSTR|GERMAN|HOLLAND|ENGLAND|FRANCE/i.test(p.text);
-  const out = pieces.filter((p) => ifpi(p) || p.deg == null);
-  const rest = pieces.filter((p) => !ifpi(p) && p.deg != null).sort((a, b) => a.r - b.r);
+  // Rommel (krassen, kloktekens, balken die als letters gelezen worden: "mmmim", "00000C",
+  // "AOALLALAAL…", "o08") hoort niet bij een code: die blijft een losse regel (Overige tekst).
+  const junk = (p) => {
+    const t = String(p.text).replace(/\s+/g, ""), k = key(t);
+    if (!k) return true;
+    if (/([A-Z])\1{2,}|(\d)\2{4,}/.test(k)) return true; // AAA… of 00000… (A0000141433 mag wel)
+    if (/[a-z]/.test(t) && !/[A-Z]{2}/.test(t)) return true; // kleine letters: geen matrixtekst
+    if (k.length >= 8 && new Set(k).size / k.length < 0.35) return true; // weinig verschillende tekens
+    // Zonder cijfer alleen korte stukken (zoals "ZYX" achter een code).
+    return !/\d/.test(k) && k.length > 4;
+  };
+  const out = pieces.filter((p) => ifpi(p) || p.deg == null || junk(p));
+  // Hetzelfde stuk twee keer (over de naad heen, of door twee schalen): één keer.
+  const restAll = pieces.filter((p) => !ifpi(p) && p.deg != null && !junk(p)).sort((a, b) => key(b.text).length - key(a.text).length || b.conf - a.conf);
+  const restKept = [];
+  for (const p of restAll) {
+    const k = key(p.text);
+    if (restKept.some((q) => Math.abs(q.r - p.r) <= 1.2 && (key(q.text) === k || (k.length >= 4 && key(q.text).includes(k))))) continue;
+    restKept.push(p);
+  }
+  const rest = restKept.sort((a, b) => a.r - b.r);
   const groups = [];
   for (const p of rest) {
     const g = groups.find((g) => Math.abs(g.r - p.r) <= 1.2);
@@ -408,6 +427,54 @@ async function readLabel(path) {
     d.bmp.close();
   }
   return best || { lines: [], rot: 0 };
+}
+
+/** Het inlaykaartje (achterkant uit het doosje): de stand bepalen (de breedste regels in vier
+ *  standen lezen, zonder controle), dan alles lezen met v6 en v4 als controle. */
+async function readInlay(path) {
+  const { bmp } = await loadScan(path, 3200);
+  let best = null;
+  const turned = (rot) => {
+    const swap = rot % 180 !== 0, c = document.createElement("canvas");
+    c.width = swap ? bmp.height : bmp.width; c.height = swap ? bmp.width : bmp.height;
+    const x = c.getContext("2d"); x.translate(c.width / 2, c.height / 2); x.rotate((rot * Math.PI) / 180);
+    x.drawImage(bmp, -bmp.width / 2, -bmp.height / 2);
+    return c;
+  };
+  try {
+    for (const rot of [0, 90, 180, 270]) {
+      const sample = await Paddle.readAll(turned(rot), { keepAspect: true, noCheck: true, limit: 12 });
+      const score = sample.reduce((a, x) => a + x.conf * key(x.text).length, 0);
+      if (!best || score > best.score) best = { score, rot };
+    }
+    const all = await Paddle.readAll(turned(best.rot), { keepAspect: true });
+    const lines = joinLogoCodes(all.filter((x) => x.conf >= 0.5 && key(x.text).length >= 1).map((x) => ({ ...x, text: latin(x.text) }))).filter((x) => key(x.text).length >= 2);
+    return { lines, rot: best.rot };
+  } finally {
+    bmp.close();
+  }
+}
+
+/** Barcodes (EAN-13, UPC-A, EAN-8) in de regels: de cijfers van een regel, of van twee regels
+ *  naast elkaar ("5 099746" + "339029"). Alleen met een kloppend controlecijfer. */
+function findBarcodes(lines) {
+  const valid = (d) => {
+    if (![8, 12, 13].includes(d.length)) return false;
+    const n = d.split("").map(Number), last = n.pop();
+    let sum = 0;
+    n.reverse().forEach((v, i) => { sum += v * (i % 2 === 0 ? 3 : 1); });
+    return (10 - (sum % 10)) % 10 === last;
+  };
+  const digits = (t) => (/[A-Za-z]{2}/.test(t) ? "" : t.replace(/[^0-9]/g, ""));
+  const out = [];
+  const tryOne = (d, used) => { if (valid(d) && !out.some((o) => o.code === d)) out.push({ code: d, lines: used }); };
+  for (const l of lines) tryOne(digits(l.text), [l]);
+  for (const a of lines) for (const b of lines) {
+    if (a === b || !a.box || !b.box) continue;
+    const sameRow = Math.abs(a.box.y + a.box.h / 2 - (b.box.y + b.box.h / 2)) < a.box.h * 0.6;
+    if (sameRow && b.box.x > a.box.x && b.box.x - (a.box.x + a.box.w) < a.box.h * 3) tryOne(digits(a.text) + digits(b.text), [a, b]);
+  }
+  return out;
 }
 
 /** De tekst langs de buitenrand van het label ("Made in Austria", copyrighttekst): die
@@ -690,6 +757,7 @@ async function readScans(k) {
     { id: "play", label: "Binnenring van de speelkant lezen", secs: 45 },
     { id: "ring", label: "Binnenring door het label heen lezen", secs: 45 },
     { id: "rim", label: "Tekst langs de rand van het label lezen", secs: 20 },
+    ...(sp.inlay ? [{ id: "inlay", label: "Inlay lezen", secs: 60 }] : []),
   ]);
   // check: "ja" (v6 en v4 lazen hetzelfde), "nee" (alleen v6; v4 las iets anders), of leeg
   // (niet gescand). v4: wat het tweede model las, om te tonen.
@@ -761,6 +829,24 @@ async function readScans(k) {
     // Losse brokjes van de randtekst die eerder op het label gelezen waren ("ASTRA", "OMPAC"):
     // nu de hele regel er staat, weg ermee.
     info.rows = info.rows.filter((x) => !(x.field === "other" && x.sides.includes("labelkant") && rim.some((r) => key(r.text).includes(key(x.value)) || likeness(r.text, x.value) >= 0.6)));
+    // Het inlaykaartje: apart gehouden (bron "inlay"), want het telt pas bij de laatste controle.
+    if (sp.inlay) {
+      readSteps.step("inlay");
+      try {
+        const inl = await readInlay(sp.inlay);
+        log(`Inlay gelezen (${inl.lines.length} regels): ${inl.lines.map((x) => x.text).join(" | ")}`);
+        for (const b of findBarcodes(inl.lines)) {
+          const v4 = b.lines.every((l) => confirmedBy(l.check, l.text));
+          add("barcode", b.code, "inlay", "inlay", "", "ja", b.lines.map((l) => (l.check ? l.check.text : "")).join(" "), ["controlecijfer klopt", ...(v4 ? ["v4"] : [])]);
+        }
+        for (const c of classifyLabel(inl.lines, { noTitle: true })) {
+          if (c.field === "barcode") continue;
+          add(c.field, c.value, "inlay", "inlay", "", ...labelCheck(c.value, inl.lines));
+        }
+      } catch (e) {
+        log(`Inlay lezen lukte niet: ${e.message || e}`);
+      }
+    }
     // Wat de cd zelf gaf tijdens het rippen.
     const ri = ripInfo[k];
     if (ri) {
@@ -789,14 +875,15 @@ function renderRead(k = readShown) {
   $("read-discogs").disabled = readBusy || info.state === "busy" || !info.rows.length;
   $("read-mb").disabled = readBusy || !k || !info.dir;
   if (typeof renderDiscogs === "function") renderDiscogs(info.discogs);
-  const how = { rip: "gelezen van de cd tijdens het rippen", scanner: "gescand (PaddleOCR v6)" };
+  const how = { rip: "gelezen van de cd tijdens het rippen", scanner: "gescand (PaddleOCR v6)", inlay: "gescand van de inlay (PaddleOCR v6), telt als laatste controle" };
   const howCell = (r) => {
     let h = esc(how[r.how] || r.how);
-    if (r.how === "scanner" && r.check === "ja") {
+    if ((r.how === "scanner" || r.how === "inlay") && r.check === "ja") {
       const v = r.via && r.via.length ? r.via : ["v4"];
-      h += `<br><span class="ok">bevestigd: ${v.length > 1 ? `${v.join(" en ")} lazen` : `${v[0]} las`} hetzelfde</span>`;
+      const say = { v4: "v4 las hetzelfde", "tweede scan": "tweede scan las hetzelfde" };
+      h += `<br><span class="ok">bevestigd: ${v.map((x) => say[x] || x).join(" en ")}</span>`;
     }
-    else if (r.how === "scanner" && r.check === "nee") h += `<br><span class="warn">onbevestigd: v4 las ${r.v4 ? `"${esc(r.v4)}"` : "niets"} en de tweede scan gaf niet hetzelfde</span>`;
+    else if ((r.how === "scanner" || r.how === "inlay") && r.check === "nee") h += `<br><span class="warn">onbevestigd: v4 las ${r.v4 ? `"${esc(r.v4)}"` : "niets"} en de tweede scan gaf niet hetzelfde</span>`;
     return h;
   };
   // Kolom MusicBrainz: alleen als de gebruiker na de rip "Ja" koos.

@@ -628,6 +628,8 @@ struct ScanDisc {
     /// Extra scans met de cd gedraaid (voor de binnenring).
     play2: Option<PathBuf>,
     label2: Option<PathBuf>,
+    /// Het inlaykaartje (achterkant van het doosje), één scan.
+    inlay: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -658,6 +660,7 @@ fn scan_project(state: State<'_, AppState>) -> Option<ScanProject> {
                 label: file("labelkant"),
                 play2: file("speelkant-2"),
                 label2: file("labelkant-2"),
+                inlay: file("inlay"),
             }
         })
         .collect();
@@ -691,6 +694,7 @@ async fn scan_now(
     disc: u32,
     preview: Option<bool>,
     region: Option<scanner::Region>,
+    dpi: Option<u32>,
 ) -> Res<scanner::ScanResult> {
     let d = project_disc(&app.state::<AppState>(), disc)?;
     let s = load_settings(&app);
@@ -699,7 +703,8 @@ async fn scan_now(
     let (dpi, region, out) = if preview {
         (PREVIEW_DPI, None, scans_dir(&d).join("overzicht.jpg"))
     } else {
-        (s.scan_dpi, region, scans_dir(&d).join(scan_name()))
+        // Een andere resolutie alleen lager dan ingesteld (de inlay: 600 dpi is genoeg).
+        (dpi.filter(|&v| (150..s.scan_dpi).contains(&v)).unwrap_or(s.scan_dpi), region, scans_dir(&d).join(scan_name()))
     };
     tauri::async_runtime::spawn_blocking(move || scanner::scan(&s.scanner_id, dpi, region, &out, false))
         .await
@@ -752,6 +757,7 @@ async fn scan_assign(
     play: Option<String>,
     label: Option<String>,
     extra: Option<bool>,
+    inlay: Option<String>,
 ) -> Res<()> {
     let d = project_disc(&state, disc)?;
     let dir = scans_dir(&d);
@@ -759,7 +765,7 @@ async fn scan_assign(
     let (np, nl) = if extra.unwrap_or(false) { ("speelkant-2", "labelkant-2") } else { ("speelkant", "labelkant") };
     // Eerst naar tijdelijke namen, zodat omwisselen ook werkt.
     let mut moves = Vec::new();
-    for (src, name) in [(play, np), (label, nl)] {
+    for (src, name) in [(play, np), (label, nl), (inlay, "inlay")] {
         let Some(src) = src else { continue };
         let src = PathBuf::from(src);
         check_scan_path(&state, &src)?;

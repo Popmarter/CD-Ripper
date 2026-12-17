@@ -70,7 +70,8 @@
         </div>
         <div class="btn-col">
           <button id="btn-scan" class="default" disabled>Scan now</button>
-          <button id="btn-scan-file" disabled title="Een scan uit een bestand gebruiken (als scannen vanuit de app niet lukt)">Bestand…</button>
+          <button id="btn-scan-file" disabled title="Scans uit bestanden gebruiken: één, of tot 5 tegelijk (labelkant, speelkant, inlay; de app herkent zelf wat wat is)">Bestand…</button>
+          <button id="btn-scan-noinlay" disabled>Zonder inlay</button>
         </div>
         <div class="btn-col">
           <button id="btn-scan-swap" disabled>Wissel kanten</button>
@@ -84,15 +85,16 @@
       <div class="row" style="align-items:flex-start;gap:12px;flex:1;min-height:0">
         <div class="list" style="width:260px;align-self:stretch">
           <table>
-            <thead><tr><th>Cd</th><th>Speelkant</th><th>Labelkant</th></tr></thead>
+            <thead><tr><th>Cd</th><th>Speelkant</th><th>Labelkant</th><th>Inlay</th></tr></thead>
             <tbody id="scan-discs"></tbody>
           </table>
         </div>
         <figure class="scan-fig"><figcaption id="cap-a">Speelkant</figcaption><canvas id="prev-a" width="300" height="300"></canvas></figure>
         <figure class="scan-fig"><figcaption id="cap-b">Labelkant</figcaption><canvas id="prev-b" width="300" height="300"></canvas></figure>
       </div>
-      <p class="muted">Eén cd per keer, waar je wilt op de glasplaat; de app zoekt hem zelf. Eerst de speelkant naar beneden,
-        dan dezelfde cd omgedraaid op dezelfde plek. De app herkent zelf welke kant welke is.</p>
+      <p class="muted">Eén cd per keer, waar je wilt op de glasplaat; de app zoekt hem zelf. Per cd 5 scans: 2× de labelkant
+        (tussendoor rondgedraaid), 2× de speelkant, dan het inlaykaartje. Met Bestand… kun je ook tot 5 bestanden tegelijk kiezen;
+        de app herkent zelf welke kant welke is.</p>
     </fieldset>
   </div>
 
