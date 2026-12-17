@@ -261,7 +261,7 @@ async function kdIdentify(info, progress) {
     }));
     const top = Math.max(0, ...[...sure.values()].map((x) => x.sim));
     const anyPartial = [...sure.values()].some((x) => x.mark === "deels");
-    if (top < 0.85 && !anyPartial && Math.max(0, ...cands.filter((c) => c.f.matrix.length).map((c) => c.marks.matrix.sim)) >= 0.85) steps.push("De matrix is gelezen, maar niet bevestigd door het tweede leesmodel: die sluit daarom niets uit.");
+    if (top < 0.85 && !anyPartial && Math.max(0, ...cands.filter((c) => c.f.matrix.length).map((c) => c.marks.matrix.sim)) >= 0.85) steps.push("De matrix is gelezen, maar niet bevestigd (niet door v4 en niet door de tweede scan): die sluit daarom niets uit.");
     for (const c of cands) {
       if (c.out || !c.f.matrix.length) continue;
       const s = sure.get(c).sim;

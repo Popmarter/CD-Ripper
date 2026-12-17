@@ -314,16 +314,22 @@ async function readRing(path, extraPath, note, opts = {}) {
     const kk = key(kept[i].text), kr = key(r.text);
     if (kr.length > kk.length && kr.includes(kk) && r.conf >= 0.6) kept[i] = r;
   }
+  // Bevestigd, en hoe: door v4 (zelfde plaatje, ander model) en/of door de tweede scan (de cd
+  // gedraaid, v6 las op dezelfde plek in de ring precies hetzelfde).
+  for (const k of kept) {
+    const second = all.some((o) => o !== k && o.scan !== k.scan && overlap(k, o) && fold(o.text) === fold(k.text));
+    k.via = [...(k.check && k.check.same ? ["v4"] : []), ...(second ? ["tweede scan"] : [])];
+  }
   return joinRing(kept);
 }
 
 /** Is (een deel van) een lezing bevestigd door het tweede model (v4)? Dat las dan precies
  *  dezelfde letters en cijfers op hetzelfde plaatje (spaties en leestekens tellen niet). */
+const fold = (t) => key(String(t || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, ""));
 function confirmedBy(check, text) {
   if (!check) return false;
-  const f = (t) => key(String(t || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, ""));
-  const k = f(text);
-  return !!k && (check.same || f(check.text).includes(k));
+  const k = fold(text);
+  return !!k && (check.same || fold(check.text).includes(k));
 }
 
 /** Stukken op dezelfde ring (zelfde afstand tot het midden) horen bij één regel, hoe groot
@@ -354,7 +360,9 @@ function joinRing(pieces) {
     }
     const ordered = [...items.slice(gapAt), ...items.slice(0, gapAt)];
     out.push({ text: ordered.map((p) => p.text).join(" "), conf: Math.min(...ordered.map((p) => p.conf)), r: g.r, pieces: ordered.map((p) => p.text), imgs: ordered.map((p) => p.img).filter(Boolean),
-      check: { text: ordered.map((p) => (p.check ? p.check.text : "")).join(" "), same: ordered.every((p) => p.check && p.check.same) } });
+      check: { text: ordered.map((p) => (p.check ? p.check.text : "")).join(" "), same: ordered.every((p) => p.check && p.check.same) },
+      // Bevestigd als elk stuk bevestigd is (op welke manier dan ook).
+      via: ordered.every((p) => p.via && p.via.length) ? [...new Set(ordered.flatMap((p) => p.via))] : [] });
   }
   return out;
 }
@@ -453,7 +461,7 @@ function bestReadings(list, same = 0.55) {
     const host = kept.find((k) => (ifpi(k.text) !== null && ifpi(r.text) !== null ? likeness(ifpi(k.text), ifpi(r.text)) >= 0.8 : likeness(k.text, r.text) >= same));
     if (host) {
       if (!host.sides.includes(r.side)) host.sides.push(r.side);
-      if (r.ok && key(r.text) === key(host.text)) host.ok = true;
+      if (r.ok && key(r.text) === key(host.text)) { host.ok = true; host.via = [...new Set([...(host.via || []), ...(r.via || [])])]; }
       // Een langere lezing die de kortere helemaal bevat ("CDEPC-463390" ⊂ "CDEPC-46339012B9")
       // is beter: anders valt het stuk erachter (12 B9) weg.
       const kh = key(host.text), kr = key(r.text);
@@ -685,15 +693,16 @@ async function readScans(k) {
   ]);
   // check: "ja" (v6 en v4 lazen hetzelfde), "nee" (alleen v6; v4 las iets anders), of leeg
   // (niet gescand). v4: wat het tweede model las, om te tonen.
-  const add = (field, value, side, how, pieces, check, v4) => {
+  // via: hoe bevestigd ("v4", "tweede scan").
+  const add = (field, value, side, how, pieces, check, v4, via) => {
     if (!value) return;
     const same = info.rows.find((r) => r.field === field && key(r.value) === key(value));
     if (same) {
       if (!same.sides.includes(side)) same.sides.push(side);
-      if (check === "ja") same.check = "ja";
+      if (check === "ja") { same.check = "ja"; same.via = [...new Set([...(same.via || []), ...(via || [])])]; }
       return;
     }
-    info.rows.push({ field, value: clean(value), sides: [side], how, ...(pieces ? { pieces } : {}), ...(check ? { check, v4: v4 || "" } : {}) });
+    info.rows.push({ field, value: clean(value), sides: [side], how, ...(pieces ? { pieces } : {}), ...(check ? { check, v4: v4 || "", via: check === "ja" ? via || [] : [] } : {}) });
   };
   // Een waarde van het label (soms uit meerdere regels samengesteld) is bevestigd als elke
   // regel waaruit hij bestaat door v4 hetzelfde gelezen is.
@@ -701,7 +710,7 @@ async function readScans(k) {
     const k = key(value);
     const used = lines.filter((l) => key(l.text).length >= 2 && k.includes(key(l.text)));
     if (!used.length) return ["nee", ""];
-    return [used.every((l) => confirmedBy(l.check, l.text)) ? "ja" : "nee", used.map((l) => (l.check ? l.check.text : "")).join(" ")];
+    return [used.every((l) => confirmedBy(l.check, l.text)) ? "ja" : "nee", used.map((l) => (l.check ? l.check.text : "")).join(" "), ["v4"]];
   };
   try {
     readSteps.step("paddle");
@@ -727,7 +736,13 @@ async function readScans(k) {
     info.ringImgs = [];
     const keepImgs = (r, side) => { const imgs = r.imgs || (r.img ? [r.img] : []); if (imgs.length) info.ringImgs.push({ side, text: r.text, imgs }); };
     const turnNote = (side) => (t) => log(`${side}: extra scan ${t}.`);
-    const pushRing = (r, side) => { const parts = splitRing(r.text); for (const part of parts) ring.push({ text: part, conf: r.conf, side, pieces: parts.length === 1 ? r.pieces : null, ok: confirmedBy(r.check, part), v4: r.check ? r.check.text : "" }); };
+    const pushRing = (r, side) => {
+      const parts = splitRing(r.text);
+      for (const part of parts) {
+        const via = r.via && r.via.length ? r.via : confirmedBy(r.check, part) ? ["v4"] : [];
+        ring.push({ text: part, conf: r.conf, side, pieces: parts.length === 1 ? r.pieces : null, ok: via.length > 0, via, v4: r.check ? r.check.text : "" });
+      }
+    };
     for (const r of await readRing(sp.play, sp.play2, turnNote("Speelkant"))) { keepImgs(r, "speelkant"); pushRing(r, "speelkant (binnenring)"); }
     readSteps.step("ring");
     // Door het label heen: de rasterpuntjes van de labeldruk eerst wegvagen.
@@ -735,7 +750,7 @@ async function readScans(k) {
     for (const r of bestReadings(ring)) {
       // Uit welke stukken op de ring deze regel bestaat ("CDEPC-463390 + 12 + B9").
       const src = ring.find((x) => x.text === r.text && x.pieces && x.pieces.length > 1);
-      for (const side of r.sides) add(classifyRing(r.text), r.text, side, "scanner", src ? src.pieces.join(" + ") : "", r.ok ? "ja" : "nee", r.v4);
+      for (const side of r.sides) add(classifyRing(r.text), r.text, side, "scanner", src ? src.pieces.join(" + ") : "", r.ok ? "ja" : "nee", r.v4, r.via);
     }
     renderRead();
     readSteps.step("rim");
@@ -777,8 +792,11 @@ function renderRead(k = readShown) {
   const how = { rip: "gelezen van de cd tijdens het rippen", scanner: "gescand (PaddleOCR v6)" };
   const howCell = (r) => {
     let h = esc(how[r.how] || r.how);
-    if (r.how === "scanner" && r.check === "ja") h += `<br><span class="ok">bevestigd: v4 las hetzelfde</span>`;
-    else if (r.how === "scanner" && r.check === "nee") h += `<br><span class="warn">onbevestigd: v4 las ${r.v4 ? `"${esc(r.v4)}"` : "niets"}</span>`;
+    if (r.how === "scanner" && r.check === "ja") {
+      const v = r.via && r.via.length ? r.via : ["v4"];
+      h += `<br><span class="ok">bevestigd: ${v.length > 1 ? `${v.join(" en ")} lazen` : `${v[0]} las`} hetzelfde</span>`;
+    }
+    else if (r.how === "scanner" && r.check === "nee") h += `<br><span class="warn">onbevestigd: v4 las ${r.v4 ? `"${esc(r.v4)}"` : "niets"} en de tweede scan gaf niet hetzelfde</span>`;
     return h;
   };
   // Kolom MusicBrainz: alleen als de gebruiker na de rip "Ja" koos.
