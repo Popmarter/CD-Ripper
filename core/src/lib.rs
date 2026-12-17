@@ -5,6 +5,7 @@ pub mod accuraterip;
 pub mod album;
 pub mod ctdb;
 pub mod discogs;
+pub mod dump;
 pub mod drive;
 pub mod flac;
 pub mod history;

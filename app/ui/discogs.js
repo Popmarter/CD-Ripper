@@ -333,6 +333,7 @@ function dgExplain(ok, ev) {
 function renderDiscogs(res) {
   const box = $("discogs-results");
   if (!res) { box.innerHTML = ""; return; }
+  if (res.kd) { renderKd(res.kd); return; }
   if (!res.list.length) { box.innerHTML = `${(res.steps || []).map((t) => `<div>${esc(t)}</div>`).join("")}<div class="muted">Niets gevonden op Discogs met deze gegevens.</div>`; return; }
   const ok = res.list.filter((r) => !r.out && !r.rest);
   const top = ok.length ? ok[0].pct : 0;
@@ -355,7 +356,11 @@ $("read-discogs").onclick = async () => {
   btn.disabled = true;
   $("discogs-results").innerHTML = `<div class="muted" id="discogs-progress">Zoeken…</div>`;
   try {
-    const res = await searchDiscogs(info, (t) => { const p = $("discogs-progress"); if (p) p.textContent = t; });
+    const say = (t) => { const p = $("discogs-progress"); if (p) p.textContent = t; };
+    // Met de lokale Discogs-data (dump): kandidaten → verschillen → controleren. Anders via de API.
+    const local = await invoke("dump_status").catch(() => null);
+    const res = local ? { kd: await kdIdentify(info, say) } : await searchDiscogs(info, say);
+    if (!local) res.steps = ["Nog geen Discogs-data ingelezen (Instellingen → Discogs → Dump inlezen); gezocht via de Discogs-website.", ...(res.steps || [])];
     info.discogs = res;
     renderDiscogs(res);
   } catch (e) {

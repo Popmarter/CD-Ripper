@@ -32,6 +32,8 @@ struct Settings {
     scan_area_mm: f64,
     /// Persoonlijk Discogs-token (alleen voor "Zoek op Discogs").
     discogs_token: String,
+    /// Map voor de lokale Discogs-data (alleen cd's uit de maandelijkse dump).
+    discogs_data_dir: String,
 }
 
 /// Eén ripproces: een album van één of meer cd's.
@@ -67,6 +69,8 @@ struct AppState {
     project: Mutex<Option<Project>>,
     busy: AtomicBool,
     cancel: Arc<AtomicBool>,
+    dump_busy: AtomicBool,
+    dump_cancel: Arc<AtomicBool>,
 }
 
 type Res<T> = Result<T, String>;
@@ -108,6 +112,10 @@ fn load_settings(app: &AppHandle) -> Settings {
     }
     if s.scan_dpi == 0 {
         s.scan_dpi = 1200;
+    }
+    if s.discogs_data_dir.is_empty() {
+        // Liefst op D: (C: heeft vaak weinig ruimte).
+        s.discogs_data_dir = if Path::new("D:\\").exists() { "D:\\CD-Ripper\\Discogs-data".into() } else { default_dir(app, "Discogs-data") };
     }
     if !(125.0..=300.0).contains(&s.scan_area_mm) {
         s.scan_area_mm = 130.0;
@@ -406,10 +414,81 @@ async fn open_folder(app: AppHandle, path: String) -> Res<()> {
 #[tauri::command]
 async fn open_url(app: AppHandle, url: String) -> Res<()> {
     use tauri_plugin_opener::OpenerExt;
-    if !url.starts_with("https://www.discogs.com/") && !url.starts_with("https://musicbrainz.org/") {
+    if !url.starts_with("https://www.discogs.com/") && !url.starts_with("https://musicbrainz.org/") && !url.starts_with("https://data.discogs.com/") {
         return Err("alleen Discogs- en MusicBrainz-pagina's".into());
     }
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Wat de lokale Discogs-data bevat (`null` als die er nog niet is).
+#[tauri::command]
+fn dump_status(app: AppHandle) -> Option<serde_json::Value> {
+    cdrip::dump::status(Path::new(&load_settings(&app).discogs_data_dir))
+}
+
+#[derive(Clone, Serialize)]
+struct DumpProgress {
+    done: u64,
+    total: u64,
+    releases: u64,
+}
+
+/// Leest een gedownloade Discogs-dump (releases.xml.gz) in. Voortgang via "dump-progress",
+/// einde via "dump-done" (tekst) of "dump-failed".
+#[tauri::command]
+fn dump_import(app: AppHandle, state: State<'_, AppState>, path: String) -> Res<()> {
+    if state.dump_busy.swap(true, Ordering::SeqCst) {
+        return Err("Er loopt al een import.".into());
+    }
+    state.dump_cancel.store(false, Ordering::SeqCst);
+    let cancel = state.dump_cancel.clone();
+    let dir = PathBuf::from(load_settings(&app).discogs_data_dir);
+    std::thread::spawn(move || {
+        let mut last = 0u64;
+        let r = cdrip::dump::import(Path::new(&path), &dir, &cancel, &mut |done, total, releases| {
+            if releases != last || done == total {
+                last = releases;
+                let _ = app.emit("dump-progress", DumpProgress { done, total, releases });
+            }
+        });
+        app.state::<AppState>().dump_busy.store(false, Ordering::SeqCst);
+        match r {
+            Ok(n) => {
+                let _ = app.emit("dump-done", format!("{n} cd-uitgaven ingelezen."));
+            }
+            Err(e) => {
+                let _ = app.emit("dump-failed", err(e));
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn dump_stop(state: State<'_, AppState>) {
+    state.dump_cancel.store(true, Ordering::SeqCst);
+}
+
+/// Cd-uitgaven uit de lokale Discogs-data bij deze sleutels (b:barcode, c:catno, m:master, r:id).
+#[tauri::command]
+async fn dump_lookup(app: AppHandle, keys: Vec<String>, max: Option<usize>) -> Res<Vec<serde_json::Value>> {
+    let dir = PathBuf::from(load_settings(&app).discogs_data_dir);
+    blocking(move || cdrip::dump::lookup(&dir, &keys, max.unwrap_or(300))).await
+}
+
+/// Zet een uitgave in de Discogs-collectie (map "Uncategorized") met het token uit Instellingen.
+#[tauri::command]
+async fn discogs_collect(app: AppHandle, release: u64) -> Res<String> {
+    let token = load_settings(&app).discogs_token;
+    if token.trim().is_empty() {
+        return Err("Vul eerst je Discogs-token in bij Instellingen.".into());
+    }
+    blocking(move || {
+        let c = cdrip::discogs::Client::new(&token);
+        let user = c.username()?;
+        c.put_in_folder(&user, 1, release)
+    })
+    .await
 }
 
 /// Eén GET op de MusicBrainz-API (pad na /ws/2/). `null` als MusicBrainz het niet kent.
@@ -723,6 +802,11 @@ fn main() {
             mb_get,
             mb_save,
             mb_ping,
+            dump_status,
+            dump_import,
+            dump_stop,
+            dump_lookup,
+            discogs_collect,
             mb_load,
             open_url,
             get_settings,

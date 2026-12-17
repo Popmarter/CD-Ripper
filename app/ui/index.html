@@ -206,6 +206,14 @@
           <div class="form">
             <label>Persoonlijk token:</label>
             <input id="discogs-token" type="password" class="grow" placeholder="discogs.com → Settings → Developers → Generate token">
+            <label>Map voor Discogs-data:</label>
+            <div class="row grow"><input id="discogs-data-dir" class="grow"><button data-pick="discogs-data-dir">…</button></div>
+          </div>
+          <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
+            <button id="btn-dump-get" title="Opent data.discogs.com: download daar het bestand ..._releases.xml.gz naar D:">Dump downloaden (website)</button>
+            <button id="btn-dump-import">Dump inlezen…</button>
+            <button id="btn-dump-stop" class="hidden">Stoppen</button>
+            <span id="dump-status" class="muted"></span>
           </div>
         </fieldset>
         <fieldset>
@@ -233,5 +241,6 @@
   <script src="readpage.js"></script>
   <script src="discogs.js"></script>
   <script src="musicbrainz.js"></script>
+  <script src="kandidaten.js"></script>
 </body>
 </html>

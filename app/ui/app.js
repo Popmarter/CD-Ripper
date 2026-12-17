@@ -85,6 +85,8 @@ function openSettings() {
   $("scan-dpi").value = String(settings.scan_dpi || 1200);
   $("scan-area").value = settings.scan_area_mm || 130;
   $("discogs-token").value = settings.discogs_token || "";
+  $("discogs-data-dir").value = settings.discogs_data_dir || "";
+  if (typeof dumpShowStatus === "function") dumpShowStatus();
   $("settings-error").classList.add("hidden");
   $("settings").classList.remove("hidden");
 }
@@ -123,6 +125,7 @@ $("btn-settings-save").onclick = async () => {
   settings.scan_dpi = Number($("scan-dpi").value) || 1200;
   settings.scan_area_mm = Number($("scan-area").value) || 130;
   settings.discogs_token = $("discogs-token").value.trim();
+  settings.discogs_data_dir = $("discogs-data-dir").value.trim();
   settings.drive = $("drive").value;
   await invoke("save_settings", { settings });
   $("settings").classList.add("hidden");
