@@ -447,9 +447,30 @@ async function readInlay(path) {
       const score = sample.reduce((a, x) => a + x.conf * key(x.text).length, 0);
       if (!best || score > best.score) best = { score, rot };
     }
-    const all = await Paddle.readAll(turned(best.rot), { keepAspect: true });
-    const lines = joinLogoCodes(all.filter((x) => x.conf >= 0.5 && key(x.text).length >= 1).map((x) => ({ ...x, text: latin(x.text) }))).filter((x) => key(x.text).length >= 2);
-    return { lines, rot: best.rot };
+    const main = turned(best.rot);
+    const all = await Paddle.readAll(main, { keepAspect: true });
+    // Tekst die niet horizontaal staat (de ruggen van de inlay, 90° of 270° gedraaid): het
+    // plaatje een kwartslag gedraaid nog eens doorzoeken, en alleen wat daar horizontaal staat
+    // en niet al gelezen is erbij nemen. Een box in het gedraaide plaatje terug naar het rechte.
+    const W = main.width, H = main.height;
+    const back = (b, q) => (q === 90
+      ? { x: b.y, y: H - b.x - b.w, w: b.h, h: b.w } // 90° rechtsom gedraaid → terug
+      : { x: W - b.y - b.h, y: b.x, w: b.h, h: b.w });
+    const overlaps = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)) > 0.3 * Math.min(a.w * a.h, b.w * b.h);
+    // Beide kwartslagen lezen; op dezelfde plek wint de zekerste lezing (een rug die in de
+    // verkeerde richting gelezen wordt, geeft onzin met een lagere zekerheid).
+    const cand = [];
+    for (const q of [90, 270]) {
+      for (const l of await Paddle.readAll(turned((best.rot + q) % 360), { keepAspect: true })) {
+        if (l.conf < 0.6 || key(l.text).length < 2) continue;
+        const box = back(l.box, q);
+        if (!all.some((m) => m.box && overlaps(m.box, box))) cand.push({ ...l, box, turned: q });
+      }
+    }
+    const side = [];
+    for (const l of cand.sort((a, b) => b.conf - a.conf)) if (!side.some((m) => overlaps(m.box, l.box))) side.push(l);
+    const lines = joinLogoCodes([...all, ...side].filter((x) => x.conf >= 0.5 && key(x.text).length >= 1).map((x) => ({ ...x, text: latin(x.text) }))).filter((x) => key(x.text).length >= 2);
+    return { lines, rot: best.rot, turned: side.length };
   } finally {
     bmp.close();
   }
@@ -764,7 +785,8 @@ async function readScans(k) {
   // via: hoe bevestigd ("v4", "tweede scan").
   const add = (field, value, side, how, pieces, check, v4, via) => {
     if (!value) return;
-    const same = info.rows.find((r) => r.field === field && key(r.value) === key(value));
+    // De inlay heeft een eigen kolom: inlayrijen worden nooit met cd-rijen samengevoegd.
+    const same = info.rows.find((r) => r.field === field && key(r.value) === key(value) && (r.how === "inlay") === (how === "inlay"));
     if (same) {
       if (!same.sides.includes(side)) same.sides.push(side);
       if (check === "ja") { same.check = "ja"; same.via = [...new Set([...(same.via || []), ...(via || [])])]; }
@@ -777,7 +799,11 @@ async function readScans(k) {
   const labelCheck = (value, lines) => {
     const k = key(value);
     const used = lines.filter((l) => key(l.text).length >= 2 && k.includes(key(l.text)));
-    if (!used.length) return ["nee", ""];
+    if (!used.length) {
+      // Een waarde die een stuk van één regel is ("LC 0199" uit "℗ 1989 CBS … LC 0199").
+      const host = lines.find((l) => k.length >= 2 && key(l.text).includes(k));
+      return host ? [confirmedBy(host.check, value) ? "ja" : "nee", host.check ? host.check.text : "", ["v4"]] : ["nee", ""];
+    }
     return [used.every((l) => confirmedBy(l.check, l.text)) ? "ja" : "nee", used.map((l) => (l.check ? l.check.text : "")).join(" "), ["v4"]];
   };
   try {
@@ -834,14 +860,26 @@ async function readScans(k) {
       readSteps.step("inlay");
       try {
         const inl = await readInlay(sp.inlay);
-        log(`Inlay gelezen (${inl.lines.length} regels): ${inl.lines.map((x) => x.text).join(" | ")}`);
+        info.inlayRead = true;
+        log(`Inlay gelezen (${inl.lines.length} regels, waarvan ${inl.turned} gedraaid): ${inl.lines.map((x) => x.text).join(" | ")}`);
         for (const b of findBarcodes(inl.lines)) {
           const v4 = b.lines.every((l) => confirmedBy(l.check, l.text));
           add("barcode", b.code, "inlay", "inlay", "", "ja", b.lines.map((l) => (l.check ? l.check.text : "")).join(" "), ["controlecijfer klopt", ...(v4 ? ["v4"] : [])]);
         }
-        for (const c of classifyLabel(inl.lines, { noTitle: true })) {
+        // De ruggen (gedraaide tekst: artiest, titel en nummer op één regel) niet indelen in
+        // velden; die komen hieronder als hele regel bij Overige tekst.
+        const cls = classifyLabel(inl.lines.filter((l) => !l.turned));
+        for (const c of cls) {
           if (c.field === "barcode") continue;
           add(c.field, c.value, "inlay", "inlay", "", ...labelCheck(c.value, inl.lines));
+        }
+        // Alle tekst van de inlay komt in de tabel: wat bij geen veld hoort onder Overige tekst.
+        const usedKeys = [...cls.map((c) => key(c.value)), ...findBarcodes(inl.lines).map((b) => b.code)];
+        for (const l of inl.lines) {
+          const k = key(l.text);
+          if (!l.turned && usedKeys.some((u) => u.includes(k) || (k.length >= 6 && k.includes(u) && u.length >= 6))) continue;
+          if (/^\d+$/.test(k) && findBarcodes(inl.lines).some((b) => b.code.includes(k))) continue;
+          add("other", l.text, "inlay", "inlay", "", confirmedBy(l.check, l.text) ? "ja" : "nee", l.check ? l.check.text : "", ["v4"]);
         }
       } catch (e) {
         log(`Inlay lezen lukte niet: ${e.message || e}`);
@@ -903,14 +941,23 @@ function renderRead(k = readShown) {
     return `<td class="mono mb-col">${h}</td>`;
   };
   const html = [];
+  // Kolom Inlay: alles wat op de inlay gelezen is, per veld naast de waarde van de cd.
+  const hasInlay = info.rows.some((r) => r.how === "inlay") || !!info.inlayRead;
+  $("read-inlay-head").classList.toggle("hidden", !hasInlay);
+  const inlayCell = (field, span) => {
+    if (!hasInlay) return "";
+    const v = info.rows.filter((r) => r.field === field && r.how === "inlay");
+    const h = v.map((r) => `${esc(r.value)}<br><span class="${r.check === "ja" ? "ok" : "warn"}">${r.check === "ja" ? `bevestigd: ${(r.via && r.via.length ? r.via : ["v4"]).map((x) => (x === "v4" ? "v4 las hetzelfde" : x)).join(" en ")}` : `onbevestigd: v4 las ${r.v4 ? `"${esc(r.v4)}"` : "niets"}`}</span>`).join("<br>");
+    return `<td class="mono inlay-col"${span}>${h}</td>`;
+  };
   for (const [field, name] of READ_ROWS) {
-    const rows = info.rows.filter((r) => r.field === field);
+    const rows = info.rows.filter((r) => r.field === field && r.how !== "inlay");
     if (!rows.length) {
-      html.push(`<tr><td>${esc(name)}</td>${mbCell(field)}<td class="muted">${info.state === "busy" ? "…" : "niet gevonden"}</td><td></td><td></td></tr>`);
+      html.push(`<tr><td>${esc(name)}</td>${mbCell(field)}<td class="muted">${info.state === "busy" ? "…" : "niet gevonden"}</td>${inlayCell(field, "")}<td></td><td></td></tr>`);
       continue;
     }
     const span = rows.length > 1 ? ` rowspan="${rows.length}"` : "";
-    rows.forEach((r, i) => html.push(`<tr><td>${i ? "" : esc(name)}</td>${i ? "" : mbCell(field).replace("<td", `<td${span}`)}<td class="mono">${esc(r.value)}${r.pieces ? `<br><span class="muted">stukken op dezelfde ring: ${esc(r.pieces)}</span>` : ""}</td><td>${esc(r.sides.join(", "))}</td><td>${howCell(r)}</td></tr>`));
+    rows.forEach((r, i) => html.push(`<tr><td>${i ? "" : esc(name)}</td>${i ? "" : mbCell(field).replace("<td", `<td${span}`)}<td class="mono">${esc(r.value)}${r.pieces ? `<br><span class="muted">stukken op dezelfde ring: ${esc(r.pieces)}</span>` : ""}</td>${i ? "" : inlayCell(field, span)}<td>${esc(r.sides.join(", "))}</td><td>${howCell(r)}</td></tr>`));
   }
   $("read-rows").innerHTML = html.join("");
 }
