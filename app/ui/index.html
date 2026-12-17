@@ -93,6 +93,25 @@
     </fieldset>
   </div>
 
+  <!-- ============ Gelezen ============ -->
+  <div id="page-read" class="page hidden">
+    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <legend>Gelezen van de cd <span id="read-which"></span></legend>
+      <div class="row" style="margin-bottom:6px">
+        <div class="progress grow"><div id="read-bar"></div></div>
+        <span id="read-progress-text" style="width:300px">Gereed</span>
+        <button id="read-again" disabled>Opnieuw lezen</button>
+        <button id="read-folder" disabled>Map openen</button>
+      </div>
+      <div class="list" style="flex:1">
+        <table>
+          <thead><tr><th style="width:210px">Gegeven</th><th>Waarde</th><th style="width:200px">Kant</th><th style="width:260px">Hoe gevonden</th></tr></thead>
+          <tbody id="read-rows"></tbody>
+        </table>
+      </div>
+    </fieldset>
+  </div>
+
   <!-- ============ Overzicht ============ -->
   <div id="page-overview" class="page hidden">
     <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
@@ -186,5 +205,8 @@
   <script src="discimage.js"></script>
   <script src="app.js"></script>
   <script src="steps.js"></script>
+  <script src="ocr/ort.wasm.min.js"></script>
+  <script src="paddle.js"></script>
+  <script src="readpage.js"></script>
 </body>
 </html>

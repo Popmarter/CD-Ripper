@@ -552,6 +552,45 @@ async fn scan_assign(state: State<'_, AppState>, disc: u32, play: Option<String>
     Ok(())
 }
 
+/// Overschrijft een scan met een bewerkte versie (PNG-bytes als ruwe body; het pad in
+/// de kop x-path). Gebruikt om het label rechtgezet op te slaan. Geeft het nieuwe pad.
+#[tauri::command]
+async fn scan_write(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Res<String> {
+    let path = request.headers().get("x-path").and_then(|v| v.to_str().ok()).ok_or("pad ontbreekt")?;
+    let path = PathBuf::from(urlencoding_decode(path));
+    check_scan_path(&state, &path)?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("geen afbeelding".into()) };
+    if !bytes.starts_with(b"\x89PNG") {
+        return Err("geen PNG".into());
+    }
+    let out = path.with_extension("png");
+    let tmp = path.with_extension("png.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
+    if out != path {
+        let _ = std::fs::remove_file(&path);
+    }
+    Ok(out.display().to_string())
+}
+
+fn urlencoding_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 // ---------------------------------------------------------------- Overzicht
 
 #[tauri::command]
@@ -597,6 +636,7 @@ fn main() {
             let view = SubmenuBuilder::new(h, "Bee&ld")
                 .text("view-rip", "&Rippen")
                 .text("view-scan", "&Scannen")
+                .text("view-read", "&Gelezen")
                 .text("view-overview", "&Overzicht")
                 .build()?;
             let opts = SubmenuBuilder::new(h, "&Opties").text("settings", "&Instellingen...").build()?;
@@ -635,7 +675,8 @@ fn main() {
             scan_now,
             scan_import,
             scan_read,
-            scan_assign
+            scan_assign,
+            scan_write
         ])
         .run(tauri::generate_context!())
         .expect("CD-Ripper kon niet starten");

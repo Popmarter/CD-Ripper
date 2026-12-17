@@ -1,0 +1,341 @@
+// CD-Ripper – na het scannen: het label rechtzetten (opgeslagen als PNG) en alles wat op
+// de cd staat lezen met PaddleOCR (lokaal, gratis, geen taalmodel: het verzint niets).
+// Vaste regels zetten elke gelezen regel in een rij van de tabel. Wat de cd zelf
+// tijdens het rippen gaf (barcode, ISRC, disc-ID) staat er ook bij.
+
+/** Per cd van het project: de ingelezen cd (read_disc) van de rip. */
+const ripInfo = {};
+/** Per cd: de gelezen gegevens. */
+const readInfo = {};
+let readShown = 0;
+let readBusy = false;
+
+const readSteps = new Steps($("read-bar"), $("read-progress-text"));
+
+/** De rijen van de tabel, zoals Discogs ze bij een cd vermeldt. */
+const READ_ROWS = [
+  ["artist", "Artiest"],
+  ["title", "Titel"],
+  ["label", "Label"],
+  ["catno", "Catalogusnummer"],
+  ["barcode", "Barcode"],
+  ["label_code", "Labelcode (LC)"],
+  ["rights", "Rechtenorganisatie"],
+  ["made_in", "Land (Made in)"],
+  ["year", "Copyright (℗ / ©, jaar)"],
+  ["company", "Marketed / distributed by"],
+  ["credits", "Credits (produced by …)"],
+  ["price_code", "Prijscode"],
+  ["sparscode", "AAD / ADD / DDD"],
+  ["format", "Formaat"],
+  ["tracks", "Tracklijst"],
+  ["matrix", "Matrix / runout"],
+  ["mastering_sid", "Mastering SID-code"],
+  ["mould_sid", "Mould SID-code"],
+  ["plant", "Perserij / mastering"],
+  ["isrc", "ISRC"],
+  ["disc_id", "Disc-ID (AccurateRip / CDDB)"],
+  ["other", "Overige tekst"],
+];
+
+const RIGHTS = /\b(BIEM|GEMA|STEMRA|SACEM|SDRM|S\.?I\.?A\.?E\.?|SGAE|SABAM|JASRAC|MCPS|PRS|NCB|AKM|AUSTRO\s?MECHANA|SUISA|AEPI|APRA|AMCOS|ASCAP|BMI|HFA|CMRRA|SPA|ZAIKS|ARTISJUS|OSA|SOCAN|TEOSTO|STIM|KODA|TONO|IFPI)\b/gi;
+const PLANTS = /\b(SONY\s?DADC|DADC|PDO|PHILIPS|DUPLI\s?COLOR|SONOPRESS|ZYX|WME|WEA\s?MANUFACTURING|EMI\s?(SWINDON|UDEN)?|NIMBUS|DISCTRONICS|OPTIMAL|OPTIMES|MPO|DOCDATA|JVC|DENON|TECHNICOLOR|CINRAM|MDS|DISC\s?CENTER|EDC|POLYGRAM|MASTERED\s?BY|MASTERING|DIGITAL\s?AUDIO\s?MASTERING)\b/i;
+
+const clean = (t) => String(t || "").replace(/\s+/g, " ").trim();
+const key = (t) => clean(t).toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+/** Een cd-scan laden en het midden van de cd zoeken. */
+async function loadDisc(path) {
+  const { bytes, bmp } = await loadScan(path);
+  const fileDpi = readDpi(bytes);
+  const pxPerMm = (fileDpi >= 150 ? fileDpi : settings.scan_dpi || 1200) / 25.4;
+  return { bmp, bytes, dpi: pxPerMm * 25.4, pxPerMm, ...singleDisc(bmp, pxPerMm) };
+}
+
+async function flipV(b64) {
+  const im = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + b64)).blob());
+  const c = document.createElement("canvas");
+  c.width = im.width; c.height = im.height;
+  const x = c.getContext("2d");
+  x.translate(0, c.height); x.scale(1, -1);
+  x.drawImage(im, 0, 0);
+  im.close();
+  return c.toDataURL("image/jpeg", 0.92).split(",")[1];
+}
+
+/** De tekst in de binnenring: elke tekstband afgerold tot rechte regels, op twee schalen.
+ *  Elke regel in vier standen gelezen (gewoon, op zijn kop, gespiegeld, gespiegeld op zijn
+ *  kop: op de speelkant staat de tekst in spiegelschrift); de stand met de hoogste
+ *  zekerheid telt. Geeft [{ text, conf }]. */
+async function readRing(path) {
+  const d = await loadDisc(path);
+  let sets;
+  try {
+    sets = [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }].map((o) => ringTextLines(d.bmp, d.pxPerMm, d.x, d.y, o));
+  } finally {
+    d.bmp.close();
+  }
+  const out = [];
+  for (const set of sets) {
+    for (const l of (set.each || []).slice(0, 10)) {
+      let best = null;
+      for (const img of [l.plain, l.turned, l.mirrored, await flipV(l.plain)]) {
+        const r = await Paddle.read(img);
+        const text = clean(r.text);
+        if (key(text).length < 3) continue;
+        if (!best || r.conf > best.conf) best = { text, conf: r.conf };
+      }
+      if (best && best.conf >= 0.5) out.push(best);
+    }
+  }
+  return out;
+}
+
+/** Het label: de richting van de tekst bepalen (zonder AI), rechtop zetten en lezen; op
+ *  zijn kop of niet beslist PaddleOCR (de stand die het best leest). Geeft de regels en de
+ *  draaiing. */
+async function readLabel(path) {
+  const d = await loadDisc(path);
+  let best = null;
+  try {
+    const t = labelTextAngle(d.bmp, d.pxPerMm, d.x, d.y);
+    const rots = t.strength >= 1.15 ? [-t.angle, 180 - t.angle] : [0, 90, 180, 270];
+    for (const rot of rots) {
+      const shot = fullDiscImage(d.bmp, d.pxPerMm, d.x, d.y, 1600, "", rot);
+      const im = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + shot.base64)).blob());
+      const c = document.createElement("canvas"); c.width = im.width; c.height = im.height;
+      c.getContext("2d").drawImage(im, 0, 0);
+      im.close();
+      const all = (await Paddle.readAll(c)).filter((x) => x.conf >= 0.5 && key(x.text).length >= 2).map((x) => ({ ...x, text: clean(x.text) }));
+      const score = all.reduce((a, x) => a + x.conf * key(x.text).length, 0);
+      if (!best || score > best.score) best = { score, lines: all, rot };
+    }
+  } finally {
+    d.bmp.close();
+  }
+  return best || { lines: [], rot: 0 };
+}
+
+/** PNG zonder pHYs (canvas.toBlob) krijgt de resolutie terug, anders weet de app bij het
+ *  opnieuw lezen niet hoeveel pixels een millimeter is. */
+function pngWithDpi(b, dpi) {
+  const crcTable = pngWithDpi.t || (pngWithDpi.t = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  }));
+  const ppm = Math.round(dpi / 0.0254);
+  const chunk = new Uint8Array(21);
+  const dv = new DataView(chunk.buffer);
+  dv.setUint32(0, 9);
+  chunk.set([0x70, 0x48, 0x59, 0x73], 4); // "pHYs"
+  dv.setUint32(8, ppm); dv.setUint32(12, ppm); chunk[16] = 1;
+  let c = 0xFFFFFFFF;
+  for (let i = 4; i < 17; i++) c = crcTable[(c ^ chunk[i]) & 0xFF] ^ (c >>> 8);
+  dv.setUint32(17, (c ^ 0xFFFFFFFF) >>> 0);
+  const at = 8 + 25; // na de handtekening en IHDR
+  const out = new Uint8Array(b.length + 21);
+  out.set(b.subarray(0, at)); out.set(chunk, at); out.set(b.subarray(at), at + 21);
+  return out;
+}
+
+/** Zet de labelscan zelf recht (geen tweede bestand): draait de volle scan om het midden
+ *  van de cd en overschrijft het bestand verliesvrij als PNG. Geeft het (nieuwe) pad. */
+async function saveLabelUpright(path, rot) {
+  const r = ((rot % 360) + 360) % 360;
+  if (Math.min(r, 360 - r) < 0.5 && /\.png$/i.test(path)) return path;
+  const { bytes, bmp } = await loadScan(path);
+  try {
+    const dpi = readDpi(bytes) || settings.scan_dpi || 1200;
+    const { x, y } = singleDisc(bmp, dpi / 25.4);
+    const c = document.createElement("canvas"); c.width = bmp.width; c.height = bmp.height;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.imageSmoothingQuality = "high";
+    ctx.translate(x, y); ctx.rotate(r * Math.PI / 180); ctx.translate(-x, -y);
+    ctx.drawImage(bmp, 0, 0);
+    const blob = await new Promise((ok) => c.toBlob(ok, "image/png"));
+    c.width = c.height = 0;
+    const png = pngWithDpi(new Uint8Array(await blob.arrayBuffer()), dpi);
+    return await invoke("scan_write", png, { headers: { "x-path": encodeURIComponent(path) } });
+  } finally {
+    bmp.close();
+  }
+}
+
+// ---------------------------------------------------------------- Vaste regels
+
+/** Labelregels in rijen zetten. `lines`: [{ text, box }] van boven naar beneden. */
+function classifyLabel(lines) {
+  const out = [];
+  const put = (field, value) => value && out.push({ field, value: clean(value) });
+  const used = new Set();
+  const take = (i) => used.add(i);
+  for (const [i, l] of lines.entries()) {
+    let t = l.text;
+    const next = lines[i + 1] ? lines[i + 1].text : "";
+    // Labelcode: "LC 0381", ook als "LC" en "0381" twee losse stukjes zijn.
+    let m = t.match(/\bL\s?C\s?-?\s?(\d{4,5})\b/i);
+    if (m) { put("label_code", `LC ${m[1]}`); t = t.replace(m[0], " "); }
+    // PaddleOCR leest het LC-logo vaak als "C0199": een C met vier cijfers die met 0 beginnen.
+    else if ((m = clean(t).match(/^\(?L?C\)?\s?(0\d{3})$/i))) { put("label_code", `LC ${m[1]}`); take(i); continue; }
+    else if (/^\(?L\s?C\)?$/i.test(t) && /^\d{4,5}$/.test(next.replace(/\s/g, ""))) { put("label_code", `LC ${next.replace(/\s/g, "")}`); take(i); take(i + 1); continue; }
+    // Rechtenorganisaties.
+    const rights = t.match(RIGHTS);
+    if (rights) { for (const r of rights) if (!/IFPI/i.test(r)) put("rights", r.toUpperCase()); t = t.replace(RIGHTS, " "); }
+    // Land.
+    m = t.match(/\b(MADE|MANUFACTURED|PRINTED|PRESSED)\s+IN\s+([A-Z][A-Z. ]{1,30})/i);
+    if (m) { put("made_in", `Made in ${clean(m[2]).replace(/[ .]+$/, "")}`); t = t.replace(m[0], " "); }
+    // Marketed / distributed by (de naam staat soms op de volgende regel).
+    m = t.match(/\b(MARKETED|DISTRIBUTED|MANUFACTURED|LICENSED)\s+(AND\s+\w+\s+)?BY\b:?\s*(.*)$/i);
+    if (m) { put("company", clean(`${m[1]} by ${m[3] || next}`)); if (!m[3]) take(i + 1); take(i); continue; }
+    // Credits ("Produced by Richard Clapton").
+    m = t.match(/\b(PRODUCED|CO-PRODUCED|ARRANGED|RECORDED|MIXED|ENGINEERED|REMASTERED|WRITTEN|COMPOSED|CONDUCTED)\s+(AND\s+\w+\s+)?BY\b.*$/i);
+    if (m) { put("credits", m[0]); take(i); continue; }
+    // Prijscode ("PG 899", "PM 520").
+    m = t.match(/\b(PG|PM|PL|PK|PD|PE)\s?(\d{3})\b/);
+    if (m && clean(t).length <= 10) { put("price_code", `${m[1]} ${m[2]}`); take(i); continue; }
+    // Jaar bij ℗ of ©.
+    m = t.match(/(℗|©|\(P\)|\(C\)|^P\s|^C\s|\bP\b|\bC\b)\s*(\d{4})\b(.*)/i) || t.match(/\b(19[4-9]\d|20[0-4]\d)\b\s+(BY\s+)?([A-Z].*(RECORDS|MUSIC|INC|LTD|GMBH|SRL|B\.?V|CORP|ENTERTAINMENT).*)$/i);
+    if (m) {
+      const year = (m[0].match(/\b(19[4-9]\d|20[0-4]\d)\b/) || [])[0];
+      if (year) { put("year", clean(m[0])); take(i); continue; }
+    }
+    // AAD / ADD / DDD.
+    m = t.match(/\b(AAD|ADD|DDD)\b/);
+    if (m) { put("sparscode", m[1]); t = t.replace(m[0], " "); }
+    // Formaatlogo.
+    if (/^(COMPACT|DISC|DIGITAL AUDIO|COMPACT DISC|COMPACT DISC DIGITAL AUDIO)$/i.test(clean(t))) { put("format", "Compact Disc Digital Audio (logo)"); take(i); continue; }
+    if (/^(STEREO|MONO)$/i.test(clean(t))) { put("format", clean(t).toUpperCase()); take(i); continue; }
+    // Tracks: "1. BE NOT TOO HARD 2:49 - 2. ELEANOR RIGBY 2:18".
+    if (/^\s*\d{1,2}\s*[.)]/.test(t) || /\b\d{1,2}\s?[.)]\s?[A-Z][^0-9]{2,}\s\d{1,2}[:.]\d{2}/i.test(t)) {
+      for (const part of t.split(/(?=\b\d{1,2}\s?[.)]\s?[A-Z(])/i).map(clean).filter((x) => /[A-Z]{2}/i.test(x))) put("tracks", part.replace(/\s*-\s*$/, ""));
+      take(i); continue;
+    }
+    // Catalogusnummer: letters en cijfers, zoals "VMD 79240-2", "EPC 463390 2", "D2-71363".
+    const rest = clean(t);
+    if (/^[A-Z]{0,6}\d?[\s.-]?[A-Z]{0,3}[\s.-]?\d[\d\s./-]{3,}[\dA-Z]?$/i.test(rest) && /[A-Z]/i.test(rest) && /\d{4}/.test(rest.replace(/\D/g, ""))) { put("catno", rest); take(i); continue; }
+    if (/^\d{3,}[\s.-]\d[\d\s.-]+$/.test(rest) && rest.replace(/\D/g, "").length >= 6 && rest.replace(/\D/g, "").length <= 11) { put("catno", rest); take(i); continue; }
+    // Label: een regel met een bedrijfswoord.
+    if (/\b(RECORDS|RECORDINGS|MUSIC|ENTERTAINMENT|INC|LTD|GMBH|B\.?V\.?)\b/i.test(rest) && key(rest).length >= 4) { put("label", rest); take(i); continue; }
+    if (key(rest).length < 2) { take(i); continue; }
+    l.rest = rest;
+  }
+  // Artiest en titel: de grootste regels die nog over zijn (artiest staat meestal boven).
+  const left = lines.map((l, i) => ({ ...l, i })).filter((l) => !used.has(l.i) && l.rest && key(l.rest).length >= 2 && !/^\d+$/.test(key(l.rest)));
+  // Artiest en titel: de twee bovenste regels die groot gedrukt zijn (minstens half zo
+  // hoog als de grootste); de bovenste is meestal de artiest.
+  const maxH = Math.max(0, ...left.map((l) => l.box.h));
+  const pair = left.filter((l) => l.box.h >= maxH * 0.5).sort((a, b) => a.box.y - b.box.y).slice(0, 2);
+  if (pair[0]) { put("artist", pair[0].rest); used.add(pair[0].i); }
+  if (pair[1]) { put("title", pair[1].rest); used.add(pair[1].i); }
+  for (const l of left) if (!used.has(l.i)) put("other", l.rest);
+  return out;
+}
+
+/** Een ringregel die code en perserij samen bevat ("CDEPC-463390 12 B9 MASTERED BY DADC
+ *  AUSTRIA") in twee stukken knippen. */
+function splitRing(text) {
+  const t = clean(text), m = t.match(/^(.*?\d.*?)\s*((MASTERED|MANUFACTURED|MADE|PRESSED)\s?(BY|IN)\b.*)$/i);
+  return m && key(m[1]).length >= 5 ? [clean(m[1]), clean(m[2])] : [t];
+}
+
+/** Ringregels in rijen zetten. */
+function classifyRing(text) {
+  const t = clean(text);
+  if (/IFPI\s?L\s?[A-Z0-9]{2,4}/i.test(t)) return "mastering_sid";
+  if (/IFPI\s?[A-Z0-9]{3,5}/i.test(t)) return "mould_sid";
+  const hasCode = t.split(/\s+/).some((w) => key(w).length >= 5 && /\d/.test(w));
+  if (hasCode) return "matrix";
+  if (PLANTS.test(t)) return "plant";
+  return "other";
+}
+
+// ---------------------------------------------------------------- Lezen
+
+/** Leest de scans van cd `k` en toont de tabel. */
+async function readScans(k) {
+  const sp = scanProj && scanProj.list.find((d) => d.disc === k);
+  if (!sp || !sp.play || !sp.label || readBusy) return;
+  readBusy = true;
+  readShown = k;
+  const info = (readInfo[k] = { rows: [], state: "busy", dir: sp.play.replace(/[\\/][^\\/]+$/, "") });
+  showPage("page-read");
+  renderRead();
+  readSteps.start([
+    { id: "paddle", label: "PaddleOCR laden", secs: 4 },
+    { id: "label", label: "Label rechtzetten en lezen", secs: 25 },
+    { id: "save", label: "Rechtgezet label opslaan (PNG)", secs: 8 },
+    { id: "play", label: "Binnenring van de speelkant lezen", secs: 25 },
+    { id: "ring", label: "Binnenring door het label heen lezen", secs: 25 },
+  ]);
+  const add = (field, value, side, how) => {
+    if (!value) return;
+    const same = info.rows.find((r) => r.field === field && key(r.value) === key(value));
+    if (same) { if (!same.sides.includes(side)) same.sides.push(side); return; }
+    info.rows.push({ field, value: clean(value), sides: [side], how });
+  };
+  try {
+    readSteps.step("paddle");
+    await Paddle.load();
+    // Het label: rechtzetten en lezen.
+    readSteps.step("label");
+    const lab = await readLabel(sp.label);
+    log(`Label gelezen (${lab.lines.length} regels): ${lab.lines.map((x) => x.text).join(" | ")}`);
+    for (const c of classifyLabel(lab.lines)) add(c.field, c.value, "labelkant", "scanner");
+    renderRead();
+    readSteps.step("save");
+    try {
+      const np = await saveLabelUpright(sp.label, lab.rot);
+      if (np && np !== sp.label) sp.label = np;
+      log(`Labelkant rechtgezet en opgeslagen als PNG (${(((lab.rot % 360) + 360) % 360).toFixed(1)}° gedraaid).`);
+    } catch (e) {
+      log(`Labelkant rechtzetten lukte niet: ${e.message || e}`);
+    }
+    // De binnenring: op de speelkant, en door het doorzichtige plastic van de labelkant.
+    readSteps.step("play");
+    for (const r of await readRing(sp.play)) for (const part of splitRing(r.text)) add(classifyRing(part), part, "speelkant (binnenring)", "scanner");
+    renderRead();
+    readSteps.step("ring");
+    for (const r of await readRing(sp.label)) for (const part of splitRing(r.text)) add(classifyRing(part), part, "labelkant (binnenring)", "scanner");
+    // Wat de cd zelf gaf tijdens het rippen.
+    const ri = ripInfo[k];
+    if (ri) {
+      if (ri.mcn && !/^0+$/.test(ri.mcn)) add("barcode", ri.mcn, "cd (subkanaal)", "rip");
+      for (const t of ri.tracks || []) if (t.isrc) add("isrc", `${t.number}. ${t.isrc}`, "cd (subkanaal)", "rip");
+      if (ri.ids) add("disc_id", `AccurateRip ${ri.ids.id1.toString(16).padStart(8, "0")} · CDDB ${ri.ids.cddb.toString(16).padStart(8, "0")}`, "cd (inhoudsopgave)", "rip");
+    }
+    info.state = "done";
+    await readSteps.done("Klaar");
+  } catch (e) {
+    info.state = "failed";
+    readSteps.fail(`Lezen mislukt: ${e.message || e}`);
+    log(`Lezen mislukt: ${e.message || e}`);
+  }
+  readBusy = false;
+  renderRead();
+}
+
+function renderRead(k = readShown) {
+  const info = readInfo[k] || { rows: [] };
+  $("read-which").textContent = k ? `– cd ${k}` : "";
+  $("read-again").disabled = readBusy || !k;
+  $("read-folder").disabled = !info.dir;
+  const how = { rip: "gelezen van de cd tijdens het rippen", scanner: "gescand (PaddleOCR)" };
+  const html = [];
+  for (const [field, name] of READ_ROWS) {
+    const rows = info.rows.filter((r) => r.field === field);
+    if (!rows.length) {
+      html.push(`<tr><td>${esc(name)}</td><td class="muted">${info.state === "busy" ? "…" : "niet gevonden"}</td><td></td><td></td></tr>`);
+      continue;
+    }
+    rows.forEach((r, i) => html.push(`<tr><td>${i ? "" : esc(name)}</td><td class="mono">${esc(r.value)}</td><td>${esc(r.sides.join(", "))}</td><td>${esc(how[r.how] || r.how)}</td></tr>`));
+  }
+  $("read-rows").innerHTML = html.join("");
+}
+
+$("read-again").onclick = () => readShown && readScans(readShown);
+$("read-folder").onclick = () => {
+  const info = readInfo[readShown];
+  if (info && info.dir) invoke("open_folder", { path: info.dir });
+};

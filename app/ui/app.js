@@ -54,6 +54,7 @@ listen("menu", (e) => {
     case "view-rip": showPage("page-rip"); break;
     case "view-overview": showPage("page-overview"); break;
     case "view-scan": openScanPage(); break;
+    case "view-read": showPage("page-read"); renderRead(); break;
     case "settings": openSettings(); break;
     case "cancel-project": cancelProject(); break;
     case "scan-only": scanWithoutRip(); break;
@@ -347,6 +348,7 @@ function verdict(found, v) {
 
 function ripDone(done) {
   const r = done.result;
+  if (disc) ripInfo[done.disc] = disc;
   ripping = false;
   lastStage = "";
   lastResult = r;
@@ -410,6 +412,8 @@ async function scanWithoutRip() {
     await invoke("scan_only_project");
     for (const k of Object.keys(firstScan)) delete firstScan[k];
     for (const k of Object.keys(previews)) delete previews[k];
+    for (const k of Object.keys(ripInfo)) delete ripInfo[k];
+    for (const k of Object.keys(readInfo)) delete readInfo[k];
     scanDisc = 1;
     log("Scannen zonder rip: de scans komen in het scanarchief.");
     await openScanPage();
@@ -663,6 +667,9 @@ async function doScan(fromFile) {
     const left = scanProj && scanProj.list.some((d) => scanState(d) !== "done");
     scanStatus(left ? `Cd ${after.disc}: beide kanten zijn opgeslagen.` : "Klaar: alle cd's zijn aan beide kanten gescand en opgeslagen.");
     log(`Cd ${after.disc}: beide kanten gescand en opgeslagen in de map Scans.`);
+    // Daarna: label rechtzetten en alles lezen (PaddleOCR).
+    await loadScanProject();
+    readScans(after.disc);
   }
 }
 
