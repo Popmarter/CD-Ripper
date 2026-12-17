@@ -68,6 +68,19 @@ function likeness(a, b) {
 }
 const key = (t) => clean(t).toUpperCase().replace(/[^A-Z0-9]/g, "");
 
+/** Labelnamen die als logo op een cd staan: de lijst bij de labelcodes plus wat vaak voorkomt. */
+const KNOWN_LABELS = (() => {
+  const names = new Set(["ARCADE", "GRAPEVINE", "GUARDIAN", "GOLD CASTLE", "EPIC", "COLUMBIA", "CBS", "SONY MUSIC", "VIRGIN", "ISLAND", "A&M", "RCA", "BMG", "ARISTA", "GEFFEN", "SIRE", "WEA", "WARNER BROS", "ATLANTIC", "ELEKTRA", "REPRISE", "MERCURY", "POLYDOR", "PHILIPS", "DECCA", "EMI", "PARLOPHONE", "CAPITOL", "MCA", "UNIVERSAL", "CHRYSALIS", "VANGUARD", "DINO", "TELSTAR", "K-TEL", "ZOMBA", "JIVE", "MOTOWN", "PROJECT", "ARIOLA", "HANSA", "METRONOME", "INTERCORD", "BELLAPHON", "EDEL", "ZYX", "RED BULLET", "CNR", "DURECO", "SPV", "ROADRUNNER", "NUCLEAR BLAST", "CENTURY MEDIA", "RHINO", "LEGACY", "VERVE", "BLUE NOTE", "ECM", "CHANDOS", "NAXOS", "ERATO", "TELDEC", "DEUTSCHE GRAMMOPHON", "HYPERION"]);
+  const stop = /^(AUSTRIA|GERMANY|HOLLAND|MUSIC|CLASSIC|INTERNATIONAL|STEREO|DIGITAL|RECORDS|SOUND|SOUL|TRACK|ROYAL|GLOBE|ANGEL|STYLE|SESSION|SIGNATURE|MONITOR|DIAMOND|VICTORY|CHORUS|CENTRUM|IDEAL|DYNAMIC|STATUS|SUMMIT|TEMPO|TRAUM|DESIGN|SHOUT|ENCORE|FINALE|SMASH|COMMAND|CIRCUS|REQUEST|ROYAL|SPECIAL RECORD|MUSIC SHOP)$/;
+  if (typeof LC_LABELS === "object") for (const v of Object.values(LC_LABELS)) for (const n of v.split(/\s*\/\s*/)) if (n.length >= 5 && !stop.test(n.toUpperCase())) names.add(n.toUpperCase());
+  return [...names].map((n) => n.replace(/[^A-Z0-9]/g, "")).filter((n) => n.length >= 3);
+})();
+function isKnownLabel(text) {
+  const k = key(text);
+  if (k.length < 4 || k.length > 20 || /\d/.test(k)) return false;
+  return KNOWN_LABELS.some((n) => n === k || (n.length >= 6 && Math.abs(n.length - k.length) <= 1 && likeness(n, k) >= 0.85));
+}
+
 /** Een cd-scan laden en het midden van de cd zoeken. */
 async function loadDisc(path) {
   const { bytes, bmp } = await loadScan(path);
@@ -256,6 +269,7 @@ function classifyLabel(lines, opts = {}) {
   const put = (field, value) => value && out.push({ field, value: clean(value) });
   const used = new Set();
   const take = (i) => used.add(i);
+  const trackLines = [];
   for (const [i, l] of lines.entries()) {
     let t = l.text;
     const next = lines[i + 1] ? lines[i + 1].text : "";
@@ -278,7 +292,7 @@ function classifyLabel(lines, opts = {}) {
     m = t.match(/\b(PRODUCED|CO-PRODUCED|ARRANGED|RECORDED|MIXED|ENGINEERED|REMASTERED|WRITTEN|COMPOSED|CONDUCTED)\s+(AND\s+\w+\s+)?BY\b.*$/i);
     if (m) { put("credits", m[0]); take(i); continue; }
     // Prijscode ("PG 899", "PM 520").
-    m = t.match(/\b(PG|PM|PL|PK|PD|PE)\s?(\d{3})\b/);
+    m = t.match(/\b(PG|PM|PL|PK|PD|PE|PC|PR|PS|PT|PB|PH)\s?(\d{2,3})\b/);
     if (m && clean(t).length <= 10) { put("price_code", `${m[1]} ${m[2]}`); take(i); continue; }
     // Jaar bij ℗ of ©.
     m = t.match(/(℗|©|\(P\)|\(C\)|^P\s|^C\s|\bP\b|\bC\b)\s*(\d{4})\b(.*)/i) || t.match(/\b(19[4-9]\d|20[0-4]\d)\b\s+(BY\s+)?([A-Z].*(RECORDS|MUSIC|INC|LTD|GMBH|SRL|B\.?V|CORP|ENTERTAINMENT).*)$/i);
@@ -294,24 +308,73 @@ function classifyLabel(lines, opts = {}) {
     if (/^(STEREO|MONO)$/i.test(clean(t))) { put("format", clean(t).toUpperCase()); take(i); continue; }
     // Tracks: "1. BE NOT TOO HARD 2:49 - 2. ELEANOR RIGBY 2:18".
     if (/^\s*\d{1,2}\s*[.)]/.test(t) || /\b\d{1,2}\s?[.)]\s?[A-Z][^0-9]{2,}\s\d{1,2}[:.]\d{2}/i.test(t)) {
-      for (const part of t.split(/(?=\b\d{1,2}\s?[.)]\s?[A-Z(])/i).map(clean).filter((x) => /[A-Z]{2}/i.test(x))) put("tracks", part.replace(/\s*-\s*$/, ""));
+      for (const part of t.split(/(?=\b\d{1,2}\s?[.)]\s?[A-Z(])/i).map(clean).filter((x) => /[A-Z]{2}/i.test(x))) put("tracks", part.replace(/\s*-\s*$/, "").replace(/^(\d{1,2})\s?([.)])\s?/, "$1$2 "));
+      trackLines.push({ out: out.length - 1, box: l.box });
       take(i); continue;
     }
     // Catalogusnummer: letters en cijfers, zoals "VMD 79240-2", "EPC 463390 2", "D2-71363".
     const rest = clean(t);
     if (/^[A-Z]{0,6}\d?[\s.-]?[A-Z]{0,3}[\s.-]?\d[\d\s./-]{3,}[\dA-Z]?$/i.test(rest) && /[A-Z]/i.test(rest) && /\d{4}/.test(rest.replace(/\D/g, ""))) { put("catno", rest); take(i); continue; }
     if (/^\d{3,}[\s.-]\d[\d\s.-]+$/.test(rest) && rest.replace(/\D/g, "").length >= 6 && rest.replace(/\D/g, "").length <= 11) { put("catno", rest); take(i); continue; }
+    // Een bekende labelnaam als losse regel (logo): "ARCADE", "Grapevine" (ook licht verlezen).
+    if (isKnownLabel(rest)) { put("label", rest); take(i); continue; }
+    // Catalogusnummer van alleen cijfers zonder spatie ("9902281"), maar geen barcode.
+    if (/^\d{6,10}$/.test(rest.replace(/\s/g, "")) && (l.conf ?? 1) >= 0.85) { put("catno", rest); take(i); continue; }
     // Label: een regel met een bedrijfswoord.
-    if (/\b(RECORDS|RECORDINGS|MUSIC|ENTERTAINMENT|INC|LTD|GMBH|B\.?V\.?)\b/i.test(rest) && key(rest).length >= 4) { put("label", rest); take(i); continue; }
+    if (/\b(RECORDS|RECORDINGS|MUSIC|ENTERTAINMENT|INC|LTD|GMBH|B\.?V\.?)\b/i.test(rest) && key(rest).length >= 4) {
+      // "Label Ltd" alleen (een brokje van een logo) zegt niets.
+      if (key(rest.replace(/\b(THE|LABEL|LTD|LIMITED|INC|RECORDS|RECORDINGS|MUSIC|GMBH|B\.?V\.?)\b/gi, "")).length >= 3) put("label", rest);
+      take(i); continue;
+    }
     if (key(rest).length < 2) { take(i); continue; }
     l.rest = rest;
   }
+  // Copyrighttekst over meerdere regels ("1995 The copyright in this / sound recording is
+  // owned by / Joan Baez under exclusive / licence to The Grapevine ..."): samen één regel.
+  const COPY = /\bcopyright\b|\bsound recording\b|\bowned by\b|\bunder exclusive\b|\blicen[cs]ed?\b|\ball rights\b|\bunauthori[sz]ed\b/i;
+  for (let i = 0; i < lines.length; i++) {
+    if (used.has(i) || !COPY.test(lines[i].text)) continue;
+    const block = [i];
+    for (let j = i + 1; j < lines.length && block.length < 8; j++) {
+      if (used.has(j)) continue;
+      const tx = clean(lines[j].text);
+      if (COPY.test(tx) || /^[a-z]/.test(tx) || /\b(by|to|the|in|this|of|and|under)$/i.test(clean(lines[block[block.length - 1]].text))) block.push(j);
+      else break;
+    }
+    const text = block.map((j) => clean(lines[j].text)).join(" ");
+    put("year", text);
+    block.forEach(take);
+    // "licence to The Grapevine (Label)": dat is het label.
+    const lic = text.match(/licen[cs]ed?\s+(to|from)\s+(the\s+)?(.+?)(\s+label\b.*|\s+ltd\b.*|\s+records\b.*|[.,;]|$)/i);
+    if (lic && key(lic[3]).length >= 3) put("label", clean(lic[3]));
+  }
+  // Een korte regel "1995 Joan Baez" (het ℗-teken niet gelezen) is ook een copyrightregel.
+  for (const [i, l] of lines.entries()) {
+    if (used.has(i)) continue;
+    const tx = clean(l.text);
+    if (/^(19[4-9]\d|20[0-4]\d)\s+[A-Z][\w.&' -]{2,40}$/i.test(tx) && !/\d/.test(tx.slice(5))) { put("year", tx); take(i); }
+  }
+  // Afgebroken trackregels: een regel zonder nummer direct onder een track hoort erbij
+  // ("3.AND THE BAND PLAYED" + "WALTZING MATILDA").
+  for (const [i, l] of lines.entries()) {
+    if (used.has(i) || !l.box || !l.box.h || /\d/.test(l.text)) continue;
+    const tx = clean(l.text);
+    const letters = tx.replace(/[^A-Za-z]/g, "");
+    if (letters.length < 3 || letters.replace(/[^A-Z]/g, "").length < letters.length * 0.7) continue;
+    const h = l.box.h;
+    const above = trackLines.filter((t) => t.box && t.box.h && l.box.y - (t.box.y + t.box.h) > -0.4 * h && l.box.y - (t.box.y + t.box.h) < 1.3 * h && Math.abs(l.box.x - t.box.x) < 8 * h)
+      .sort((a, b) => b.box.y - a.box.y)[0];
+    if (above) { out[above.out].value = clean(`${out[above.out].value} ${tx}`); above.box = { ...above.box, y: l.box.y, h: l.box.h }; take(i); }
+  }
   // Artiest en titel: de grootste regels die nog over zijn (artiest staat meestal boven).
   const left = lines.map((l, i) => ({ ...l, i })).filter((l) => !used.has(l.i) && l.rest && key(l.rest).length >= 2 && !/^\d+$/.test(key(l.rest)));
+  // Artiest of titel: geen losse logo-brokjes ("+he", "label") of onzekere lezingen.
+  const nameLike = (l) => key(l.rest).length >= 4 && !/^(THE|LABEL|LTD|STEREO|MONO|DIGITAL|AUDIO|COMPACT|DISC)$/.test(key(l.rest)) && (l.conf ?? 1) >= 0.8;
   // Artiest en titel: de twee bovenste regels die groot gedrukt zijn (minstens half zo
   // hoog als de grootste); de bovenste is meestal de artiest.
-  const maxH = Math.max(0, ...left.map((l) => l.box.h));
-  const pair = opts.noTitle ? [] : left.filter((l) => l.box.h >= maxH * 0.5).sort((a, b) => a.box.y - b.box.y).slice(0, 2);
+  const names = left.filter(nameLike);
+  const maxH = Math.max(0, ...names.map((l) => l.box.h));
+  const pair = opts.noTitle ? [] : names.filter((l) => l.box.h >= maxH * 0.5).sort((a, b) => a.box.y - b.box.y).slice(0, 2);
   if (pair[0]) { put("artist", pair[0].rest); used.add(pair[0].i); }
   if (pair[1]) { put("title", pair[1].rest); used.add(pair[1].i); }
   // Overige tekst: geen losse brokjes ("ASTRA" van "Made in Austria"). Korte stukjes
@@ -321,7 +384,9 @@ function classifyLabel(lines, opts = {}) {
     const n = key(l.rest).length;
     if (n >= 6 || (l.conf ?? 1) >= 0.9 || (/\d/.test(l.rest) && n >= 4)) put("other", l.rest);
   }
-  return out;
+  // Dezelfde labelnaam twee keer (logo verlezen "Girapevine", in de tekst "Grapevine"): één keer.
+  // De latere (uit de lopende tekst) is meestal goed gespeld; die houden we.
+  return out.filter((c, i) => c.field !== "label" || !out.some((d, j) => j > i && d.field === "label" && likeness(c.value, d.value) >= 0.8));
 }
 
 /** Een ringregel die code en perserij samen bevat ("CDEPC-463390 12 B9 MASTERED BY DADC
@@ -440,7 +505,7 @@ function renderRead(k = readShown) {
     const v = mb.f[field] || [];
     if (!v.length) return `<td></td>`;
     let h = v.map(esc).join("<br>");
-    if (mb.conflict[field]) h += `<br><span class="err">wijkt af van wat op de cd staat</span>`;
+    if (mb.conflict[field]) h += `<br><span class="err">${esc(mb.conflict[field])}</span>`;
     if (mb.diff[field]) h += `<br><span class="muted">andere MB-uitgave(n) met deze disc-ID: ${mb.diff[field].map(esc).join("; ")}</span>`;
     return `<td class="mono mb-col">${h}</td>`;
   };

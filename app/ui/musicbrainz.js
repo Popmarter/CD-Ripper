@@ -111,12 +111,15 @@ async function mbAfterRip(done) {
 
 // --- Kolom MusicBrainz op het scherm Gelezen ---
 
+const mbBare = (n) => String(n || "").toLowerCase().replace(/\s+(records|recordings|music|label|ltd)$/, "");
 const mbKey = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 /** Kiest de MB-uitgave die het meest overeenkomt met wat van de cd zelf gelezen is (scan en rip). */
 function mbBest(m, info) {
   const own = (f) => info.rows.filter((r) => r.field === f && (r.how === "scanner" || r.how === "rip")).map((r) => r.value);
   const catnos = own("catno").map(mbKey), barcodes = own("barcode").map((v) => v.replace(/\D/g, "").replace(/^0/, ""));
+  // Labelnamen: ook uit de vrije tekst (copyright, logo's), want daar staat het label vaak.
+  const allText = info.rows.filter((r) => r.how === "scanner" || r.how === "rip").map((r) => r.value).join(" | ").toLowerCase();
   const labels = own("label").map((v) => v.toLowerCase());
   const made = own("made_in").join(" ").toUpperCase();
   const scored = m.releases.map((r) => {
@@ -124,7 +127,8 @@ function mbBest(m, info) {
     const why = [];
     if (r.barcode && barcodes.includes(r.barcode.replace(/^0/, ""))) { pts += 3; why.push("barcode"); }
     if (r.labels.some((l) => l.catno && catnos.some((c) => c && (c === mbKey(l.catno) || dgSim(c, l.catno) >= 0.85)))) { pts += 2; why.push("catalogusnummer"); }
-    if (r.labels.some((l) => l.name && labels.some((x) => x.includes(l.name.toLowerCase()) || l.name.toLowerCase().includes(x)))) { pts += 1; why.push("label"); }
+    const labHit = r.labels.some((l) => l.name && (labels.some((x) => x.includes(mbBare(l.name)) || l.name.toLowerCase().includes(x)) || allText.includes(mbBare(l.name))));
+    if (labHit) { pts += 2; why.push("label"); }
     const eu = /AUSTRIA|GERMANY|HOLLAND|NETHERLANDS|\bUK\b|ENGLAND|FRANCE|ITALY|SPAIN|BELGIUM|SWEDEN|E\.?U\b/;
     if (r.country && made && ((DG_MADE_IN_REV[r.country] && made.includes(DG_MADE_IN_REV[r.country])) || (r.country === "XE" && eu.test(made)))) { pts += 1; why.push("land"); }
     return { r, pts, why };
@@ -178,11 +182,27 @@ function mbColumn(k, info) {
   // Waar MB iets anders zegt dan de cd zelf (scan of rip).
   const conflict = {};
   const own = (fld) => info.rows.filter((r) => r.field === fld && (r.how === "scanner" || r.how === "rip")).map((r) => r.value);
+  const allText = info.rows.filter((r) => r.how === "scanner" || r.how === "rip").map((r) => r.value).join(" | ");
+  const digits = allText.replace(/\D/g, "");
   for (const fld of ["catno", "barcode"]) {
     const o = own(fld), v = f[fld] || [];
-    if (o.length && v.length && !o.some((a) => v.some((b) => dgSim(a, b) >= 0.85))) conflict[fld] = true;
+    if (o.length && v.length && !o.some((a) => v.some((b) => dgSim(a, b) >= 0.85))) conflict[fld] = `wijkt af van wat op de cd staat (${o.join(", ")})`;
+  }
+  // Label: staat de MB-labelnaam ergens op de cd? Alleen te beoordelen als de cd een label of LC liet zien.
+  const relLabels = best.r.labels.map((l) => l.name).filter(Boolean);
+  if ((own("label").length || own("label_code").length) && relLabels.length && !relLabels.some((n) => allText.toLowerCase().includes(mbBare(n))))
+    conflict.label = `staat niet op de cd${own("label").length ? ` (de cd zegt: ${own("label").join(", ")})` : ""}`;
+  // Land: "Made in …" of de afgeleide markt tegen het uitgavegebied van MB.
+  const made = info.rows.filter((r) => r.field === "made_in" || r.field === "market").map((r) => r.value.toUpperCase()).join(" ");
+  if (made && best.r.country && best.r.country !== "XW") {
+    const ok = best.r.country === "XE"
+      ? /AUSTRIA|GERMANY|HOLLAND|NETHERLANDS|\bUK\b|U\.K|ENGLAND|FRANCE|ITALY|SPAIN|BELGIUM|SWEDEN|EUROP|DUITSLAND|OOSTENRIJK|NEDERLAND|VERENIGD KONINKRIJK|FRANKRIJK/.test(made)
+      : made.includes(DG_MADE_IN_REV[best.r.country] || "#") || made.includes((MB_AREA[best.r.country] || "#").toUpperCase()) || (best.r.country === "GB" && /U\.K|ENGLAND/.test(made));
+    if (!ok) conflict.market = "wijkt af van het land op de cd";
   }
   let head = `MusicBrainz: <a class="link" data-mb="${esc(best.r.url)}">${esc(best.r.artist)} – ${esc(best.r.title)}</a>`;
+  const bad = Object.keys(conflict).filter((k) => ["label", "catno", "barcode", "market"].includes(k));
+  if (bad.length) head += ` <span class="err">– let op: ${bad.map((k) => ({ label: "label", catno: "catalogusnummer", barcode: "barcode", market: "land" })[k]).join(", ")} van deze MusicBrainz-uitgave ${bad.length > 1 ? "kloppen" : "klopt"} niet met de cd. Mogelijk kent MusicBrainz alleen een andere uitgave met dezelfde disc-ID.</span>`;
   if (best.total > 1) {
     head += best.why.length ? ` – gekozen uit ${best.total} uitgaven op ${best.why.join(", ")}` : ` – gekozen uit ${best.total} uitgaven, maar niets van de scans past bij een ervan`;
     if (best.tied > 1) head += `. <span class="err">${best.tied} uitgaven passen even goed; welke het is, is onduidelijk.</span>`;

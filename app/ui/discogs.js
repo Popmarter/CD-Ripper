@@ -47,7 +47,10 @@ function dgEvidence(info) {
     const land = v.split(" (")[0];
     if (DG_COUNTRY[land]) countries.add(DG_COUNTRY[land]);
   }
-  const tracks = vals("tracks").length;
+  const trackRows = vals("tracks", true);
+  const tracks = trackRows.length;
+  // Tracktitels zonder nummer en tijd ("3. AND THE BAND PLAYED WALTZING MATILDA 5:49").
+  const trackTitles = trackRows.map((v) => v.replace(/^\s*\d{1,2}\s*[.)]\s*/, "").replace(/\s*\d{1,2}[:.]\d{2}\s*$/, "").trim()).filter((v) => dgNorm(v).length >= 4);
   return {
     artist: vals("artist", true)[0] || "",
     title: vals("title", true)[0] || "",
@@ -62,6 +65,7 @@ function dgEvidence(info) {
     plantNames: [...new Set(dgPlantsIn([...vals("plant"), ...vals("other", true), ...vals("matrix", true), ...vals("plant_name")].join(" | ")))],
     countries: [...countries],
     tracks,
+    trackTitles,
   };
 }
 
@@ -128,6 +132,13 @@ function dgScore(rel, ev) {
   if (ev.artist) field(1, (rel.artists_sort || "").toLowerCase().includes(ev.artist.toLowerCase().slice(0, 12)) || dgSim(ev.artist, rel.artists_sort) >= 0.7 ? 1 : 0, "artiest");
   if (ev.title) field(1, dgSim(ev.title, rel.title) >= 0.7 || (rel.title || "").toLowerCase().includes(ev.title.toLowerCase()) ? 1 : 0, "titel");
   if (ev.tracks && rel.tracklist) field(0.5, rel.tracklist.filter((t) => t.type_ === "track").length === ev.tracks ? 1 : 0, "aantal tracks");
+  // Tracktitels van het label tegen de tracklijst op Discogs.
+  if (ev.trackTitles.length && rel.tracklist && rel.tracklist.length) {
+    const relT = rel.tracklist.map((t) => t.title || "");
+    const hit = ev.trackTitles.filter((a) => relT.some((b) => dgSim(a, b) >= 0.8)).length;
+    const frac = hit / ev.trackTitles.length;
+    field(2, frac >= 0.8 ? 1 : frac >= 0.5 ? 0.5 : 0, `${hit} van ${ev.trackTitles.length} tracktitels`);
+  }
 
   // 2. Ringtekst tegen identifiers, Notes en Companies.
   const relMatrix = idv(/matrix|runout/i);
@@ -162,7 +173,14 @@ async function searchDiscogs(info, progress) {
   for (const c of ev.catnos) queries.push(["catalogusnummer", { catno: c, label: ev.labels[0] || "" }], ["catalogusnummer", { catno: c }]);
   for (const m of ev.matrix.slice(0, 3)) queries.push(["matrix", { barcode: m }]);
   if (ev.artist && ev.title) queries.push(["artiest en titel", { artist: ev.artist, release_title: ev.title }]);
-  if (!queries.length) throw new Error("Er staat te weinig in de tabel om mee te zoeken (geen barcode, catalogusnummer, matrix of artiest en titel).");
+  // Zonder harde codes: zoeken op tracktitels (langste eerst), met het label erbij als dat er is.
+  const tt = [...ev.trackTitles].sort((a, b) => b.length - a.length).slice(0, 3);
+  for (const t of tt) {
+    for (const lab of ev.labels.slice(0, 2)) queries.push(["tracktitel en label", { track: t, label: lab }]);
+    queries.push(["tracktitel", { track: t, ...(ev.artist ? { artist: ev.artist } : {}) }]);
+  }
+  if (ev.lcs.length && ev.labels.length) queries.push(["label en labelcode", { q: `LC ${ev.lcs[0]}`, label: ev.labels[0] }]);
+  if (!queries.length) throw new Error("Er staat te weinig in de tabel om mee te zoeken (geen barcode, catalogusnummer, matrix, artiest en titel of tracktitels).");
 
   const found = new Map();
   let qi = 0;
