@@ -191,24 +191,33 @@ class RingReader {
   }
   /** PaddleOCR (gewone tekstherkenning, verzint niets) op elke regel, gewoon en 180°
    *  gedraaid. Telt als aparte, onafhankelijke lezing. */
-  async paddle(set, side, mirror) {
+  /** PaddleOCR (gewone tekstherkenning, verzint niets) op elke regel, in alle vier de
+   *  standen: gewoon, op zijn kop, gespiegeld (speelkant: de tekst staat vanaf die kant
+   *  in spiegelschrift) en gespiegeld op zijn kop. Per regel telt de stand met de hoogste
+   *  zekerheid; die is een aparte, onafhankelijke lezing. */
+  async paddle(set, side) {
     let n = 0;
     for (const [i, l] of set.each.slice(0, 10).entries()) {
-      for (const img of mirror ? [l.mirrored] : [l.plain, l.turned]) {
-        let res;
-        try {
-          res = await Paddle.read(img);
-        } catch (e) {
-          this.failed.push(`PaddleOCR: ${e.message || e}`);
-          return n;
+      let best = null;
+      try {
+        const views = [[l.plain, false], [l.turned, false], [l.mirrored, true], [await flipV(l.plain), true]];
+        for (const [img, mirror] of views) {
+          const res = await Paddle.read(img);
+          const text = res.text.replace(/\s+/g, " ").trim();
+          if (norm(text).length < 4 || looksInvented(text)) continue;
+          if (!best || res.conf > best.conf) best = { text, conf: res.conf, mirror };
         }
-        const text = res.text.replace(/\s+/g, " ").trim();
-        if (res.conf >= 0.5 && norm(text).length >= 4 && !looksInvented(text)) this.pool.push({ text, from: `${side}, PaddleOCR ${Math.round(res.conf * 100)}%` });
-        if (res.conf < 0.8 || norm(text).length < 4 || looksInvented(text) || /[^\x20-\x7E]/.test(text)) continue;
-        const type = /IFPI\s*L/i.test(text) ? "mastering_sid" : /IFPI/i.test(text) ? "mould_sid" : /^LC\s*\d/i.test(text) ? "label_code" : /\d/.test(text) ? "matrix" : "other";
-        this.reads.push({ type, text, mirror, who: this.who++, side: `${side} (PaddleOCR)`, line: `${set.tag}${i}`, engine: "paddle" });
-        n++;
+      } catch (e) {
+        this.failed.push(`PaddleOCR: ${e.message || e}`);
+        return n;
       }
+      if (!best || best.conf < 0.5) continue;
+      const { text, conf, mirror } = best;
+      this.pool.push({ text, from: `${side}${mirror ? " gespiegeld" : ""}, PaddleOCR ${Math.round(conf * 100)}%` });
+      if (conf < 0.8 || /[^\x20-\x7E]/.test(text)) continue;
+      const type = /IFPI\s*L/i.test(text) ? "mastering_sid" : /IFPI/i.test(text) ? "mould_sid" : /^LC\s*\d/i.test(text) ? "label_code" : /\d/.test(text) ? "matrix" : "other";
+      this.reads.push({ type, text, mirror, who: this.who++, side: `${side} (PaddleOCR)`, line: `${set.tag}${i}`, engine: "paddle" });
+      n++;
     }
     return n;
   }
@@ -216,6 +225,18 @@ class RingReader {
     const mine = this.reads.filter((r) => r.side === side);
     log(`${side}: ${mine.length} lezing(en)${mine.length ? ": " + [...new Set(mine.map((r) => r.text))].slice(0, 6).join(" | ") : ""}${this.failed.length ? `; ${this.failed.length} stuk(ken) mislukt (${this.failed[0]})` : ""}.`);
   }
+}
+
+/** Beeld verticaal spiegelen (= gespiegeld én op zijn kop). */
+async function flipV(b64) {
+  const im = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + b64)).blob());
+  const c = document.createElement("canvas");
+  c.width = im.width; c.height = im.height;
+  const x = c.getContext("2d");
+  x.translate(0, c.height); x.scale(1, -1);
+  x.drawImage(im, 0, 0);
+  im.close();
+  return c.toDataURL("image/jpeg", 0.92).split(",")[1];
 }
 
 /** Lezingen samenvoegen. Een tekst is bevestigd als minstens twee verschillende
@@ -568,7 +589,7 @@ function candidateWhy(x) {
     if (f.sim >= 0.999) out.push(`✓ ${esc(f.name)} ${esc(f.value)}`);
     else if (f.sim >= 0.6 && f.seen) {
       const d = diffMarks(f.seen, f.value);
-      out.push(`≈ ${esc(f.name)}: scan <code>${marked(f.seen, d.a)}</code> ↔ Discogs <code>${marked(f.value, d.b)}</code>`);
+      out.push(`≈ ${esc(f.name)}: scan <code>${marked(f.seen, d.a)}</code> ↔ Discogs <code>${marked(f.value, d.b)}</code>${f.factNear ? " (de scan is zeker gelezen: ander stempel)" : ""}`);
     } else if (["matrix", "catno", "title"].includes(f.kind)) out.push(`<span class="muted">– ${esc(f.name)} ${esc(f.value)} niet teruggevonden</span>`);
   }
   if (x.ripHint) out.push(`💿 ${esc(x.ripHint)}`);
@@ -613,7 +634,7 @@ function renderCd(k = cdShown) {
   else if (sureCodes.some((c) => c.type === "matrix")) rows.push(factRow("Periode", "mogelijk vóór ± 1995 (geen IFPI-code gelezen)", "twijfel", "IFPI-codes bestaan sinds 1994"));
   if (best) {
     const rel = best.rel;
-    rows.push(factRow("Uitgave", `${relLabel(rel)}, ${rel.country || "?"} ${rel.released || rel.year || ""}`, info.certainty === "vrijwel zeker" ? "waarschijnlijk" : "twijfel", `Discogs ${rel.id}: ${info.certainty || "?"}, ${best.score}% van de gegevens teruggevonden, ${(info.margin || 0).toFixed(1)} punt voor op nr. 2`));
+    rows.push(factRow("Uitgave", `${relLabel(rel)}, ${rel.country || "?"} ${rel.released || rel.year || ""}`, info.certainty === "vrijwel zeker" || info.certainty === "waarschijnlijk" ? info.certainty : "twijfel", `Discogs ${rel.id}: ${info.certainty || "?"}, ${best.score}% van de gegevens teruggevonden, ${(info.margin || 0).toFixed(1)} punt voor op nr. 2`));
   }
   if (hintRows.length) rows.push(`<tr><td colspan="4" class="muted" style="padding-top:10px"><b>Aanwijzingen</b>: niet helemaal goed gelezen. Bewijzen niets over de cd, maar helpen kiezen tussen de versies op Discogs (sluiten nooit iets uit).</td></tr>`, ...hintRows);
   $("cd-facts").innerHTML = rows.join("") || `<tr><td colspan="4" class="muted">Nog geen gegevens.</td></tr>`;
@@ -707,18 +728,15 @@ async function identifyDisc(k) {
   const hasMatrix = () => hasMatrixIn(info.codes);
   try {
     // 1. PaddleOCR (snel, verzint niets) op de rechtgezette regels van de speelkant, op
-    //    twee schalen; niets gevonden, dan ook gespiegeld (PDO).
+    //    twee schalen, in alle standen (ook gespiegeld).
     cdSteps.step("paddle");
     let a, b, mirrorWorks = false;
     try {
       [a, b] = await ringLines(sp.play, [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }]);
       a.tag = "a"; b.tag = "b";
       log(`Speelkant: ${a.lines} tekstregel(s) gevonden in de ring.`);
-      let p = (await rr.paddle(a, "speelkant", false)) + (await rr.paddle(b, "speelkant", false));
-      if (!p) {
-        p = (await rr.paddle(a, "speelkant", true)) + (await rr.paddle(b, "speelkant", true));
-        mirrorWorks = p > 0;
-      }
+      const p = (await rr.paddle(a, "speelkant")) + (await rr.paddle(b, "speelkant"));
+      mirrorWorks = rr.reads.some((r) => r.mirror);
       log(`PaddleOCR: ${p} lezing(en) op de speelkant${p ? ": " + [...new Set(rr.reads.map((r) => r.text))].slice(0, 5).join(" | ") : ""}.`);
     } catch (e) {
       log(`PaddleOCR werkte niet: ${e.message || e}`);
@@ -771,8 +789,8 @@ async function identifyDisc(k) {
           cdSteps.step("ring1");
           const [l, l2] = await ringLines(sp.label, [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }]);
           l.tag = "l"; l2.tag = "m";
-          await rr.paddle(l, "labelkant (ring)", false).catch(() => 0);
-          await rr.paddle(l2, "labelkant (ring)", false).catch(() => 0);
+          await rr.paddle(l, "labelkant (ring)").catch(() => 0);
+          await rr.paddle(l2, "labelkant (ring)").catch(() => 0);
           // Het leesmodel leest de ring niet meer: te traag voor wat het toevoegt.
         } catch (_) { /* alleen ter bevestiging */ }
         info.codes = confirmCodes(rr.reads);

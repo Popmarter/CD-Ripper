@@ -385,6 +385,14 @@ function matchRelease(release, ev) {
     return [...new Set([clean, core, code].filter((x) => norm(x).length >= 5))];
   });
   field("matrix", "Matrix / runout", matrixVals, ring);
+  // A matrix code that is a fact (read the same twice) and is not exactly this release's
+  // value: one character off is then another stamper / pressing ("12 B9" vs "12 B1"),
+  // not a misread. Such a near hit counts for little.
+  const mf = fields[fields.length - 1];
+  if (mf && mf.kind === "matrix" && !mf.absent && mf.sim < 0.999 && fact("matrix").some((c) => norm(c.text).length >= 8)) {
+    const exact = fact("matrix").some((c) => matrixVals.some((v) => approxFind(v, c.text).sim >= 0.999));
+    if (!exact && mf.credit > 0.3) { points -= mf.w * (mf.credit - 0.3); mf.credit = 0.3; mf.factNear = true; }
+  }
   for (const c of fact("matrix")) {
     if (norm(c.text).length < 8 || !matrixVals.length) continue;
     const r = Math.max(...matrixVals.map((v) => Math.max(approxFind(c.text, v).sim, approxFind(v, c.text).sim)));
