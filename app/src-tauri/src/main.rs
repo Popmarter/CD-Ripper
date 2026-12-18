@@ -630,6 +630,76 @@ struct ScanDisc {
     label2: Option<PathBuf>,
     /// Het inlaykaartje (achterkant van het doosje), één scan.
     inlay: Option<PathBuf>,
+    /// Per scan (play, label, play2, label2, inlay): maat, resolutie en tijd.
+    info: std::collections::BTreeMap<String, FileInfo>,
+    /// De map Artwork (rechtgezette, bijgesneden afbeeldingen) en wat daar al staat.
+    artwork_dir: PathBuf,
+    artwork: Vec<String>,
+    /// Aantekeningen van de app per scan (bron, bestandsnaam, wat erop lag), Scans/scans.json.
+    notes: serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct FileInfo {
+    w: u32,
+    h: u32,
+    dpi: u32,
+    bytes: u64,
+    time: String,
+}
+
+/// Maat en resolutie uit de kop van een PNG (IHDR, pHYs) of JPEG (JFIF, SOF).
+fn file_info(path: &Path) -> Option<FileInfo> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path).ok()?;
+    let time = meta
+        .modified()
+        .ok()
+        .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%d-%m-%Y %H:%M").to_string())
+        .unwrap_or_default();
+    let mut head = vec![0u8; 256 * 1024];
+    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+    let b = &head[..n];
+    let be32 = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let be16 = |i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as u32;
+    let (mut w, mut h, mut dpi) = (0, 0, 0);
+    if b.starts_with(b"\x89PNG") && b.len() > 33 {
+        w = be32(16);
+        h = be32(20);
+        let mut i = 8;
+        while i + 12 <= b.len() {
+            let len = be32(i) as usize;
+            if &b[i + 4..i + 8] == b"pHYs" && i + 17 <= b.len() && b[i + 16] == 1 {
+                dpi = (be32(i + 8) as f64 * 0.0254).round() as u32;
+            }
+            if &b[i + 4..i + 8] == b"IDAT" {
+                break;
+            }
+            i += 12 + len;
+        }
+    } else if b.starts_with(&[0xFF, 0xD8]) {
+        let mut i = 2;
+        while i + 9 < b.len() && b[i] == 0xFF {
+            let m = b[i + 1];
+            let len = be16(i + 2) as usize;
+            if m == 0xE0 && &b[i + 4..i + 9] == b"JFIF\0" && i + 16 < b.len() {
+                let unit = b[i + 11];
+                let x = be16(i + 12);
+                dpi = if unit == 1 { x } else if unit == 2 { (x as f64 * 2.54).round() as u32 } else { 0 };
+            }
+            if (0xC0..=0xCF).contains(&m) && m != 0xC4 && m != 0xC8 && m != 0xCC && i + 9 < b.len() {
+                h = be16(i + 5);
+                w = be16(i + 7);
+                break;
+            }
+            i += 2 + len;
+        }
+    }
+    Some(FileInfo { w, h, dpi, bytes: meta.len(), time })
+}
+
+fn artwork_dir(d: &RippedDisc) -> PathBuf {
+    d.image_dir.join("Artwork")
 }
 
 #[derive(Serialize)]
@@ -653,6 +723,22 @@ fn scan_project(state: State<'_, AppState>) -> Option<ScanProject> {
             let dir = scans_dir(d);
             // Eén bestand per kant: PNG (vanaf 0.9.8), oudere scans nog JPEG.
             let file = |n: &str| ["png", "jpg"].iter().map(|e| dir.join(format!("{n}.{e}"))).find(|f| f.is_file());
+            let mut info = std::collections::BTreeMap::new();
+            for (k, n) in [("play", "speelkant"), ("label", "labelkant"), ("play2", "speelkant-2"), ("label2", "labelkant-2"), ("inlay", "inlay")] {
+                if let Some(i) = file(n).and_then(|f| file_info(&f)) {
+                    info.insert(k.to_string(), i);
+                }
+            }
+            let art = artwork_dir(d);
+            let artwork = ["labelkant", "speelkant", "inlay"]
+                .iter()
+                .filter(|n| art.join(format!("{n}.png")).is_file())
+                .map(|n| n.to_string())
+                .collect();
+            let notes = std::fs::read_to_string(dir.join("scans.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(serde_json::Value::Null);
             ScanDisc {
                 disc: i as u32 + 1,
                 image_dir: d.image_dir.clone(),
@@ -661,6 +747,10 @@ fn scan_project(state: State<'_, AppState>) -> Option<ScanProject> {
                 play2: file("speelkant-2"),
                 label2: file("labelkant-2"),
                 inlay: file("inlay"),
+                info,
+                artwork_dir: art,
+                artwork,
+                notes,
             }
         })
         .collect();
@@ -809,6 +899,39 @@ async fn scan_write(state: State<'_, AppState>, request: tauri::ipc::Request<'_>
     Ok(out.display().to_string())
 }
 
+/// Slaat een bewerkte afbeelding (PNG-bytes als ruwe body) op in de map Artwork van de cd:
+/// kop x-disc (nummer) en x-name (labelkant, speelkant of inlay).
+#[tauri::command]
+async fn art_write(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Res<String> {
+    let h = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let disc: u32 = h("x-disc").and_then(|v| v.parse().ok()).ok_or("cd ontbreekt")?;
+    let name = h("x-name").ok_or("naam ontbreekt")?;
+    if !["labelkant", "speelkant", "inlay"].contains(&name.as_str()) {
+        return Err("onbekende naam".into());
+    }
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("geen afbeelding".into()) };
+    if !bytes.starts_with(b"\x89PNG") {
+        return Err("geen PNG".into());
+    }
+    let d = project_disc(&state, disc)?;
+    let dir = artwork_dir(&d);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let out = dir.join(format!("{name}.png"));
+    let tmp = dir.join(format!(".{name}.png.tmp"));
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
+    Ok(out.display().to_string())
+}
+
+/// Bewaart de aantekeningen van de app over de scans van cd `disc` (Scans/scans.json).
+#[tauri::command]
+async fn scan_note(state: State<'_, AppState>, disc: u32, notes: serde_json::Value) -> Res<()> {
+    let d = project_disc(&state, disc)?;
+    let dir = scans_dir(&d);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("scans.json"), serde_json::to_vec_pretty(&notes).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
 fn urlencoding_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -926,6 +1049,8 @@ fn main() {
             scan_import,
             scan_read,
             scan_assign,
+            art_write,
+            scan_note,
             scan_write
         ])
         .run(tauri::generate_context!())

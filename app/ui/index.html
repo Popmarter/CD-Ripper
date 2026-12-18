@@ -83,18 +83,22 @@
     <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
       <legend>Scans</legend>
       <div class="row" style="align-items:flex-start;gap:12px;flex:1;min-height:0">
-        <div class="list" style="width:260px;align-self:stretch">
-          <table>
-            <thead><tr><th>Cd</th><th>Speelkant</th><th>Labelkant</th><th>Inlay</th></tr></thead>
-            <tbody id="scan-discs"></tbody>
-          </table>
+        <div class="col grow" style="align-self:stretch;min-width:0;gap:4px">
+          <div id="scan-info" class="scan-info"></div>
+          <div class="list grow" style="min-height:0">
+            <table>
+              <thead><tr><th>Scan</th><th>Status</th><th>Bron</th><th>Resolutie</th><th>Pixels</th><th>Maat (mm)</th><th>Tijd</th><th>Op de scan</th><th>Artwork</th></tr></thead>
+              <tbody id="scan-discs"></tbody>
+            </table>
+          </div>
         </div>
         <figure class="scan-fig"><figcaption id="cap-a">Speelkant</figcaption><canvas id="prev-a" width="300" height="300"></canvas></figure>
         <figure class="scan-fig"><figcaption id="cap-b">Labelkant</figcaption><canvas id="prev-b" width="300" height="300"></canvas></figure>
       </div>
       <p class="muted">Eén cd per keer, waar je wilt op de glasplaat; de app zoekt hem zelf. Per cd 5 scans: 2× de labelkant
-        (tussendoor rondgedraaid), 2× de speelkant, dan het inlaykaartje. Met Bestand… kun je ook tot 5 bestanden tegelijk kiezen;
-        de app herkent zelf welke kant welke is.</p>
+        (tussendoor rondgedraaid), 2× de speelkant, dan het inlaykaartje (de hele glasplaat wordt gescand). Met Bestand… kun je ook
+        1 tot 5 bestanden tegelijk kiezen (Ctrl-klik); de app herkent zelf welke kant welke is. Rechtgezette, bijgesneden afbeeldingen
+        komen in de map Artwork naast de rip.</p>
     </fieldset>
   </div>
 
@@ -254,6 +258,7 @@
   <script src="knowledge.js"></script>
   <script src="derive.js"></script>
   <script src="readpage.js"></script>
+  <script src="artwork.js"></script>
   <script src="discogs.js"></script>
   <script src="musicbrainz.js"></script>
   <script src="kandidaten.js"></script>

@@ -152,6 +152,11 @@ a.link { color: #0066cc; text-decoration: underline; cursor: pointer; }
 .scan-fig figcaption { font-weight: bold; }
 .scan-fig canvas { width: 300px; height: 300px; background: #222; border: 1px solid #a0a0a0; }
 #scan-discs tr { cursor: default; }
+#scan-discs tr.grp td { font-weight: bold; background: #e8e8e8; }
+#scan-discs tr.now td { background: #fff3c4; }
+#scan-discs td.ok { color: #1a7f1a; }
+.scan-info { font-size: 12px; line-height: 1.5; }
+.scan-info b { display: inline-block; min-width: 70px; }
 
 /* Cd-pagina: lange waarden mogen afbreken, knoppen breder. */
 #page-cd .list td { white-space: normal; vertical-align: top; }

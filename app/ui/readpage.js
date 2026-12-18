@@ -378,7 +378,9 @@ function joinRing(pieces) {
       if (gap > gapMax) { gapMax = gap; gapAt = (i + 1) % items.length; }
     }
     const ordered = [...items.slice(gapAt), ...items.slice(0, gapAt)];
-    out.push({ text: ordered.map((p) => p.text).join(" "), conf: Math.min(...ordered.map((p) => p.conf)), r: g.r, pieces: ordered.map((p) => p.text), imgs: ordered.map((p) => p.img).filter(Boolean),
+    // Het midden van de regel rond de ring (graden), voor het rechtzetten van de speelkant.
+    const sx = ordered.reduce((a, p) => a + Math.sin((mid(p) * Math.PI) / 180) * key(p.text).length, 0), sy = ordered.reduce((a, p) => a + Math.cos((mid(p) * Math.PI) / 180) * key(p.text).length, 0);
+    out.push({ text: ordered.map((p) => p.text).join(" "), conf: Math.min(...ordered.map((p) => p.conf)), r: g.r, mid: ((Math.atan2(sx, sy) * 180) / Math.PI + 360) % 360, pieces: ordered.map((p) => p.text), imgs: ordered.map((p) => p.img).filter(Boolean),
       check: { text: ordered.map((p) => (p.check ? p.check.text : "")).join(" "), same: ordered.every((p) => p.check && p.check.same) },
       // Bevestigd als elk stuk bevestigd is (op welke manier dan ook).
       via: ordered.every((p) => p.via && p.via.length) ? [...new Set(ordered.flatMap((p) => p.via))] : [] });
@@ -838,7 +840,12 @@ async function readScans(k) {
         ring.push({ text: part, conf: r.conf, side, pieces: parts.length === 1 ? r.pieces : null, ok: via.length > 0, via, v4: r.check ? r.check.text : "" });
       }
     };
-    for (const r of await readRing(sp.play, sp.play2, turnNote("Speelkant"))) { keepImgs(r, "speelkant"); pushRing(r, "speelkant (binnenring)"); }
+    let playMid = null; // waar de matrixregel op de speelkant staat (graden), voor de Artwork
+    for (const r of await readRing(sp.play, sp.play2, turnNote("Speelkant"))) {
+      keepImgs(r, "speelkant"); pushRing(r, "speelkant (binnenring)");
+      const m = r.mid != null ? r.mid : r.deg != null ? (r.deg + (r.span || 0) / 2) % 360 : null;
+      if (m != null && classifyRing(r.text) === "matrix" && (playMid == null || key(r.text).length > playMid.n)) playMid = { deg: m, n: key(r.text).length };
+    }
     readSteps.step("ring");
     // Door het label heen: de rasterpuntjes van de labeldruk eerst wegvagen.
     for (const r of await readRing(sp.label, sp.label2, turnNote("Labelkant"), { blurMm: 0.045 })) { keepImgs(r, "labelkant"); pushRing(r, "labelkant (binnenring)"); }
@@ -856,6 +863,15 @@ async function readScans(k) {
     // Losse brokjes van de randtekst die eerder op het label gelezen waren ("ASTRA", "OMPAC"):
     // nu de hele regel er staat, weg ermee.
     info.rows = info.rows.filter((x) => !(x.field === "other" && x.sides.includes("labelkant") && rim.some((r) => key(r.text).includes(key(x.value)) || likeness(r.text, x.value) >= 0.6)));
+    // Artwork: beide kanten rechtgezet, buiten de cd wit, bijgesneden met 3 pixels rand. Het
+    // label staat al recht; de speelkant zo gedraaid dat de matrixregel bovenaan staat.
+    try {
+      await discArtwork(k, sp.label, "labelkant", 0);
+      await discArtwork(k, sp.play, "speelkant", playMid ? -playMid.deg : 0);
+      log(`Artwork opgeslagen: labelkant en speelkant (${playMid ? `matrixregel bovenaan, ${Math.round(playMid.deg)}° teruggedraaid` : "speelkant niet gedraaid: geen matrixregel gevonden"}).`);
+    } catch (e) {
+      log(`Artwork van de cd opslaan lukte niet: ${e.message || e}`);
+    }
     // Het inlaykaartje: apart gehouden (bron "inlay"), want het telt pas bij de laatste controle.
     if (sp.inlay) {
       readSteps.step("inlay");
