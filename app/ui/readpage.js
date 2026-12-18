@@ -113,7 +113,43 @@ async function loadDisc(path) {
   const { bytes, bmp } = await loadScan(path);
   const fileDpi = readDpi(bytes);
   const pxPerMm = (fileDpi >= 150 ? fileDpi : settings.scan_dpi || 1200) / 25.4;
+  // Scan Binnenring: alleen het midden van de cd, geen hele schijf om te zoeken. Het midden
+  // precies bepalen op de rand van het middengat.
+  if (/binnenring-/i.test(String(path))) return { bmp, bytes, dpi: pxPerMm * 25.4, pxPerMm, ...hubCenter(bmp, pxPerMm), found: true };
   return { bmp, bytes, dpi: pxPerMm * 25.4, pxPerMm, ...singleDisc(bmp, pxPerMm) };
+}
+
+/** Het midden van een scan van alleen de binnenring: het punt waar de ringen van de cd
+ *  (straal 10–24 mm) het scherpst rond lopen. Eerst grof (±4 mm), dan fijn. */
+function hubCenter(bmp, pxPerMm) {
+  const q = 12 / pxPerMm, W = Math.round(bmp.width * q), H = Math.round(bmp.height * q), ppm = 12;
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const x = c.getContext("2d", { willReadFrequently: true });
+  x.imageSmoothingQuality = "high"; x.drawImage(bmp, 0, 0, W, H);
+  const d = x.getImageData(0, 0, W, H).data;
+  const g = (px, py) => { const X = Math.round(px), Y = Math.round(py); if (X < 0 || Y < 0 || X >= W || Y >= H) return 0; const i = 4 * (Y * W + X); return d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11; };
+  // Hoe scherp de ringen rond dit punt zijn: het gemiddelde over alle hoeken per straal
+  // (10–24 mm) wisselt sterk als het midden klopt, en vervaagt als het ernaast ligt.
+  const score = (cx, cy) => {
+    const prof = [];
+    for (let r = 10; r <= 24; r += 0.1) {
+      let sum = 0;
+      for (let k = 0; k < 120; k++) { const a = (k * Math.PI) / 60; sum += g(cx + Math.cos(a) * r * ppm, cy + Math.sin(a) * r * ppm); }
+      prof.push(sum / 120);
+    }
+    let s = 0;
+    for (let i = 1; i < prof.length; i++) s += Math.abs(prof[i] - prof[i - 1]);
+    return s;
+  };
+  let best = { x: W / 2, y: H / 2, s: -1 };
+  for (const [span, step] of [[4, 0.25], [0.4, 0.05]]) {
+    const bx = best.x, by = best.y;
+    for (let dy = -span; dy <= span + 1e-9; dy += step) for (let dx = -span; dx <= span + 1e-9; dx += step) {
+      const s = score(bx + dx * ppm, by + dy * ppm);
+      if (s > best.s) best = { x: bx + dx * ppm, y: by + dy * ppm, s };
+    }
+  }
+  return { x: best.x / q, y: best.y / q };
 }
 
 async function flipV(b64) {
@@ -131,6 +167,30 @@ async function flipV(b64) {
  *  stand: 0 gewoon, 1 op zijn kop, 2 gespiegeld, 3 gespiegeld op zijn kop.
  *  bewerking: "" niets, "inv" omgekeerd (licht op donker), "contrast" sterk lokaal contrast,
  *  "edge" randfilter langs de letters (gegraveerde tekst), "up" 2× opgeschaald. */
+/** CLAHE (lokaal contrast, begrensd): per vak van ongeveer de regelhoogte breed een eigen
+ *  histogram-egalisatie met afgetopte pieken, tussen de vakken vloeiend overgeblend. */
+function clahe(L, W, H, clip = 2.5) {
+  const tw = Math.max(16, H), nt = Math.max(1, Math.round(W / tw)), maps = [];
+  for (let t = 0; t < nt; t++) {
+    const x0 = Math.floor((t * W) / nt), x1 = Math.floor(((t + 1) * W) / nt);
+    const h = new Float32Array(256); let n = 0;
+    for (let y = 0; y < H; y++) for (let x = x0; x < x1; x++) { h[Math.max(0, Math.min(255, L[y * W + x] | 0))]++; n++; }
+    const lim = (clip * n) / 256; let ex = 0;
+    for (let i = 0; i < 256; i++) if (h[i] > lim) { ex += h[i] - lim; h[i] = lim; }
+    const m = new Float32Array(256); let acc = 0;
+    for (let i = 0; i < 256; i++) { acc += h[i] + ex / 256; m[i] = (acc / n) * 255; }
+    maps.push({ c: (x0 + x1) / 2, m });
+  }
+  const out = new Float32Array(W * H);
+  for (let x = 0; x < W; x++) {
+    let j = 0; while (j < maps.length - 1 && maps[j + 1].c < x) j++;
+    const a = maps[j], b = maps[Math.min(maps.length - 1, j + 1)];
+    const f = b === a ? 0 : Math.max(0, Math.min(1, (x - a.c) / (b.c - a.c)));
+    for (let y = 0; y < H; y++) { const v = Math.max(0, Math.min(255, L[y * W + x] | 0)); out[y * W + x] = a.m[v] * (1 - f) + b.m[v] * f; }
+  }
+  return out;
+}
+
 async function lineVariant(b64, o, fx) {
   const im = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + b64)).blob());
   const k = fx === "up" ? 2 : 1;
@@ -142,13 +202,14 @@ async function lineVariant(b64, o, fx) {
   else if (o === 3) { x.translate(0, c.height); x.scale(1, -1); }
   x.drawImage(im, 0, 0, c.width, c.height);
   im.close();
-  if (fx === "inv" || fx === "contrast" || fx === "edge") {
+  if (fx === "inv" || fx === "contrast" || fx === "edge" || fx === "clahe") {
     x.setTransform(1, 0, 0, 1, 0, 0);
     const d = x.getImageData(0, 0, c.width, c.height), p = d.data, W = c.width, H = c.height;
     const L = new Float32Array(W * H);
     for (let q = 0; q < W * H; q++) L[q] = 0.299 * p[q * 4] + 0.587 * p[q * 4 + 1] + 0.114 * p[q * 4 + 2];
     let out = L;
     if (fx === "inv") out = L.map((v) => 255 - v);
+    else if (fx === "clahe") out = clahe(L, W, H);
     else if (fx === "contrast") {
       // Per kolomvenster (±H) naar het volle bereik rekken: zwakke gravure wordt zichtbaar.
       out = new Float32Array(W * H);
@@ -234,7 +295,9 @@ async function readRingScan(path, withSig, opts = {}) {
   const d = await loadDisc(path);
   let sets, sig = null;
   try {
-    sets = [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }].map((o) => ringTextLines(d.bmp, d.pxPerMm, d.x, d.y, { ...o, blurMm: opts.blurMm }));
+    // Scan Binnenring (3200 dpi): de stroken op hogere resolutie uitrollen.
+    const hub = d.pxPerMm > 80;
+    sets = (hub ? [{ pxPerMm: 30, maxW: 2200 }, { pxPerMm: 40, maxW: 2800 }] : [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }]).map((o) => ringTextLines(d.bmp, d.pxPerMm, d.x, d.y, { ...o, blurMm: opts.blurMm }));
     if (withSig) sig = ringSignature(d);
   } finally {
     d.bmp.close();
@@ -255,7 +318,7 @@ async function readRingScan(path, withSig, opts = {}) {
     }
     if (!best || best.conf < 0.9) {
       const tries = best ? [best.o] : [0, 1, 2, 3];
-      for (const o of tries) for (const fx of ["contrast", "edge", "inv", "up"]) {
+      for (const o of tries) for (const fx of ["contrast", "edge", "inv", "up", "clahe"]) {
         const img = await lineVariant(plain, o, fx);
         const r = await Paddle.read(img);
         const text = latin(r.text);
@@ -420,6 +483,20 @@ function joinRing(pieces) {
       check: { text: ordered.map((p) => (p.check ? p.check.text : "")).join(" "), same: ordered.every((p) => p.check && p.check.same) },
       // Bevestigd als elk stuk bevestigd is (op welke manier dan ook).
       via: ordered.every((p) => p.via && p.via.length) ? [...new Set(ordered.flatMap((p) => p.via))] : [] });
+  }
+  // Een los "IFPI" met vlak ernaast op dezelfde straal een kort codestuk ("L002", "01M8"):
+  // samen één SID-code ("IFPI L002"). Bevestigd als beide stukken het zijn.
+  for (const a of out.filter((p) => key(p.text) === "IFPI" && p.r != null)) {
+    const near = (p) => p !== a && p.r != null && Math.abs(p.r - a.r) <= 0.8 && /^[A-Z0-9]{3,5}$/.test(key(p.text)) && /\d/.test(p.text) &&
+      (p.deg == null || a.deg == null || Math.min(Math.abs(p.deg - a.deg), 360 - Math.abs(p.deg - a.deg)) <= 40);
+    const b = out.find(near);
+    if (!b) continue;
+    out.splice(out.indexOf(b), 1);
+    a.text = `IFPI ${key(b.text)}`;
+    a.conf = Math.min(a.conf, b.conf);
+    a.imgs = [...(a.imgs || (a.img ? [a.img] : [])), ...(b.imgs || (b.img ? [b.img] : []))];
+    a.check = { text: `${a.check ? a.check.text : ""} ${b.check ? b.check.text : ""}`.trim(), same: !!(a.check && a.check.same && b.check && b.check.same) };
+    a.via = (a.via || []).length && (b.via || []).length ? [...new Set([...a.via, ...b.via])] : [];
   }
   return out;
 }
@@ -881,14 +958,17 @@ async function readScans(k) {
       }
     };
     let playMid = null; // waar de matrixregel op de speelkant staat (graden), voor de Artwork
-    for (const r of await readRing(sp.play, sp.play2, turnNote("Speelkant"))) {
+    const playRing = sp.hub_play || sp.play, playRing2 = sp.hub_play2 || (sp.hub_play ? null : sp.play2);
+    if (sp.hub_play) log("Speelkant: de binnenring wordt gelezen van de Scan Binnenring (hoge resolutie).");
+    for (const r of await readRing(playRing, playRing2, turnNote("Speelkant"))) {
       keepImgs(r, "speelkant"); pushRing(r, "speelkant (binnenring)");
       const m = r.mid != null ? r.mid : r.deg != null ? (r.deg + (r.span || 0) / 2) % 360 : null;
-      if (m != null && classifyRing(r.text) === "matrix" && (playMid == null || key(r.text).length > playMid.n)) playMid = { deg: m, n: key(r.text).length };
+      if (!sp.hub_play && m != null && classifyRing(r.text) === "matrix" && (playMid == null || key(r.text).length > playMid.n)) playMid = { deg: m, n: key(r.text).length };
     }
     readSteps.step("ring");
     // Door het label heen: de rasterpuntjes van de labeldruk eerst wegvagen.
-    for (const r of await readRing(sp.label, sp.label2, turnNote("Labelkant"), { blurMm: 0.045 })) { keepImgs(r, "labelkant"); pushRing(r, "labelkant (binnenring)"); }
+    if (sp.hub_label) log("Labelkant: de binnenring wordt gelezen van de Scan Binnenring (hoge resolutie).");
+    for (const r of await readRing(sp.hub_label || sp.label, sp.hub_label2 || (sp.hub_label ? null : sp.label2), turnNote("Labelkant"), { blurMm: 0.045 })) { keepImgs(r, "labelkant"); pushRing(r, "labelkant (binnenring)"); }
     for (const r of bestReadings(ring)) {
       // Uit welke stukken op de ring deze regel bestaat ("CDEPC-463390 + 12 + B9").
       const src = ring.find((x) => x.text === r.text && x.pieces && x.pieces.length > 1);

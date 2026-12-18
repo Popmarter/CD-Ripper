@@ -630,6 +630,11 @@ struct ScanDisc {
     label2: Option<PathBuf>,
     /// Het inlaykaartje (achterkant van het doosje), één scan.
     inlay: Option<PathBuf>,
+    /// Scan Binnenring: alleen het midden op hoge resolutie (per kant, met -2 gedraaid).
+    hub_play: Option<PathBuf>,
+    hub_play2: Option<PathBuf>,
+    hub_label: Option<PathBuf>,
+    hub_label2: Option<PathBuf>,
     /// Per scan (play, label, play2, label2, inlay): maat, resolutie en tijd.
     info: std::collections::BTreeMap<String, FileInfo>,
     /// De map Artwork (rechtgezette, bijgesneden afbeeldingen) en wat daar al staat.
@@ -724,7 +729,17 @@ fn scan_project(state: State<'_, AppState>) -> Option<ScanProject> {
             // Eén bestand per kant: PNG (vanaf 0.9.8), oudere scans nog JPEG.
             let file = |n: &str| ["png", "jpg"].iter().map(|e| dir.join(format!("{n}.{e}"))).find(|f| f.is_file());
             let mut info = std::collections::BTreeMap::new();
-            for (k, n) in [("play", "speelkant"), ("label", "labelkant"), ("play2", "speelkant-2"), ("label2", "labelkant-2"), ("inlay", "inlay")] {
+            for (k, n) in [
+                ("play", "speelkant"),
+                ("label", "labelkant"),
+                ("play2", "speelkant-2"),
+                ("label2", "labelkant-2"),
+                ("inlay", "inlay"),
+                ("hub_play", "binnenring-speelkant"),
+                ("hub_play2", "binnenring-speelkant-2"),
+                ("hub_label", "binnenring-labelkant"),
+                ("hub_label2", "binnenring-labelkant-2"),
+            ] {
                 if let Some(i) = file(n).and_then(|f| file_info(&f)) {
                     info.insert(k.to_string(), i);
                 }
@@ -747,6 +762,10 @@ fn scan_project(state: State<'_, AppState>) -> Option<ScanProject> {
                 play2: file("speelkant-2"),
                 label2: file("labelkant-2"),
                 inlay: file("inlay"),
+                hub_play: file("binnenring-speelkant"),
+                hub_play2: file("binnenring-speelkant-2"),
+                hub_label: file("binnenring-labelkant"),
+                hub_label2: file("binnenring-labelkant-2"),
                 info,
                 artwork_dir: art,
                 artwork,
@@ -794,7 +813,8 @@ async fn scan_now(
         (PREVIEW_DPI, None, scans_dir(&d).join("overzicht.jpg"))
     } else {
         // Een andere resolutie alleen lager dan ingesteld (de inlay: 600 dpi is genoeg).
-        (dpi.filter(|&v| (150..s.scan_dpi).contains(&v)).unwrap_or(s.scan_dpi), region, scans_dir(&d).join(scan_name()))
+        // Een gevraagde resolutie (de binnenring: 3200 dpi) geldt; anders die uit Instellingen.
+        (dpi.filter(|&v| (150..=6400).contains(&v)).unwrap_or(s.scan_dpi), region, scans_dir(&d).join(scan_name()))
     };
     tauri::async_runtime::spawn_blocking(move || scanner::scan(&s.scanner_id, dpi, region, &out, false))
         .await
@@ -815,7 +835,7 @@ async fn scan_import(state: State<'_, AppState>, disc: u32, source: String) -> R
     let out = scans_dir(&d).join(scan_name().replace(".png", &format!(".{ext}")));
     std::fs::create_dir_all(scans_dir(&d)).map_err(|e| e.to_string())?;
     std::fs::copy(&src, &out).map_err(|e| e.to_string())?;
-    Ok(scanner::ScanResult { path: out.display().to_string(), dpi: 0 })
+    Ok(scanner::ScanResult { path: out.display().to_string(), dpi: 0, wia: None })
 }
 
 /// Pad moet in de map Scans van een cd uit het project liggen.
@@ -841,6 +861,7 @@ async fn scan_read(state: State<'_, AppState>, path: String) -> Res<tauri::ipc::
 /// Legt vast welke scan de speelkant en welke de labelkant is
 /// (speelkant.png / labelkant.png in de map Scans van de cd; één bestand per kant).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn scan_assign(
     state: State<'_, AppState>,
     disc: u32,
@@ -848,6 +869,8 @@ async fn scan_assign(
     label: Option<String>,
     extra: Option<bool>,
     inlay: Option<String>,
+    hub: Option<String>,
+    hub_side: Option<String>,
 ) -> Res<()> {
     let d = project_disc(&state, disc)?;
     let dir = scans_dir(&d);
@@ -855,7 +878,14 @@ async fn scan_assign(
     let (np, nl) = if extra.unwrap_or(false) { ("speelkant-2", "labelkant-2") } else { ("speelkant", "labelkant") };
     // Eerst naar tijdelijke namen, zodat omwisselen ook werkt.
     let mut moves = Vec::new();
-    for (src, name) in [(play, np), (label, nl), (inlay, "inlay")] {
+    // Scan Binnenring: binnenring-speelkant / binnenring-labelkant (met extra: -2).
+    let hub_name = match (hub_side.as_deref(), extra.unwrap_or(false)) {
+        (Some("label"), false) => "binnenring-labelkant",
+        (Some("label"), true) => "binnenring-labelkant-2",
+        (_, false) => "binnenring-speelkant",
+        (_, true) => "binnenring-speelkant-2",
+    };
+    for (src, name) in [(play, np), (label, nl), (inlay, "inlay"), (hub, hub_name)] {
         let Some(src) = src else { continue };
         let src = PathBuf::from(src);
         check_scan_path(&state, &src)?;

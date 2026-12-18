@@ -502,10 +502,13 @@ function renderScan() {
   $("btn-scan-redo").disabled = !can || st === "none";
   $("btn-scan-stop").disabled = !scanBusy;
   $("btn-scan-noinlay").disabled = !can || st !== "inlay";
+  $("btn-scan-hub").disabled = !can;
   drawScanPreviews(cur, st);
 }
 
-const SLOTS = [["label", "Labelkant 1"], ["label2", "Labelkant 2"], ["play", "Speelkant 1"], ["play2", "Speelkant 2"], ["inlay", "Inlay"]];
+const SLOTS = [["label", "Labelkant 1"], ["label2", "Labelkant 2"], ["play", "Speelkant 1"], ["play2", "Speelkant 2"], ["inlay", "Inlay"],
+  ["hub_play", "Binnenring speelkant"], ["hub_play2", "Binnenring speelkant 2"], ["hub_label", "Binnenring labelkant"], ["hub_label2", "Binnenring labelkant 2"]];
+const HUB_SLOTS = new Set(["hub_play", "hub_play2", "hub_label", "hub_label2"]);
 
 /** De tabel Scans: alles van het scanproject dat nu loopt, per cd één rij per scan. */
 function renderScanTable(p, cur, st) {
@@ -517,7 +520,7 @@ function renderScanTable(p, cur, st) {
   const dirOf = (f) => String(f || "").replace(/[\\/][^\\/]*$/, "");
   const first = p.list[0];
   const album = rel ? `${rel.artist} – ${rel.title}` : String(first.image_dir).split(/[\\/]/).filter(Boolean).pop();
-  const scanned = p.list.reduce((a, d) => a + SLOTS.filter(([k]) => d[k]).length, 0);
+  const scanned = p.list.reduce((a, d) => a + SLOTS.slice(0, 5).filter(([k]) => d[k]).length, 0);
   info.innerHTML = `<div><b>Album</b>${esc(album)}${rel ? "" : " <span class=\"muted\">(mapnaam)</span>"}</div>` +
     `<div><b>Cd's</b>${p.discs} (${p.list.length} geript${p.ripped_all ? ", alles geript" : ""}) · ${scanned} van ${p.list.length * 5} scans binnen · scanresolutie ${settings.scan_dpi || 1200} dpi</div>` +
     `<div><b>Rip</b>${esc(first.image_dir)}</div>` +
@@ -535,10 +538,13 @@ function renderScanTable(p, cur, st) {
       const pending = i < 4 && !file && (firstScan[d.disc] || [])[i];
       const fi = (d.info && d.info[slot]) || null;
       const note = (d.notes && d.notes[slot]) || (pending ? scanSrc[pending.path] : null) || {};
+      if (HUB_SLOTS.has(slot) && !file) return; // Scan Binnenring is een losse, optionele actie
       let status = file ? "gescand" : pending ? "gescand (nog niet ingedeeld)" : "wacht";
       if (nowSlot === slot) status = scanBusy ? "bezig" : "nu aan de beurt";
       if (!file && slot === "inlay" && s2 === "done") status = "overgeslagen";
-      const bron = note.bron === "bestand" ? `bestand${note.bestand ? `: ${esc(String(note.bestand).split(/[\\/]/).pop())}` : ""}` : file || pending ? "scanner" : "";
+      const w = note.wia || null;
+      const wiaTxt = w ? ` (${esc(w.format || "?")}${w.fallback ? `, teruggevallen; geprobeerd: ${esc(w.tried || "")}` : ""}${w.bits ? `, ${w.bits} bit` : ""}${w.device ? `, ${esc(w.device)}` : ""}${w.requested_dpi && w.dpi && w.requested_dpi !== w.dpi ? `, gevraagd ${w.requested_dpi} dpi` : ""})` : "";
+      const bron = note.bron === "bestand" ? `bestand${note.bestand ? `: ${esc(String(note.bestand).split(/[\\/]/).pop())}` : ""}` : file || pending ? `scanner${wiaTxt}` : "";
       const dpi = fi && fi.dpi ? `${fi.dpi} dpi` : "";
       const px = fi && fi.w ? `${fi.w} × ${fi.h}` : "";
       const mmv = fi && fi.w && fi.dpi ? `${Math.round((fi.w / fi.dpi) * 25.4)} × ${Math.round((fi.h / fi.dpi) * 25.4)}` : "";
@@ -814,7 +820,7 @@ async function doScan(fromFile) {
           res = await invoke("scan_now", { disc: scanDisc, preview: false, region });
         }
       }
-      scanSrc[res.path] = { bron: "scanner", tijd: new Date().toLocaleString("nl-NL") };
+      scanSrc[res.path] = { bron: "scanner", tijd: new Date().toLocaleString("nl-NL"), wia: res.wia || null };
     }
     scanSteps.step("check");
     const h = await handleScan(res);
@@ -975,6 +981,76 @@ $("btn-scan-stop").onclick = () => {
   scanStatus("Stoppen…");
 };
 $("btn-scan-file").onclick = () => doScan(true);
+$("btn-scan-hub").onclick = () => scanHub();
+
+const HUB_DPI = 3200, HUB_HALF_MM = 30; // binnenring tot 24,5 mm + ruim 5 mm rand
+
+/** Scan Binnenring: prescan van de glasplaat, het midden van de cd zoeken, dan alleen een
+ *  vierkant van 60 × 60 mm rond het midden op 3200 dpi. Opgeslagen als
+ *  binnenring-speelkant(-2) of binnenring-labelkant(-2); bij het lezen gaat die voor. */
+async function scanHub() {
+  if (scanBusy) return;
+  const k = scanDisc;
+  const cur = scanProj && scanProj.list.find((d) => d.disc === k);
+  if (!cur) return;
+  const dlg = window.__TAURI__.dialog;
+  const play = await dlg.ask("Welke kant ligt naar beneden op de glasplaat?", { title: "Scan Binnenring", kind: "info", okLabel: "Speelkant (glimmend)", cancelLabel: "Labelkant (bedrukt)" }).catch(() => true);
+  const side = play ? "play" : "label";
+  const have = side === "play" ? cur.hub_play : cur.hub_label;
+  let extra = false;
+  if (have) {
+    extra = await dlg.ask("Van deze kant is al een binnenring-scan. Opslaan als tweede scan (de cd tussendoor een stuk rondgedraaid, ter bevestiging)?\n\nNee = de eerste scan vervangen.", { title: "Scan Binnenring", kind: "info", okLabel: "Als tweede scan", cancelLabel: "Eerste vervangen" }).catch(() => false);
+  }
+  scanBusy = true;
+  renderScan();
+  let ok = false;
+  try {
+    await ensureScanner();
+    scanSteps.start([
+      { id: "pre", label: "Prescan hele glasplaat (lamp warmt op)", secs: 60 },
+      { id: "find", label: "Midden van de cd zoeken", secs: 3 },
+      { id: "hub", label: `Binnenring scannen op ${HUB_DPI} dpi`, secs: 240 },
+      { id: "check", label: "Opslaan", secs: 5 },
+    ]);
+    scanStatus("Prescan van de glasplaat (de cd zoeken)…");
+    scanSteps.step("pre");
+    const pre = await invoke("scan_now", { disc: k, preview: true });
+    scanSteps.step("find");
+    const { bmp } = await loadScan(pre.path);
+    let region;
+    try {
+      const pxPerMm = pre.dpi / 25.4;
+      let found = [];
+      try { found = locateDiscs(bmp, pxPerMm); } catch { found = []; }
+      if (!found.length) throw "Geen cd gevonden op de glasplaat. Ligt de cd erop en is de klep dicht?";
+      const cx = found[0].x / pxPerMm, cy = found[0].y / pxPerMm;
+      const x = Math.max(0, Math.floor(cx - HUB_HALF_MM)), y = Math.max(0, Math.floor(cy - HUB_HALF_MM));
+      region = { x, y, w: Math.ceil(cx + HUB_HALF_MM) - x, h: Math.ceil(cy + HUB_HALF_MM) - y };
+    } finally {
+      bmp.close();
+    }
+    scanStatus(`Midden gevonden. De binnenring scannen op ${HUB_DPI} dpi (${region.w} × ${region.h} mm)… dat duurt een paar minuten.`);
+    scanSteps.step("hub");
+    const res = await invoke("scan_now", { disc: k, preview: false, region, dpi: HUB_DPI });
+    scanSteps.step("check");
+    await invoke("scan_assign", { disc: k, hub: res.path, hub_side: side, extra });
+    const slot = `hub_${side}${extra ? "2" : ""}`;
+    await noteScans(k, { [slot]: { bron: "scanner", tijd: new Date().toLocaleString("nl-NL"), wat: `binnenring (${side === "play" ? "speelkant" : "labelkant"})`, wia: res.wia || null, gebied_mm: region } });
+    log(`Cd ${k}: binnenring van de ${side === "play" ? "speelkant" : "labelkant"} gescand op ${res.dpi} dpi${extra ? " (tweede scan)" : ""}. Bij het lezen gaat deze scan voor.`);
+    scanStatus("Binnenring gescand en opgeslagen. Klik op Opnieuw lezen (scherm Gelezen) om hem te gebruiken.");
+    await scanSteps.done("Binnenring gescand");
+    ok = true;
+  } catch (e) {
+    scanSteps.fail("Scan Binnenring mislukt");
+    scanStatus(String(e), true);
+  }
+  scanBusy = false;
+  await loadScanProject();
+  if (ok && cur.play && cur.label) {
+    const again = await dlg.ask("De binnenring is gescand. Nu opnieuw lezen met deze scan?", { title: "Scan Binnenring", kind: "info", okLabel: "Ja, lezen", cancelLabel: "Later" }).catch(() => false);
+    if (again) readScans(k);
+  }
+}
 $("btn-scan-noinlay").onclick = async () => {
   const k = scanDisc;
   if (!inlayWait.has(k)) return;

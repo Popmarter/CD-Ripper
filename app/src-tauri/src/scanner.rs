@@ -29,6 +29,12 @@ const SCAN_PS: &str = r#"
 param([string]$DeviceId = '', [int]$Dpi = 1200, [double]$XMm = 0, [double]$YMm = 0, [double]$WidthMm = 0, [double]$HeightMm = 0, [string]$OutFile, [string]$OrigFile = '')
 $ErrorActionPreference = 'Stop'
 $jpeg = '{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}'
+# Formaten in volgorde van voorkeur: verliesvrij eerst, JPEG alleen als laatste uitweg.
+$formats = @(
+  @('BMP', '{B96B3CAB-0728-11D3-9D7B-0000F81EF32E}'),
+  @('PNG', '{B96B3CAF-0728-11D3-9D7B-0000F81EF32E}'),
+  @('TIFF', '{B96B3CB1-0728-11D3-9D7B-0000F81EF32E}'),
+  @('JPEG', $jpeg))
 $step = 'start'
 function Note($s) { $script:step = $s }
 # Kiest de toegestane waarde die het dichtst bij $want ligt (lijst of bereik).
@@ -84,14 +90,29 @@ try {
   $hp = 1000000; if ($HeightMm -gt 0) { $hp = [math]::Round($HeightMm / 25.4 * $yd) }
   [void](SetProp 6151 $wp)
   [void](SetProp 6152 $hp)
+  Note 'formaat kiezen'
+  # Welke formaten kent de driver (WIA_IPA_FORMAT, 4106)? Leeg = onbekend: dan alles proberen.
+  $known = @()
+  foreach ($p in $item.Properties) {
+    if ($p.PropertyID -eq 4106) { try { foreach ($v in $p.SubTypeValues) { $known += ([string]$v).ToUpper() } } catch {} }
+  }
+  $bits = SetProp 4104 24
   Note 'scannen'
-  $img = $null
-  try { $img = $item.Transfer($jpeg) } catch { $img = $null }
-  if ($img -eq $null) { $img = $item.Transfer() }
+  $img = $null; $got = ''; $tried = @()
+  foreach ($f in $formats) {
+    if ($known.Count -gt 0 -and -not ($known -contains $f[1].ToUpper())) { continue }
+    $tried += $f[0]
+    try { foreach ($p in $item.Properties) { if ($p.PropertyID -eq 4106) { $p.Value = $f[1] } } } catch {}
+    try { $img = $item.Transfer($f[1]) } catch { $img = $null }
+    if ($img -ne $null) { $got = $f[0]; break }
+  }
+  if ($img -eq $null) { $tried += 'standaard'; $img = $item.Transfer(); $got = 'standaard' }
+  $fid = ([string]$img.FormatID).ToUpper()
+  foreach ($f in $formats) { if ($f[1].ToUpper() -eq $fid) { $got = $f[0] } }
   Note 'opslaan'
   if (Test-Path $OutFile) { Remove-Item $OutFile -Force }
   $png = $OutFile.ToLower().EndsWith('.png')
-  if ([string]$img.FormatID -eq $jpeg -and -not $png) {
+  if ($fid -eq $jpeg.ToUpper() -and -not $png) {
     $img.SaveFile($OutFile)
   } else {
     # Ander formaat (meestal BMP): via .NET omzetten naar PNG (verliesvrij) of JPEG.
@@ -111,7 +132,10 @@ try {
     } finally { $bmp.Dispose() }
     Remove-Item $tmp -Force
   }
-  Write-Output ('{"dpi":' + $xd + ',"x":' + $x0 + ',"y":' + $y0 + '}')
+  $name = ''; try { $name = [string]$info.Properties.Item('Name').Value } catch {}
+  $knownNames = @(); foreach ($f in $formats) { if ($known -contains $f[1].ToUpper()) { $knownNames += $f[0] } }
+  $o = [ordered]@{ dpi = $xd; x = $x0; y = $y0; w = $wp; h = $hp; bits = $bits; format = $got; fallback = ($tried.Count -gt 1); tried = ($tried -join ','); known = ($knownNames -join ','); device = $name; device_id = [string]$info.DeviceID }
+  Write-Output (ConvertTo-Json -Compress -InputObject $o)
 } catch {
   [Console]::Error.WriteLine('[' + $step + '] ' + $_.Exception.Message)
   exit 1
@@ -248,6 +272,10 @@ pub async fn list() -> Res<Vec<Scanner>> {
 pub struct ScanResult {
     pub path: String,
     pub dpi: u32,
+    /// Wat de scanner meldde: echte dpi, gebied (pixels), formaat (en of er teruggevallen is),
+    /// bitdiepte, scannernaam. Voor de herkomst van de scan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wia: Option<serde_json::Value>,
 }
 
 /// Gebied op de glasplaat in mm, gemeten vanaf de oorsprong van de scanner.
@@ -280,15 +308,21 @@ pub fn scan(device: &str, dpi: u32, region: Option<Region>, out: &Path, keep_ori
         args.extend(["-OrigFile".into(), out.with_extension("orig.png").display().to_string()]);
     }
     let _busy = lock()?;
-    let stdout = run_ps(SCAN_PS, &args, Duration::from_secs(if region.is_none() && dpi < 300 { 240 } else { 420 }))?;
+    let secs = if region.is_none() && dpi < 300 { 240 } else if dpi > 1200 { 1200 } else { 420 };
+    let stdout = run_ps(SCAN_PS, &args, Duration::from_secs(secs))?;
     // De scanner kan een andere resolutie gekozen hebben dan gevraagd.
-    let dpi = serde_json::from_str::<serde_json::Value>(stdout.trim().lines().last().unwrap_or(""))
-        .ok()
+    let wia = serde_json::from_str::<serde_json::Value>(stdout.trim().lines().last().unwrap_or("")).ok();
+    let dpi = wia
+        .as_ref()
         .and_then(|v| v["dpi"].as_u64())
         .filter(|&d| (50..=12800).contains(&d))
         .map_or(dpi, |d| d as u32);
     if !out.is_file() {
         return Err("De scanner gaf geen beeld terug.".into());
     }
-    Ok(ScanResult { path: out.display().to_string(), dpi })
+    let wia = wia.map(|mut v| {
+        v["requested_dpi"] = dpi.into();
+        v
+    });
+    Ok(ScanResult { path: out.display().to_string(), dpi, wia })
 }

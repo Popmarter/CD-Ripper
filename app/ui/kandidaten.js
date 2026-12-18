@@ -113,7 +113,9 @@ const KD_ROLES = /pressed by|manufactured by|made by|glass mastered at|mastered 
 /** Alle vergelijkbare kenmerken van één uitgave: naam → lijst waarden. */
 function kdFeatures(r) {
   const ids = r.identifiers || [];
-  const of = (re) => ids.filter((i) => re.test(i.type || "")).map((i) => String(i.value || "").trim()).filter(Boolean);
+  // Lege plekken op Discogs ("-", "none", "n/a") tellen als leeg: geen code om te meten of te vergelijken.
+  const real = (v) => /[A-Za-z0-9]/.test(v) && !/^(none|n\/?a|unknown|-+)$/i.test(v.trim());
+  const of = (re) => ids.filter((i) => re.test(i.type || "")).map((i) => String(i.value || "").trim()).filter(real);
   const f = {
     matrix: of(/matrix|runout/i),
     mould: of(/mould sid/i),
@@ -258,6 +260,22 @@ async function kdIdentify(info, progress) {
     const d = ripBarcode.replace(/\D/g, "").replace(/^0+/, "");
     for (const c of cands) if (c.f.barcode.length && !c.f.barcode.some((b) => b.replace(/^0+/, "") === d)) c.out = "andere barcode dan de rip gaf";
   }
+  // Hard bewijs: een barcode van de inlay die bevestigd is (controlecijfer klopt én v4 las
+  // hetzelfde). Alleen als de rip geen barcode gaf.
+  if (!ripBarcode) {
+    const ib = info.rows.filter((r) => r.how === "inlay" && r.field === "barcode" && r.check === "ja" && (r.via || []).includes("v4")).map((r) => String(r.value).replace(/\D/g, "").replace(/^0+/, ""));
+    if (ib.length) for (const c of cands) if (!c.out && c.f.barcode.length && !c.f.barcode.some((b) => ib.includes(b.replace(/^0+/, "")))) c.out = `andere barcode dan op de inlay (bevestigd: ${ib.join(", ")})`;
+  }
+  // Hard bewijs: een catalogusnummer van het label dat bevestigd is (v4 las hetzelfde). Een
+  // kandidaat met een duidelijk ander nummer (twee of meer tekens verschil) valt af.
+  const labCat = info.rows.filter((r) => r.field === "catno" && r.how === "scanner" && r.check === "ja" && r.sides.some((x) => /^labelkant/.test(x))).map((r) => kdNorm(r.value));
+  if (labCat.length) {
+    const lev = (a, b) => { const m = a.length, n = b.length, d = Array.from({ length: m + 1 }, (_, i) => [i, ...Array(n).fill(0)]); for (let j = 1; j <= n; j++) d[0][j] = j; for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return d[m][n]; };
+    for (const c of cands) {
+      if (c.out || !c.f.catno.length) continue;
+      if (!c.f.catno.some((x) => labCat.some((v) => lev(kdNorm(x), v) <= 1))) c.out = `ander catalogusnummer dan op het label (bevestigd: ${info.rows.find((r) => r.field === "catno" && r.check === "ja").value})`;
+    }
+  }
   // Hard bewijs 2: de matrix. Las de scan een matrix die bij een kandidaat (bijna) exact past,
   // dan vallen kandidaten af waarvan de matrix duidelijk anders is.
   // Alleen een bevestigde lezing (v6 en v4 lazen hetzelfde) sluit uit; een onbevestigde
@@ -353,16 +371,29 @@ async function kdIdentify(info, progress) {
  *  een duidelijke marge; anders blijft het onbeslist. Telt als hulp, niet als hard bewijs. */
 const KD_MARGIN = Math.log(20); // de beste moet minstens 20× waarschijnlijker zijn
 async function kdMeasure(info, remaining, progress) {
-  const withMx = remaining.filter((c) => c.f.matrix.length);
+  const out = [];
+  for (const [field, name] of [["matrix", "matrix"], ["mastering", "mastering SID"], ["mould", "mould SID"]]) {
+    const h = await kdMeasureField(info, remaining, progress, field, name);
+    if (h) out.push(h);
+  }
+  return out.length ? out.join(" ") : null;
+}
+
+/** Eén soort code meten (matrix, mastering SID of mould SID): hoe waarschijnlijk vindt
+ *  PaddleOCR v6 elk van de codes van de resterende kandidaten op de ringregel die erop lijkt. */
+async function kdMeasureField(info, remaining, progress, field, name) {
+  const withMx = remaining.filter((c) => c.f[field].length);
   if (withMx.length < 2 || !(info.ringImgs || []).length) return null;
+  const norm = (v) => (field === "matrix" ? kdMatrixCode(v) : String(v).toUpperCase().replace(/\s+/g, " ").trim());
   const opts = [];
-  for (const c of withMx) for (const v of c.f.matrix) { const code = kdMatrixCode(v); if (code && !opts.some((o) => o.code === code)) opts.push({ code, ids: [] }); }
-  for (const c of withMx) for (const v of c.f.matrix) { const o = opts.find((x) => x.code === kdMatrixCode(v)); if (o && !o.ids.includes(c.r.id)) o.ids.push(c.r.id); }
+  for (const c of withMx) for (const v of c.f[field]) { const code = norm(v); if (code && key(code).length >= 3 && !opts.some((o) => o.code === code)) opts.push({ code, ids: [] }); }
+  for (const c of withMx) for (const v of c.f[field]) { const o = opts.find((x) => x.code === norm(v)); if (o && !o.ids.includes(c.r.id)) o.ids.push(c.r.id); }
   if (opts.length < 2) return null;
   // De ringregel(s) die op deze codes lijken: de stukken van die regel naast elkaar in één plaatje.
-  const lines = info.ringImgs.filter((x) => opts.some((o) => kdFind(kdNorm(x.text).slice(0, 8), o.code) >= 0.6));
-  if (!lines.length) return "Meting (PaddleOCR v6): geen ringregel gevonden die op een van de matrixcodes lijkt.";
-  progress("PaddleOCR v6 meet welke matrixcode op de binnenring staat…");
+  const sid = field !== "matrix";
+  const lines = info.ringImgs.filter((x) => (sid ? /IFPI|1FP|FPI/i.test(x.text) : true) && opts.some((o) => kdFind(kdNorm(x.text).slice(0, 8), sid ? o.code.replace(/\s+/g, "") : o.code) >= 0.6));
+  if (!lines.length) return sid ? null : "Meting (PaddleOCR v6): geen ringregel gevonden die op een van de matrixcodes lijkt.";
+  progress(`PaddleOCR v6 meet welke ${name} op de binnenring staat…`);
   let best = null;
   for (const l of lines.slice(0, 3)) {
     const img = await kdJoinPieces(l.imgs);
@@ -371,12 +402,12 @@ async function kdMeasure(info, remaining, progress) {
     if (!isFinite(order[0].v)) continue;
     if (!best || order[0].v > best[0].v) best = order;
   }
-  if (!best) return "Meting (PaddleOCR v6): de codes bevatten tekens die het model niet kent.";
+  if (!best) return `Meting ${name} (PaddleOCR v6): de codes bevatten tekens die het model niet kent.`;
   const margin = best[0].v - best[1].v;
   const times = !isFinite(margin) ? "veel" : margin > 20 ? "meer dan een miljard" : `ongeveer ${Math.round(Math.exp(margin)).toLocaleString("nl-NL")}`;
-  if (margin < KD_MARGIN) return `Meting (PaddleOCR v6, hulp): onbeslist. "${best[0].o.code}" en "${best[1].o.code}" zijn ongeveer even waarschijnlijk (${times}× verschil, nodig is 20×).`;
-  for (const id of best[0].o.ids) { const c = remaining.find((x) => x.r.id === id); if (c) c.hint = (c.hint || "") + "PaddleOCR-meting wijst deze matrix aan. "; }
-  return `Meting (PaddleOCR v6, hulp, geen hard bewijs): "${best[0].o.code}" is ${times}× waarschijnlijker dan "${best[1].o.code}" → ${best[0].o.ids.map((i) => `r${i}`).join(", ")}.`;
+  if (margin < KD_MARGIN) return `Meting ${name} (PaddleOCR v6, hulp): onbeslist. "${best[0].o.code}" en "${best[1].o.code}" zijn ongeveer even waarschijnlijk (${times}× verschil, nodig is 20×).`;
+  for (const id of best[0].o.ids) { const c = remaining.find((x) => x.r.id === id); if (c) c.hint = (c.hint || "") + `PaddleOCR-meting wijst deze ${name} aan. `; }
+  return `Meting ${name} (PaddleOCR v6, hulp, geen hard bewijs): "${best[0].o.code}" is ${times}× waarschijnlijker dan "${best[1].o.code}" → ${best[0].o.ids.map((i) => `r${i}`).join(", ")}.`;
 }
 
 /** Stukken van één ringregel (base64, al in leesstand) naast elkaar in één plaatje, even hoog,
