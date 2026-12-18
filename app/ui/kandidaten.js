@@ -394,20 +394,51 @@ async function kdMeasureField(info, remaining, progress, field, name) {
   const lines = info.ringImgs.filter((x) => (sid ? /IFPI|1FP|FPI/i.test(x.text) : true) && opts.some((o) => kdFind(kdNorm(x.text).slice(0, 8), sid ? o.code.replace(/\s+/g, "") : o.code) >= 0.6));
   if (!lines.length) return sid ? null : "Meting (PaddleOCR v6): geen ringregel gevonden die op een van de matrixcodes lijkt.";
   progress(`PaddleOCR v6 meet welke ${name} op de binnenring staat…`);
-  let best = null;
+  let best = null, bestImg = null;
   for (const l of lines.slice(0, 3)) {
     const img = await kdJoinPieces(l.imgs);
-    const sc = await Paddle.score(img, opts.map((o) => o.code));
-    const order = sc.map((v, i) => ({ v, o: opts[i] })).sort((a, b) => b.v - a.v);
-    if (!isFinite(order[0].v)) continue;
-    if (!best || order[0].v > best[0].v) best = order;
+    // IFPI L-codes staan in een breed, plat lettertype: ook horizontaal samengedrukt (0,3×) meten.
+    const imgs = field === "mastering" ? [img, await kdSqueeze(img, 0.3)] : [img];
+    for (const im of imgs) {
+      const sc = await Paddle.score(im, opts.map((o) => o.code));
+      const order = sc.map((v, i) => ({ v, o: opts[i] })).sort((a, b) => b.v - a.v);
+      if (!isFinite(order[0].v)) continue;
+      if (!best || order[0].v > best[0].v) { best = order; bestImg = im; }
+    }
   }
   if (!best) return `Meting ${name} (PaddleOCR v6): de codes bevatten tekens die het model niet kent.`;
   const margin = best[0].v - best[1].v;
   const times = !isFinite(margin) ? "veel" : margin > 20 ? "meer dan een miljard" : `ongeveer ${Math.round(Math.exp(margin)).toLocaleString("nl-NL")}`;
   if (margin < KD_MARGIN) return `Meting ${name} (PaddleOCR v6, hulp): onbeslist. "${best[0].o.code}" en "${best[1].o.code}" zijn ongeveer even waarschijnlijk (${times}× verschil, nodig is 20×).`;
-  for (const id of best[0].o.ids) { const c = remaining.find((x) => x.r.id === id); if (c) c.hint = (c.hint || "") + `PaddleOCR-meting wijst deze ${name} aan. `; }
-  return `Meting ${name} (PaddleOCR v6, hulp, geen hard bewijs): "${best[0].o.code}" is ${times}× waarschijnlijker dan "${best[1].o.code}" → ${best[0].o.ids.map((i) => `r${i}`).join(", ")}.`;
+  // Bijna-varianten van de winnaar die geen kandidaat zijn (1/I, 0/O, 5/6, 8/3 …): is er een
+  // die veel beter past, dan staat er waarschijnlijk iets anders en is de meting zwak.
+  const near = kdNearVariants(best[0].o.code).filter((v) => !opts.some((o) => o.code === v));
+  let weak = "";
+  if (near.length) {
+    const ns = await Paddle.score(bestImg, near);
+    let bi = -1;
+    ns.forEach((v, i) => { if (isFinite(v) && v - best[0].v > KD_MARGIN && (bi < 0 || v > ns[bi])) bi = i; });
+    if (bi >= 0) weak = ` Let op: "${near[bi]}" (geen kandidaat) past ${Math.round(Math.exp(Math.min(20, ns[bi] - best[0].v))).toLocaleString("nl-NL")}× beter; de meting is daarom zwak.`;
+  }
+  for (const id of best[0].o.ids) { const c = remaining.find((x) => x.r.id === id); if (c) c.hint = (c.hint || "") + `PaddleOCR-meting wijst deze ${name} aan${weak ? " (zwak)" : ""}. `; }
+  return `Meting ${name} (PaddleOCR v6, hulp, geen hard bewijs): "${best[0].o.code}" is ${times}× waarschijnlijker dan "${best[1].o.code}" → ${best[0].o.ids.map((i) => `r${i}`).join(", ")}.${weak}`;
+}
+
+/** Codes die één teken verschillen van `code` op een plek waar ring-OCR vaak twijfelt. */
+function kdNearVariants(code) {
+  const pairs = { 1: "I7", I: "1L", 0: "OD8", O: "0D", 5: "6S", 6: "58", 8: "306B", 3: "8", S: "5", B: "8", D: "0", L: "1", 7: "1", 2: "Z", Z: "2" };
+  const out = new Set();
+  [...code].forEach((ch, i) => { for (const r of pairs[ch] || "") out.add(code.slice(0, i) + r + code.slice(i + 1)); });
+  out.delete(code);
+  return [...out].slice(0, 40);
+}
+
+/** Plaatje (base64) horizontaal schalen met factor `fx` (hoogte blijft). */
+async function kdSqueeze(b64, fx) {
+  const b = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + b64)).blob());
+  const c = document.createElement("canvas"); c.width = Math.max(16, Math.round(b.width * fx)); c.height = b.height;
+  const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(b, 0, 0, c.width, c.height); b.close();
+  return c.toDataURL("image/jpeg", 0.92).split(",")[1];
 }
 
 /** Stukken van één ringregel (base64, al in leesstand) naast elkaar in één plaatje, even hoog,

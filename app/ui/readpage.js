@@ -202,13 +202,23 @@ async function lineVariant(b64, o, fx) {
   else if (o === 3) { x.translate(0, c.height); x.scale(1, -1); }
   x.drawImage(im, 0, 0, c.width, c.height);
   im.close();
-  if (fx === "inv" || fx === "contrast" || fx === "edge" || fx === "clahe") {
+  if (fx === "inv" || fx === "contrast" || fx === "edge" || fx === "clahe" || fx === "sharp") {
     x.setTransform(1, 0, 0, 1, 0, 0);
     const d = x.getImageData(0, 0, c.width, c.height), p = d.data, W = c.width, H = c.height;
     const L = new Float32Array(W * H);
     for (let q = 0; q < W * H; q++) L[q] = 0.299 * p[q * 4] + 0.587 * p[q * 4 + 1] + 0.114 * p[q * 4 + 2];
     let out = L;
     if (fx === "inv") out = L.map((v) => 255 - v);
+    else if (fx === "sharp") {
+      // Lichte unsharp mask: origineel + 0,8 × (origineel − 3×3-gemiddelde). Alleen een extra
+      // variant; het origineel wordt altijd ook gelezen.
+      out = new Float32Array(W * H);
+      for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) {
+        let s2 = 0, n2 = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const yy = y + dy, xq = xx + dx; if (yy >= 0 && yy < H && xq >= 0 && xq < W) { s2 += L[yy * W + xq]; n2++; } }
+        const v = L[y * W + xx]; out[y * W + xx] = Math.max(0, Math.min(255, v + 0.8 * (v - s2 / n2)));
+      }
+    }
     else if (fx === "clahe") out = clahe(L, W, H);
     else if (fx === "contrast") {
       // Per kolomvenster (±H) naar het volle bereik rekken: zwakke gravure wordt zichtbaar.
@@ -305,11 +315,23 @@ async function readRingScan(path, withSig, opts = {}) {
   const out = [];
   const ok = (t) => key(t).length >= 3 || (key(t).length === 2 && /\d/.test(t));
   // Eén plaatje (base64) in vier standen lezen, in de beste stand ook bewerkt.
+  // Op de ring staan alleen hoofdletters, cijfers en een paar tekens: het model mag niets anders kiezen.
+  const RING_CHARS = /^[A-Z0-9 .\/+&-]$/;
+  // Eerst vrij lezen: bestaat dat vooral uit andere tekens (kleine letters, rommel), dan is het
+  // geen ringtekst en blijft die lezing staan (de rommelfilter gooit hem weg). Anders opnieuw
+  // met alleen de ringtekens, zodat een "l" of "é" geen "1" of "E" verdringt.
+  const ringRead = async (img) => {
+    const r = await Paddle.read(img);
+    const t = r.text.replace(/\s/g, "");
+    const bad = [...t].filter((ch) => !RING_CHARS.test(ch)).length;
+    if (!t || bad === 0 || bad > t.length * 0.25) return r;
+    return Paddle.read(img, "v6", RING_CHARS);
+  };
   const readBest = async (plain) => {
     let best = null;
     const imgs = [plain, await lineVariant(plain, 1, ""), await lineVariant(plain, 2, ""), await flipV(plain)];
     for (let o = 0; o < imgs.length; o++) {
-      const r = await Paddle.read(imgs[o]);
+      const r = await ringRead(imgs[o]);
       const text = latin(r.text);
       // Korte stukjes ("12", "B9") alleen als er een cijfer in staat.
       if (!ok(text)) continue;
@@ -318,9 +340,9 @@ async function readRingScan(path, withSig, opts = {}) {
     }
     if (!best || best.conf < 0.9) {
       const tries = best ? [best.o] : [0, 1, 2, 3];
-      for (const o of tries) for (const fx of ["contrast", "edge", "inv", "up", "clahe"]) {
+      for (const o of tries) for (const fx of ["contrast", "edge", "inv", "up", "clahe", "sharp"]) {
         const img = await lineVariant(plain, o, fx);
-        const r = await Paddle.read(img);
+        const r = await ringRead(img);
         const text = latin(r.text);
         if (!ok(text)) continue;
         if (!best || r.conf > best.conf + 0.02) best = { text, conf: r.conf, o, img, back: o === 1 || o === 2, fx };
@@ -328,7 +350,7 @@ async function readRingScan(path, withSig, opts = {}) {
     }
     if (!best || best.conf < 0.5) return null;
     // Controle door het tweede model, op precies hetzelfde plaatje.
-    best.check = await Paddle.check(best.img, best.text);
+    best.check = await Paddle.check(best.img, best.text, RING_CHARS);
     best.check.text = latin(best.check.text);
     return best;
   };
@@ -866,8 +888,9 @@ function splitRing(text) {
 /** Ringregels in rijen zetten. */
 function classifyRing(text) {
   const t = clean(text);
-  if (/IFPI\s?L\s?[A-Z0-9]{2,4}/i.test(t)) return "mastering_sid";
-  if (/IFPI\s?[A-Z0-9]{3,5}/i.test(t)) return "mould_sid";
+  // SID's alleen in de vaste vorm: IFPI L + 3–4 tekens (mastering), IFPI + 4–5 tekens (mould).
+  if (/\bIFPI\s?L\s?[A-Z0-9]{3,4}\b/i.test(t)) return "mastering_sid";
+  if (/\bIFPI\s?(?!L)[A-Z0-9]{4,5}\b/i.test(t)) return "mould_sid";
   // Een code: een woord van 5+ tekens met een cijfer, of samen minstens 7 cijfers in
   // groepjes ("575 294-2 01 +").
   const hasCode = t.split(/\s+/).some((w) => key(w).length >= 5 && /\d/.test(w)) || (t.replace(/\D/g, "").length >= 7 && !/[A-Z]{4}/i.test(t));

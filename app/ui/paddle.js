@@ -91,12 +91,14 @@ const Paddle = {
   },
   /** Read one line (base64 JPEG) with v6 (or `which`). Returns { text, conf } — conf is the
    *  mean character probability. */
-  async read(b64, which = "v6") {
+  async read(b64, which = "v6", allow = null) {
     const { T, C, p, keys } = await this.probs(b64, which);
+    // `allow`: alleen deze tekens mag het model kiezen (bv. de ring: A-Z, 0-9, - . / + &).
+    const ok = allow ? keys.map((k, i) => i === 0 || allow.test(k)) : null;
     let text = "", last = 0, sum = 0, cnt = 0;
     for (let s = 0; s < T; s++) {
       let bi = 0, bv = -1;
-      for (let k = 0; k < C; k++) if (p[s * C + k] > bv) { bv = p[s * C + k]; bi = k; }
+      for (let k = 0; k < C; k++) if (p[s * C + k] > bv && (!ok || ok[k])) { bv = p[s * C + k]; bi = k; }
       if (bi !== 0 && bi !== last) { text += keys[bi] || ""; sum += bv; cnt++; }
       last = bi;
     }
@@ -160,8 +162,8 @@ const Paddle = {
   },
   /** The second, independent reading (v4) of the same picture. `same`: true when both models
    *  give the same letters and digits (spaces and punctuation do not count). */
-  async check(b64, text) {
-    const r = await this.read(b64, "v4");
+  async check(b64, text, allow = null) {
+    const r = await this.read(b64, "v4", allow);
     const k = (t) => String(t || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     return { text: r.text, conf: r.conf, same: !!k(text) && k(text) === k(r.text) };
   },
