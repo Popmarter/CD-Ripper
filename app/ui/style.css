@@ -178,3 +178,6 @@ a.link { color: #0066cc; text-decoration: underline; cursor: pointer; }
 #read-rows td { vertical-align: top; }
 #read-rows td.mb-col { white-space: normal; background: #f4f8ff; font-size: 12px; }
 #read-rows td.mb-col .err, #read-rows td.mb-col .muted { font-family: Segoe UI, sans-serif; }
+
+#read-rows tr.grp td { font-weight: bold; background: #e8e8e8; }
+#read-rows tr.rest td:first-child { color: #555; }

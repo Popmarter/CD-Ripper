@@ -62,9 +62,9 @@ function dgEvidence(info) {
     lcs: vals("label_code", true).map(dgDigits).filter(Boolean).map((d) => String(Number(d))),
     matrix: vals("matrix", true).filter((v) => dgNorm(v).length >= 5),
     sids: [...vals("mastering_sid", true), ...vals("mould_sid", true)],
-    plants: [...vals("plant", true), ...vals("other", true)].filter((v) => dgNorm(v).length >= 3),
+    plants: [...vals("plant", true), ...vals("other", true), ...vals("engraved", true)].filter((v) => dgNorm(v).length >= 3),
     // Perserijnamen in de ring en op het label, plus wat de SID-codes zeggen.
-    plantNames: [...new Set(dgPlantsIn([...vals("plant"), ...vals("other", true), ...vals("matrix", true), ...vals("plant_name")].join(" | ")))],
+    plantNames: [...new Set(dgPlantsIn([...vals("plant"), ...vals("other", true), ...vals("engraved", true), ...vals("matrix", true), ...vals("plant_name")].join(" | ")))],
     countries: [...countries],
     tracks,
     trackTitles,

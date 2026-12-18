@@ -129,7 +129,7 @@ function deriveRows(info, add) {
     if (name) add("label", name, "–", how(`labelcode ${v}`, true));
   }
   // Cd-agentuur in de tekst: die laat persen, is zelf geen perserij.
-  for (const v of [...vals("plant"), ...vals("company"), ...vals("other")]) {
+  for (const v of [...vals("plant"), ...vals("company"), ...vals("other"), ...vals("engraved"), ...vals("clamp")]) {
     const a = CD_AGENCIES.find((n) => v.toLowerCase().includes(n.toLowerCase()));
     if (a) add("plant_name", `${a} is een cd-agentuur (laat persen bij een fabriek)`, "–", how(`"${v}"`, true));
   }

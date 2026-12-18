@@ -38,11 +38,38 @@ const READ_ROWS = [
   ["plant", "Perserij / mastering"],
   ["plant_name", "Perserij (naam)"],
   ["mastering_name", "Mastering (afgeleid)"],
+  ["engraved", "Gegraveerde tekens / stempelnummers"],
+  ["clamp", "Klemring (kleine cijfers)"],
+  ["print_code", "Drukcodes in de opdruk"],
+  ["design", "Ontwerp en kleuren van de opdruk"],
   ["isrc", "ISRC"],
   ["isrc_country", "ISRC: land van de opname-eigenaar"],
   ["disc_id", "Disc-ID (AccurateRip / CDDB)"],
   ["other", "Overige tekst"],
 ];
+
+/** De rijen van de kolom Cd-scan: alleen wat de persing bepaalt, in deze volgorde. */
+const PRESS_ROWS = [
+  ["matrix", "Matrix / runout (met suffix)"],
+  ["mastering_sid", "Mastering SID (IFPI Lxxx)"],
+  ["mould_sid", "Mould SID (IFPI xxxx)"],
+  ["plant", "Perserij (tekst op de ring)"],
+  ["plant_name", "Perserij (naam, afgeleid)"],
+  ["mastering_name", "Mastering (afgeleid)"],
+  ["engraved", "Gegraveerde tekens / stempelnummers"],
+  ["clamp", "Klemring (kleine cijfers)"],
+  ["catno", "Catalogusnummer (labelopdruk)"],
+  ["label_code", "LC (labelopdruk)"],
+  ["rights", "Rechtenorganisatie (labelopdruk)"],
+  ["made_in", "Made in (labelopdruk)"],
+  ["print_code", "Drukcodes in de opdruk"],
+  ["design", "Ontwerp en kleuren van de opdruk"],
+];
+const PRESS_FIELDS = new Set(PRESS_ROWS.map(([f]) => f));
+/** Afgeleide rijen die bij de persing horen (uit de SID-codes). */
+const PRESS_DERIVED = new Set(["plant_name", "mastering_name", "plant"]);
+/** Persing-rijen die van de labelopdruk komen (niet van de binnenring). */
+const LABEL_PRESS = new Set(["catno", "label_code", "rights", "made_in", "print_code"]);
 
 const RIGHTS = /\b(BIEM|GEMA|STEMRA|SACEM|SDRM|S\.?I\.?A\.?E\.?|SGAE|SABAM|JASRAC|MCPS|PRS|NCB|AKM|AUSTRO\s?MECHANA|SUISA|AEPI|APRA|AMCOS|ASCAP|BMI|HFA|CMRRA|SPA|ZAIKS|ARTISJUS|OSA|SOCAN|TEOSTO|STIM|KODA|TONO|IFPI)\b/gi;
 const PLANTS = /\b(SONY\s?DADC|DADC|PDO|PHILIPS|DUPLI\s?COLOR|SONOPRESS|ZYX|WME|WEA\s?MANUFACTURING|EMI\s?(SWINDON|UDEN)?|NIMBUS|DISCTRONICS|OPTIMAL|OPTIMES|MPO|DOCDATA|JVC|DENON|TECHNICOLOR|CINRAM|MDS|DISC\s?CENTER|EDC|POLYGRAM|MASTERED\s?BY|MASTERING|DIGITAL\s?AUDIO\s?MASTERING)\b/i;
@@ -816,7 +843,9 @@ async function readScans(k) {
     readSteps.step("label");
     const lab = await readLabel(sp.label);
     log(`Label gelezen (${lab.lines.length} regels): ${lab.lines.map((x) => x.text).join(" | ")}`);
-    for (const c of classifyLabel(lab.lines)) add(c.field, c.value, "labelkant", "scanner", "", ...labelCheck(c.value, lab.lines));
+    // Korte losse codes met een cijfer in de opdruk zijn drukcodes.
+    const printCode = (c) => (c.field === "other" && /\d/.test(c.value) && key(c.value).length >= 3 && key(c.value).length <= 12 ? "print_code" : c.field);
+    for (const c of classifyLabel(lab.lines)) add(printCode(c), c.value, "labelkant", "scanner", "", ...labelCheck(c.value, lab.lines));
     renderRead();
     readSteps.step("save");
     try {
@@ -837,7 +866,7 @@ async function readScans(k) {
       const parts = splitRing(r.text);
       for (const part of parts) {
         const via = r.via && r.via.length ? r.via : confirmedBy(r.check, part) ? ["v4"] : [];
-        ring.push({ text: part, conf: r.conf, side, pieces: parts.length === 1 ? r.pieces : null, ok: via.length > 0, via, v4: r.check ? r.check.text : "" });
+        ring.push({ text: part, conf: r.conf, side, r: r.r, pieces: parts.length === 1 ? r.pieces : null, ok: via.length > 0, via, v4: r.check ? r.check.text : "" });
       }
     };
     let playMid = null; // waar de matrixregel op de speelkant staat (graden), voor de Artwork
@@ -852,7 +881,10 @@ async function readScans(k) {
     for (const r of bestReadings(ring)) {
       // Uit welke stukken op de ring deze regel bestaat ("CDEPC-463390 + 12 + B9").
       const src = ring.find((x) => x.text === r.text && x.pieces && x.pieces.length > 1);
-      for (const side of r.sides) add(classifyRing(r.text), r.text, side, "scanner", src ? src.pieces.join(" + ") : "", r.ok ? "ja" : "nee", r.v4, r.via);
+      // Overige ringtekst: op de klemring (straal tot 16,5 mm) of daarbuiten (gegraveerd).
+      let f = classifyRing(r.text);
+      if (f === "other") f = r.r != null && r.r < 16.5 ? "clamp" : "engraved";
+      for (const side of r.sides) add(f, r.text, side, "scanner", src ? src.pieces.join(" + ") : "", r.ok ? "ja" : "nee", r.v4, r.via);
     }
     renderRead();
     readSteps.step("rim");
@@ -867,6 +899,7 @@ async function readScans(k) {
     // label staat al recht; de speelkant zo gedraaid dat de matrixregel bovenaan staat.
     try {
       await discArtwork(k, sp.label, "labelkant", 0);
+      try { info.design = await scanThumb(sp.label); } catch (_) { info.design = null; }
       await discArtwork(k, sp.play, "speelkant", playMid ? -playMid.deg : 0);
       log(`Artwork opgeslagen: labelkant en speelkant (${playMid ? `matrixregel bovenaan, ${Math.round(playMid.deg)}° teruggedraaid` : "speelkant niet gedraaid: geen matrixregel gevonden"}).`);
     } catch (e) {
@@ -967,15 +1000,33 @@ function renderRead(k = readShown) {
     const h = v.map((r) => `${esc(r.value)}<br><span class="${r.check === "ja" ? "ok" : "warn"}">${r.check === "ja" ? `bevestigd: ${(r.via && r.via.length ? r.via : ["v4"]).map((x) => (x === "v4" ? "v4 las hetzelfde" : x)).join(" en ")}` : `onbevestigd: v4 las ${r.v4 ? `"${esc(r.v4)}"` : "niets"}`}</span>`).join("<br>");
     return `<td class="mono inlay-col"${span}>${h}</td>`;
   };
-  for (const [field, name] of READ_ROWS) {
-    const rows = info.rows.filter((r) => r.field === field && r.how !== "inlay");
+  // Kolom Cd-scan: alleen wat op de cd zelf zegt wélke persing het is (binnenring en
+  // labelopdruk). De rest van het label telt alleen op de achtergrond mee voor het zoeken.
+  const derived = (r) => /^afgeleid/.test(r.how || "");
+  const scanVals = (field) => info.rows.filter((r) => r.field === field && r.how !== "inlay" && r.how !== "rip" && (PRESS_FIELDS.has(field) ? (!derived(r) || PRESS_DERIVED.has(field)) && (!LABEL_PRESS.has(field) || derived(r) || r.sides.some((x) => /^labelkant/.test(x))) : false));
+  const ripCell = (field, span, used) => {
+    const v = info.rows.filter((r) => r.field === field && r.how !== "inlay" && !used.includes(r) && (r.how === "rip" || derived(r)));
+    const h = v.map((r) => `${esc(r.value)}<br><span class="muted">${esc(r.how === "rip" ? `${r.sides.join(", ")}, tijdens het rippen` : r.how)}</span>`).join("<br>");
+    return `<td class="mono"${span}>${h}</td>`;
+  };
+  const rowFor = (field, name, press) => {
+    const rows = press ? scanVals(field) : [];
+    if (field === "design") {
+      html.push(`<tr><td>${esc(name)}</td><td>${info.design ? `<img src="${info.design}" style="width:160px;height:160px;border:1px solid #ccc"><br><span class="muted">niet als tekst te lezen; zie labelkant.png in de map Artwork</span>` : `<span class="muted">${info.state === "busy" ? "…" : "zie labelkant.png in de map Artwork"}</span>`}</td><td></td>${inlayCell(field, "")}${mbCell(field)}<td>${info.design ? "labelkant" : ""}</td><td>${info.design ? "gescand" : ""}</td></tr>`);
+      return;
+    }
     if (!rows.length) {
-      html.push(`<tr><td>${esc(name)}</td>${mbCell(field)}<td class="muted">${info.state === "busy" ? "…" : "niet gevonden"}</td>${inlayCell(field, "")}<td></td><td></td></tr>`);
-      continue;
+      const cd = press ? `<td class="muted">${info.state === "busy" ? "…" : "niet gevonden"}</td>` : `<td class="muted">–</td>`;
+      html.push(`<tr${press ? "" : ' class="rest"'}><td>${esc(name)}</td>${cd}${ripCell(field, "", [])}${inlayCell(field, "")}${mbCell(field)}<td></td><td></td></tr>`);
+      return;
     }
     const span = rows.length > 1 ? ` rowspan="${rows.length}"` : "";
-    rows.forEach((r, i) => html.push(`<tr><td>${i ? "" : esc(name)}</td>${i ? "" : mbCell(field).replace("<td", `<td${span}`)}<td class="mono">${esc(r.value)}${r.pieces ? `<br><span class="muted">stukken op dezelfde ring: ${esc(r.pieces)}</span>` : ""}</td>${i ? "" : inlayCell(field, span)}<td>${esc(r.sides.join(", "))}</td><td>${howCell(r)}</td></tr>`));
-  }
+    rows.forEach((r, i) => html.push(`<tr><td>${i ? "" : esc(name)}</td><td class="mono">${esc(r.value)}${r.pieces ? `<br><span class="muted">stukken op dezelfde ring: ${esc(r.pieces)}</span>` : ""}</td>${i ? "" : ripCell(field, span, rows)}${i ? "" : inlayCell(field, span)}${i ? "" : mbCell(field).replace("<td", `<td${span}`)}<td>${esc(r.sides.join(", "))}</td><td>${howCell(r)}</td></tr>`));
+  };
+  html.push(`<tr class="grp"><td colspan="7">Wat zegt welke persing het is (staat alleen op de cd zelf)</td></tr>`);
+  for (const [field, name] of PRESS_ROWS) rowFor(field, name, true);
+  html.push(`<tr class="grp"><td colspan="7">Overige gegevens (rip, inlay, MusicBrainz; de labeltekst telt alleen mee bij het zoeken)</td></tr>`);
+  for (const [field, name] of READ_ROWS) if (!PRESS_FIELDS.has(field)) rowFor(field, name, false);
   $("read-rows").innerHTML = html.join("");
 }
 
