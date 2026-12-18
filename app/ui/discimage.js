@@ -409,10 +409,17 @@ function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
   const probe = unwrapRing(sd, sp, sp, sp / 2, sp / 2, spm, rMin, rMax, a0, a0 + 2 * Math.PI, 8);
   const pl = lumOf(probe), PW = probe.width, PH = probe.height;
   const rowE = new Float32Array(PH);
+  // Per stuk van 15° rond de ring: een korte tekst (IFPI L002) op een verder lege straal
+  // valt anders weg in het gemiddelde over de hele ronde.
+  const SEG = 24, segW = Math.floor(PW / SEG);
   for (let y = 0; y < PH; y++) {
-    let e = 0;
-    for (let x = 0; x < PW - 1; x++) e += Math.abs(pl[y * PW + x + 1] - pl[y * PW + x]);
-    rowE[y] = e / PW;
+    let best = 0;
+    for (let s0 = 0; s0 + segW <= PW; s0 += segW) {
+      let e = 0;
+      for (let x = s0; x < s0 + segW - 1; x++) e += Math.abs(pl[y * PW + x + 1] - pl[y * PW + x]);
+      if (e > best) best = e;
+    }
+    rowE[y] = best / segW;
   }
   const sortedE = [...rowE].sort((a, b) => a - b), base = sortedE[Math.floor(PH * 0.3)];
   const bands = [];
@@ -565,4 +572,39 @@ function ringTextLines(bmp, pxPerMm, cx, cy, opts = {}) {
     mirrored: variant((x) => { x.translate(outW, 0); x.scale(-1, 1); }),
     mirroredTurned: variant((x) => { x.translate(0, outH); x.scale(1, -1); }),
   };
+}
+
+/** Witte top-hat op een ringstrook: haalt grote lichte vlakken weg (de blokjesring die PMDC en
+ *  anderen rond de binnenring zetten) en laat dunne lichte lijnen staan (gegraveerde tekst).
+ *  Zonder dit ziet de tekstzoeker de blokjes en de matrix samen als één lange regel ruis. */
+function ringTopHat(src, ppm) {
+  const W = src.width, H = src.height, c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const x = c.getContext("2d", { willReadFrequently: true });
+  x.drawImage(src, 0, 0);
+  const im = x.getImageData(0, 0, W, H), d = im.data, N = W * H;
+  const g = new Float32Array(N);
+  for (let i = 0; i < N; i++) g[i] = d[4 * i] * 0.3 + d[4 * i + 1] * 0.59 + d[4 * i + 2] * 0.11;
+  // Breder dan een lijn van de tekst (ca. 0,15 mm), smaller dan een blokje (ca. 0,6 mm).
+  const r = Math.max(1, Math.round(0.2 * ppm));
+  const pass = (a, isMin, horiz) => {
+    const o = new Float32Array(N);
+    for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) {
+      let v = isMin ? Infinity : -Infinity;
+      for (let t = -r; t <= r; t++) {
+        const X = horiz ? Math.min(W - 1, Math.max(0, xx + t)) : xx, Y = horiz ? y : Math.min(H - 1, Math.max(0, y + t));
+        const q = a[Y * W + X];
+        if (isMin ? q < v : q > v) v = q;
+      }
+      o[y * W + xx] = v;
+    }
+    return o;
+  };
+  const open = pass(pass(pass(pass(g, true, true), true, false), false, true), false, false);
+  const th = new Float32Array(N);
+  for (let i = 0; i < N; i++) th[i] = Math.max(0, g[i] - open[i]);
+  const top = Float32Array.from(th).sort()[Math.floor(N * 0.995)] || 1;
+  for (let i = 0; i < N; i++) { const v = Math.min(255, (th[i] / top) * 255); d[4 * i] = d[4 * i + 1] = d[4 * i + 2] = v; }
+  x.putImageData(im, 0, 0);
+  return c;
 }

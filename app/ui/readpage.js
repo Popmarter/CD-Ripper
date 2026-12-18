@@ -72,7 +72,7 @@ const PRESS_DERIVED = new Set(["plant_name", "mastering_name", "plant"]);
 const LABEL_PRESS = new Set(["catno", "label_code", "rights", "made_in", "print_code"]);
 
 const RIGHTS = /\b(BIEM|GEMA|STEMRA|SACEM|SDRM|S\.?I\.?A\.?E\.?|SGAE|SABAM|JASRAC|MCPS|PRS|NCB|AKM|AUSTRO\s?MECHANA|SUISA|AEPI|APRA|AMCOS|ASCAP|BMI|HFA|CMRRA|SPA|ZAIKS|ARTISJUS|OSA|SOCAN|TEOSTO|STIM|KODA|TONO|IFPI)\b/gi;
-const PLANTS = /\b(SONY\s?DADC|DADC|PDO|PHILIPS|DUPLI\s?COLOR|SONOPRESS|ZYX|WME|WEA\s?MANUFACTURING|EMI\s?(SWINDON|UDEN)?|NIMBUS|DISCTRONICS|OPTIMAL|OPTIMES|MPO|DOCDATA|JVC|DENON|TECHNICOLOR|CINRAM|MDS|DISC\s?CENTER|EDC|POLYGRAM|MASTERED\s?BY|MASTERING|DIGITAL\s?AUDIO\s?MASTERING)\b/i;
+const PLANTS = /\b(SONY\s?DADC|DADC|PDO|PMDC|PHILIPS|DUPLI\s?COLOR|SONOPRESS|ZYX|WME|WEA\s?MANUFACTURING|EMI\s?(SWINDON|UDEN)?|NIMBUS|DISCTRONICS|OPTIMAL|OPTIMES|MPO|DOCDATA|JVC|DENON|TECHNICOLOR|CINRAM|MDS|DISC\s?CENTER|EDC|POLYGRAM|MASTERED\s?BY|MASTERING|DIGITAL\s?AUDIO\s?MASTERING)\b/i;
 
 const clean = (t) => String(t || "").replace(/\s+/g, " ").trim();
 /** Alleen Latijns schrift, cijfers en leestekens: het leesmodel kent ook Chinese tekens en
@@ -293,7 +293,11 @@ async function readRingScan(path, withSig, opts = {}) {
   for (const set of sets) {
     // Eerst elke band helemaal rond; alleen als daar niets uit komt de losse stukken.
     let found = 0;
-    for (const band of set.bands || []) found += await fromStrip(band, band.canvas);
+    for (const band of set.bands || []) {
+      found += await fromStrip(band, band.canvas);
+      // Nog eens zonder de grote lichte vlakken (blokjesring): alleen de gegraveerde tekst.
+      found += await fromStrip(band, ringTopHat(band.canvas, band.ppm || 22));
+    }
     if (found) continue;
     for (const l of (set.each || []).slice(0, 10)) {
       const im = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + l.plain)).blob());
@@ -326,12 +330,13 @@ async function readRing(path, extraPath, note, opts = {}) {
     }
   }
   // Dezelfde plek in de ring (twee schalen, twee scans) is dezelfde tekst: alleen de zekerste lezing.
-  const overlap = (p, q) => {
-    if (p.deg == null || q.deg == null || Math.abs(p.r - q.r) > 1.2) return false;
-    const dd = (((q.deg - p.deg) % 360) + 540) % 360 - 180; // q ten opzichte van p, -180..180
+  const overlap1 = (p, q) => {
+    const dd = (((q.deg - p.deg) % 360) + 360) % 360; // q begint dd graden na het begin van p
     const lo = Math.max(0, dd), hi = Math.min(p.span, dd + q.span);
     return hi - lo > 0.4 * Math.min(p.span, q.span);
   };
+  // In beide richtingen (een stuk van bijna 360° en een kort stuk aan het eind ervan).
+  const overlap = (p, q) => p.deg != null && q.deg != null && Math.abs(p.r - q.r) <= 1.2 && (overlap1(p, q) || overlap1(q, p));
   const kept = [];
   for (const r of all.sort((x, y) => y.conf - x.conf)) {
     const i = kept.findIndex((k) => overlap(k, r));
@@ -377,6 +382,10 @@ function joinRing(pieces) {
     // Zonder cijfer alleen korte stukken (zoals "ZYX" achter een code).
     return !/\d/.test(k) && k.length > 4;
   };
+  // Ruis: een lange "regel" die vooral uit nullen bestaat (een rij blokjes rond de ring die als
+  // 0000 00 000 gelezen is). Dat is geen tekst: weg ermee.
+  const ruis = (p) => { const k = key(p.text); return /^0+$/.test(k) || (k.length >= 10 && (k.match(/0/g) || []).length / k.length >= 0.5); };
+  pieces = pieces.filter((p) => !ruis(p));
   const out = pieces.filter((p) => ifpi(p) || p.deg == null || junk(p));
   // Hetzelfde stuk twee keer (over de naad heen, of door twee schalen): één keer.
   const restAll = pieces.filter((p) => !ifpi(p) && p.deg != null && !junk(p)).sort((a, b) => key(b.text).length - key(a.text).length || b.conf - a.conf);
@@ -782,7 +791,9 @@ function classifyRing(text) {
   const t = clean(text);
   if (/IFPI\s?L\s?[A-Z0-9]{2,4}/i.test(t)) return "mastering_sid";
   if (/IFPI\s?[A-Z0-9]{3,5}/i.test(t)) return "mould_sid";
-  const hasCode = t.split(/\s+/).some((w) => key(w).length >= 5 && /\d/.test(w));
+  // Een code: een woord van 5+ tekens met een cijfer, of samen minstens 7 cijfers in
+  // groepjes ("575 294-2 01 +").
+  const hasCode = t.split(/\s+/).some((w) => key(w).length >= 5 && /\d/.test(w)) || (t.replace(/\D/g, "").length >= 7 && !/[A-Z]{4}/i.test(t));
   if (hasCode) return "matrix";
   if (PLANTS.test(t)) return "plant";
   // Verlezen "MASTERED BY DADC AUSTRIA" ("AGTERED BY DA AUSTRIA"): …TERED BY of BY + land.
