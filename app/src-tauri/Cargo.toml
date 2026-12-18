@@ -1,6 +1,6 @@
 [package]
 name = "cd-ripper"
-version = "0.16.3"
+version = "0.16.4"
 edition = "2021"
 description = "CD-Ripper"
 publish = false

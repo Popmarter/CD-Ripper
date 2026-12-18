@@ -663,8 +663,12 @@ async function findDiscOnGlass() {
     let inl = null;
     try { inl = await inlayOnPreview(bmp, pxPerMm); } catch { inl = null; }
     if (inl) {
-      const yes = await window.__TAURI__.dialog.ask(`Op de glasplaat ligt geen cd maar een rechthoek van ongeveer ${inl.w} × ${inl.h} mm. Dit lijkt de inlay (het kaartje uit de achterkant van het doosje).\n\nAls inlay opslaan? De hele glasplaat wordt dan gescand.`, { title: "Inlay op de glasplaat?", kind: "info", okLabel: "Ja, als inlay", cancelLabel: "Nee, het is een cd" }).catch(() => false);
-      if (yes) return { inlay: true };
+      const yes = await window.__TAURI__.dialog.ask(`Op de glasplaat ligt geen cd maar een rechthoek van ongeveer ${inl.w} × ${inl.h} mm. Dit lijkt de inlay (het kaartje uit de achterkant van het doosje).\n\nAls inlay opslaan? Alleen de inlay wordt dan scherp gescand.`, { title: "Inlay op de glasplaat?", kind: "info", okLabel: "Ja, als inlay", cancelLabel: "Nee, het is een cd" }).catch(() => false);
+      if (yes) {
+        const region = inlayRegion(bmp, pxPerMm);
+        if (!region) throw "Geen inlay gevonden op de glasplaat.";
+        return { inlay: true, region };
+      }
     }
     let found = [];
     try { found = locateDiscs(bmp, pxPerMm); } catch { found = []; }
@@ -773,8 +777,10 @@ async function doScan(fromFile) {
       ? [{ id: "import", label: "Bestand overnemen", secs: 2 }, { id: "check", label: "Scan bekijken", secs: 5 }]
       : glass
       ? [
-          { id: "glass", label: `Hele glasplaat op ${dpi} dpi (lamp warmt op)`, secs: dpi >= 1200 ? 420 : 150 },
-          { id: "check", label: "Inlay rechtzetten en bijsnijden", secs: 40 },
+          { id: "pre", label: "Prescan hele glasplaat (lamp warmt op)", secs: 60 },
+          { id: "find", label: "Inlay zoeken", secs: 3 },
+          { id: "glass", label: `Inlay scherp scannen op ${dpi} dpi`, secs: dpi >= 1200 ? 200 : 70 },
+          { id: "check", label: "Inlay rechtzetten en bijsnijden", secs: 20 },
         ]
       : [
           { id: "pre", label: "Overzichtsscan (lamp warmt op)", secs: 60 },
@@ -789,18 +795,19 @@ async function doScan(fromFile) {
       scanSrc[res.path] = { bron: "bestand", bestand: source, tijd: new Date().toLocaleString("nl-NL") };
     } else {
       await ensureScanner();
-      const glassScan = async () => {
-        scanStatus(`De hele glasplaat scannen op ${dpi} dpi… (dat duurt een paar minuten)`);
-        return invoke("scan_now", { disc: scanDisc, preview: false, region: null });
+      const inlayScan = async (region) => {
+        scanStatus(`Inlay gevonden (${region.w} × ${region.h} mm met de rand erbij). Scherp scannen op ${dpi} dpi…`);
+        return invoke("scan_now", { disc: scanDisc, preview: false, region });
       };
       if (glass) {
+        const region = await findInlayOnGlass();
         scanSteps.step("glass");
-        res = await glassScan();
+        res = await inlayScan(region);
       } else {
         const region = await findDiscOnGlass();
         if (region && region.inlay) {
           scanSteps.step("scan" + dpi);
-          res = { ...(await glassScan()), inlay: true };
+          res = { ...(await inlayScan(region.region)), inlay: true };
         } else {
           scanStatus(`Cd gevonden. Scannen op ${dpi} dpi… (dat duurt even)`);
           scanSteps.step("scan" + dpi);
@@ -815,7 +822,7 @@ async function doScan(fromFile) {
     after = h;
   } catch (e) {
     scanSteps.fail("Scannen mislukt");
-    const noCd = String(e).startsWith("Geen cd gevonden");
+    const noCd = /^Geen (cd|inlay) gevonden/.test(String(e));
     scanStatus(noCd ? String(e) : `${e} Geen scanner beschikbaar? Gebruik 'Bestand…' of kies de scanner bij Opties > Instellingen.`, true);
   }
   scanBusy = false;
@@ -844,6 +851,22 @@ async function doScan(fromFile) {
     await loadScanProject();
     // Label rechtzetten en alles lezen (PaddleOCR).
     readScans(after.disc);
+  }
+}
+
+/** Prescan van de hele glasplaat; geeft het gebied (mm) van de inlay met 5 mm extra. */
+async function findInlayOnGlass() {
+  scanStatus("Prescan van de hele glasplaat (de inlay zoeken)…");
+  scanSteps.step("pre");
+  const pre = await invoke("scan_now", { disc: scanDisc, preview: true });
+  scanSteps.step("find");
+  const { bmp } = await loadScan(pre.path);
+  try {
+    const region = inlayRegion(bmp, pre.dpi / 25.4);
+    if (!region) throw "Geen inlay gevonden op de glasplaat. Ligt het kaartje erop, met de bedrukte kant naar beneden, en is de klep dicht?";
+    return region;
+  } finally {
+    bmp.close();
   }
 }
 

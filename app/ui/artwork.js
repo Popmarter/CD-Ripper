@@ -5,7 +5,27 @@
 
 const ART_MARGIN = 3; // pixels tussen de rand (van inlay of cd) en de snijlijn
 
-/** Het grote niet-witte vlak op een scan van de glasplaat (de inlay). Geeft de punten
+/** De kleur van de klep: de mediaan van de randen van de scan (wat spierwit is, zoals de
+ *  strook buiten de glasplaat, telt niet mee). Zonder klepkleur: wit. */
+function artBackground(d, W, H) {
+  const rs = [], gs = [], bs = [];
+  const band = Math.max(2, Math.round(Math.min(W, H) * 0.03));
+  const take = (x, y) => { const i = 4 * (y * W + x); if (Math.min(d[i], d[i + 1], d[i + 2]) >= 248) return; rs.push(d[i]); gs.push(d[i + 1]); bs.push(d[i + 2]); };
+  const step = Math.max(1, Math.round(Math.min(W, H) / 400));
+  for (let y = 0; y < H; y += step) for (let x = 0; x < W; x += step) if (x < band || y < band || x >= W - band || y >= H - band) take(x, y);
+  if (rs.length < 50) return { r: 255, g: 255, b: 255 };
+  const med = (a) => a.sort((p, q) => p - q)[a.length >> 1];
+  return { r: med(rs), g: med(gs), b: med(bs) };
+}
+
+/** Hoort deze pixel bij het voorwerp (niet de klep, niet spierwit)? */
+function artIsObject(d, i, bg) {
+  const r = d[i], g = d[i + 1], b = d[i + 2];
+  if (Math.min(r, g, b) >= 248) return false;
+  return Math.max(Math.abs(r - bg.r), Math.abs(g - bg.g), Math.abs(b - bg.b)) > 12;
+}
+
+/** Het grote vlak op een scan van de glasplaat dat van de klep afwijkt (de inlay). Geeft de punten
  *  (in pixels van bmp) van het grootste samenhangende vlak, of null. */
 function artBlob(bmp, pxPerMm) {
   const W = bmp.width, H = bmp.height;
@@ -13,9 +33,10 @@ function artBlob(bmp, pxPerMm) {
   const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(bmp, 0, 0);
   const d = x.getImageData(0, 0, W, H).data;
   c.width = c.height = 0;
-  // Niet wit: één kleurkanaal duidelijk onder het wit van de klep.
+  // Anders dan de klep (de kleur aan de randen gemeten).
+  const bg = artBackground(d, W, H);
   const dark = new Uint8Array(W * H);
-  for (let i = 0; i < W * H; i++) dark[i] = Math.min(d[4 * i], d[4 * i + 1], d[4 * i + 2]) < 232 ? 1 : 0;
+  for (let i = 0; i < W * H; i++) dark[i] = artIsObject(d, 4 * i, bg) ? 1 : 0;
   // Cellen van ~2 mm: een cel telt als er genoeg niet-wit in zit (stofjes vallen weg).
   const cs = Math.max(2, Math.round(2 * pxPerMm)), gw = Math.ceil(W / cs), gh = Math.ceil(H / cs);
   const cell = new Uint8Array(gw * gh);
@@ -95,6 +116,11 @@ async function inlayArtwork(disc, path) {
     const s = Math.min(1, 1500 / Math.max(bmp.width, bmp.height));
     const small = await createImageBitmap(bmp, { resizeWidth: Math.round(bmp.width * s), resizeHeight: Math.round(bmp.height * s), resizeQuality: "high" });
     const pts = artBlob(small, (dpi / 25.4) * s);
+    // De klepkleur van deze scan (aan de randen), om straks precies tot de inlay bij te snijden.
+    const sc = document.createElement("canvas"); sc.width = small.width; sc.height = small.height;
+    sc.getContext("2d").drawImage(small, 0, 0);
+    const bg = artBackground(sc.getContext("2d").getImageData(0, 0, sc.width, sc.height).data, sc.width, sc.height);
+    sc.width = sc.height = 0;
     small.close();
     if (!pts || pts.length < 200) throw new Error("geen inlay gevonden op de scan");
     // Precies op de volle scan: de rechthoek in volle pixels (punten uit de kleine versie,
@@ -111,7 +137,7 @@ async function inlayArtwork(disc, path) {
     ctx.rotate(a);
     ctx.drawImage(bmp, 0, 0);
     // De rand nog eens precies: na het draaien de witte rand eromheen tot op de pixel weg.
-    const tight = artTrim(c, ART_MARGIN);
+    const tight = artTrim(c, ART_MARGIN, bg);
     const png = await artPng(tight, dpi);
     c.width = c.height = 0; tight.width = tight.height = 0;
     const np = await invoke("scan_write", png, { headers: { "x-path": encodeURIComponent(path) } });
@@ -123,10 +149,10 @@ async function inlayArtwork(disc, path) {
 }
 
 /** Snijdt de witte rand van een canvas weg tot op `margin` pixels van het eerste niet-witte. */
-function artTrim(c, margin) {
+function artTrim(c, margin, bg) {
   const W = c.width, H = c.height;
   const d = c.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, W, H).data;
-  const nonWhite = (x, y) => { const i = 4 * (y * W + x); return Math.min(d[i], d[i + 1], d[i + 2]) < 232; };
+  const nonWhite = (x, y) => artIsObject(d, 4 * (y * W + x), bg);
   // Een rij/kolom telt als er meer dan een paar niet-witte pixels in staan (geen stofje).
   const rowHas = (y) => { let n = 0; for (let x = 0; x < W; x++) if (nonWhite(x, y) && ++n > 3) return true; return false; };
   const colHas = (x) => { let n = 0; for (let y = 0; y < H; y++) if (nonWhite(x, y) && ++n > 3) return true; return false; };
@@ -168,6 +194,18 @@ async function discArtwork(disc, path, name, rot = 0) {
   } finally {
     bmp.close();
   }
+}
+
+/** Op de prescan: waar ligt de inlay? Het gebied (mm) met 5 mm extra aan elke kant, of null. */
+function inlayRegion(bmp, pxPerMm) {
+  const pts = artBlob(bmp, pxPerMm);
+  if (!pts || pts.length < 100) return null;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (let i = 0; i < pts.length; i += 2) { const x = pts[i], y = pts[i + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  const mm = (v) => v / pxPerMm, Wm = mm(bmp.width), Hm = mm(bmp.height);
+  if (mm(x1 - x0) < 60 || mm(y1 - y0) < 60) return null;
+  const gx = Math.max(0, Math.floor(mm(x0) - 5)), gy = Math.max(0, Math.floor(mm(y0) - 5));
+  return { x: gx, y: gy, w: Math.min(Math.ceil(Wm - gx), Math.ceil(mm(x1) + 5 - gx)), h: Math.min(Math.ceil(Hm - gy), Math.ceil(mm(y1) + 5 - gy)) };
 }
 
 /** Op een overzichtsscan: ligt er een inlay (rechthoek van ongeveer 151×118 mm) in plaats van
