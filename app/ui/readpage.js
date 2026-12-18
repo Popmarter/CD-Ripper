@@ -639,7 +639,7 @@ function classifyLabel(lines, opts = {}) {
     m = t.match(/\b(PRODUCED|CO-PRODUCED|ARRANGED|RECORDED|MIXED|ENGINEERED|REMASTERED|WRITTEN|COMPOSED|CONDUCTED)\s+(AND\s+\w+\s+)?BY\b.*$/i);
     if (m) { put("credits", m[0]); take(i); continue; }
     // Prijscode ("PG 899", "PM 520").
-    m = t.match(/\b(PG|PM|PL|PK|PD|PE|PC|PR|PS|PT|PB|PH)\s?(\d{2,3})\b/);
+    m = t.match(/\b(PG|PM|PL|PK|PD|PE|PC|PR|PS|PT|PB|PH|PY|PX|PZ|PA|PO|PU|PW)\s?(\d{2,3})\b/);
     if (m && clean(t).length <= 10) { put("price_code", `${m[1]} ${m[2]}`); take(i); continue; }
     // Jaar bij ℗ of ©.
     m = t.match(/(℗|©|\(P\)|\(C\)|^P\s|^C\s|\bP\b|\bC\b)\s*(\d{4})\b(.*)/i) || t.match(/\b(19[4-9]\d|20[0-4]\d)\b\s+(BY\s+)?([A-Z].*(RECORDS|MUSIC|INC|LTD|GMBH|SRL|B\.?V|CORP|ENTERTAINMENT).*)$/i);
@@ -654,8 +654,9 @@ function classifyLabel(lines, opts = {}) {
     if (/^(COMPACT|DISC|DIGITAL AUDIO|COMPACT DISC|COMPACT DISC DIGITAL AUDIO)$/i.test(clean(t))) { put("format", "Compact Disc Digital Audio (logo)"); take(i); continue; }
     if (/^(STEREO|MONO)$/i.test(clean(t))) { put("format", clean(t).toUpperCase()); take(i); continue; }
     // Tracks: "1. BE NOT TOO HARD 2:49 - 2. ELEANOR RIGBY 2:18".
-    if (/^\s*\d{1,2}\s*[.)]/.test(t) || /\b\d{1,2}\s?[.)]\s?[A-Z][^0-9]{2,}\s\d{1,2}[:.]\d{2}/i.test(t)) {
-      for (const part of t.split(/(?=\b\d{1,2}\s?[.)]\s?[A-Z(])/i).map(clean).filter((x) => /[A-Z]{2}/i.test(x))) put("tracks", part.replace(/\s*-\s*$/, "").replace(/^(\d{1,2})\s?([.)])\s?/, "$1$2 "));
+    // Scheiding na het nummer: punt, haakje, sterretje, bolletje ("1*DISCOTHÈQUE", "2 • MOFO").
+    if (/^\s*\d{1,2}\s*[.)*•·★☆]/.test(t) || /\b\d{1,2}\s?[.)*•·★☆]\s?[A-Z][^0-9]{2,}\s\d{1,2}[:.]\d{2}/i.test(t)) {
+      for (const part of t.split(/(?=\b\d{1,2}\s?[.)*•·★☆]\s?[A-Z(À-Ý])/i).map(clean).filter((x) => /[A-Z]{2}/i.test(x))) put("tracks", part.replace(/[\s:;·.,-]+$/, "").replace(/^(\d{1,2})\s?[*•·★☆]\s?/, "$1. ").replace(/^(\d{1,2})\s?([.)])\s?/, "$1$2 "));
       trackLines.push({ out: out.length - 1, box: l.box });
       take(i); continue;
     }
@@ -720,7 +721,7 @@ function classifyLabel(lines, opts = {}) {
   // Artiest en titel: de grootste regels die nog over zijn (artiest staat meestal boven).
   const left = lines.map((l, i) => ({ ...l, i })).filter((l) => !used.has(l.i) && l.rest && key(l.rest).length >= 2 && !/^\d+$/.test(key(l.rest)));
   // Artiest of titel: geen losse logo-brokjes ("+he", "label") of onzekere lezingen.
-  const nameLike = (l) => key(l.rest).length >= 4 && !["AUSTRIA", "GERMANY", "HOLLAND", "ENGLAND", "FRANCE"].some((c) => likeness(c, l.rest) >= 0.6) && !/^(THE|LABEL|LTD|STEREO|MONO|DIGITAL|AUDIO|COMPACT|DISC)$/.test(key(l.rest)) && (l.conf ?? 1) >= 0.8;
+  const nameLike = (l) => key(l.rest).length >= 4 && !/^\s*\d{1,2}\s*[^\w\s]/.test(l.rest) && !["AUSTRIA", "GERMANY", "HOLLAND", "ENGLAND", "FRANCE"].some((c) => likeness(c, l.rest) >= 0.6) && !/^(THE|LABEL|LTD|STEREO|MONO|DIGITAL|AUDIO|COMPACT|DISC)$/.test(key(l.rest)) && (l.conf ?? 1) >= 0.8;
   // Artiest en titel: de twee bovenste regels die groot gedrukt zijn (minstens half zo
   // hoog als de grootste); de bovenste is meestal de artiest.
   const names = left.filter(nameLike);
