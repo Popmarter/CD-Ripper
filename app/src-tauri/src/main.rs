@@ -763,28 +763,6 @@ fn analyse_save(dir: String, json: String) -> Res<String> {
     Ok(f.display().to_string())
 }
 
-/// Een foto van Discogs (alleen i.discogs.com), als ruwe bytes.
-#[tauri::command]
-async fn discogs_image(url: String) -> Res<tauri::ipc::Response> {
-    if !url.starts_with("https://i.discogs.com/") {
-        return Err("alleen foto's van i.discogs.com".into());
-    }
-    let bytes = blocking(move || {
-        let resp = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_secs(30))
-            .user_agent("CD-Ripper/1.0")
-            .build()
-            .get(&url)
-            .call()?;
-        let mut buf = Vec::new();
-        use std::io::Read;
-        resp.into_reader().take(20 << 20).read_to_end(&mut buf)?;
-        Ok(buf)
-    })
-    .await?;
-    Ok(tauri::ipc::Response::new(bytes))
-}
-
 /// Eén GET op de Discogs-API met het token uit Instellingen. Alleen paden op api.discogs.com.
 #[tauri::command]
 async fn discogs_get(app: AppHandle, path: String) -> Res<serde_json::Value> {
@@ -1268,7 +1246,6 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             discogs_get,
-            discogs_image,
             concept_save,
             mbdump_status,
             mbdump_import,

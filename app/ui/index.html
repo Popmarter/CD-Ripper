@@ -58,47 +58,36 @@
 
   <!-- ============ Scannen ============ -->
   <div id="page-scan" class="page hidden">
-    <fieldset>
-      <legend>Scannen <span id="scan-project"></span></legend>
-      <div class="row" style="align-items:flex-start">
-        <div class="grow col">
-          <div id="scan-instruction" style="font-size:15px;font-weight:bold;min-height:44px"></div>
-          <div id="scan-status" class="muted" style="min-height:18px"></div>
-          <div class="row" style="margin-top:4px">
+    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <legend>Scannen, stap voor stap <span id="scan-project"></span></legend>
+      <div class="wz-wrap">
+        <div id="wz-steps" class="wz-steps"></div>
+        <div class="wz-main">
+          <h2 id="wz-title"></h2>
+          <div id="wz-sub" class="muted"></div>
+          <div id="wz-cols" class="wz-cols">
+            <div class="wz-todo">
+              <div class="wz-box"><h4 id="wz-todo-h">Wat je doet</h4><ol id="wz-todo"></ol></div>
+              <div class="wz-box"><h4>Zo ligt het op de glasplaat</h4><div id="wz-glass"></div><div id="wz-legend" class="muted" style="font-size:11px;text-align:center"></div></div>
+            </div>
+            <div class="wz-res">
+              <canvas id="wz-img" width="420" height="420" title="Klik: de scan op ware grootte openen"></canvas>
+              <ul id="wz-checks" class="wz-checks"></ul>
+            </div>
+          </div>
+          <div id="wz-final" class="wz-final hidden"></div>
+          <div class="row" style="margin-top:8px">
             <div class="progress grow"><div id="scan-bar"></div></div>
             <span id="scan-progress-text" style="width:260px">Gereed</span>
           </div>
-        </div>
-        <div class="btn-col">
-          <button id="btn-scan" class="default" disabled>Scan now</button>
-          <button id="btn-scan-file" disabled title="Een bestand gebruiken voor de scan die nu aan de beurt is (of 2 tot 5 tegelijk: de app herkent labelkant, speelkant en inlay)">Bestand…</button>
-          <button id="btn-scan-skip" disabled title="Deze scan overslaan (later kan hij alsnog: Toch scannen)">Overslaan</button>
-        </div>
-        <div class="btn-col">
-          <button id="btn-scan-read" disabled title="Alle scans zijn binnen en goed: nu lezen">Scans zijn goed, nu lezen</button>
-          <button id="btn-scan-swap" disabled title="Labelkant en speelkant omwisselen (ook de gedraaide scans)">Wissel kanten</button>
-          <button id="btn-scan-stop" disabled>Stoppen</button>
-        </div>
-      </div>
-    </fieldset>
-    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
-      <legend>Scans</legend>
-      <div class="row" style="align-items:flex-start;gap:12px;flex:1;min-height:0">
-        <div class="col grow" style="align-self:stretch;min-width:0;gap:4px">
-          <div id="scan-info" class="scan-info"></div>
-          <div class="list grow" style="min-height:0">
-            <table>
-              <thead><tr><th>Scan</th><th>Status</th><th>Bron</th><th>Resolutie</th><th>Pixels</th><th>Maat (mm)</th><th>Tijd</th><th>Op de scan</th><th>Artwork</th></tr></thead>
-              <tbody id="scan-discs"></tbody>
-            </table>
+          <div id="scan-status" class="muted" style="min-height:18px"></div>
+          <div class="wz-btns">
+            <button id="btn-wz-main" class="default" disabled>Scan</button>
+            <button id="btn-wz-second" class="hidden">Opnieuw scannen</button>
+            <a href="#" id="wz-file" class="hidden">of gebruik een bestand…</a>
           </div>
         </div>
-        <div id="scan-gallery" class="scan-gallery"></div>
       </div>
-      <p class="muted">Per cd 7 scans, de cd steeds strak in de hoek bij het pijltje: 1 inlay, 2 labelkant, 3 labelkant een stuk
-        rondgedraaid, 4 binnenring labelkant (3200 dpi), 5 binnenring speelkant (3200 dpi), 6 speelkant, 7 speelkant rondgedraaid.
-        De originelen blijven in de map Scans; rechtgezette, bijgesneden versies (witte achtergrond, 3 pixels rand) komen in de map
-        Artwork. Niet tevreden over een scan? Klik eronder op Opnieuw scannen. Pas na Scans zijn goed, nu lezen begint het lezen.</p>
     </fieldset>
   </div>
 

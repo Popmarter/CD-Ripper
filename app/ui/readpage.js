@@ -984,6 +984,25 @@ function classifyLabel(lines, opts = {}) {
 
 /** Een ringregel die code en perserij samen bevat ("CDEPC-463390 12 B9 MASTERED BY DADC
  *  AUSTRIA") in twee stukken knippen. */
+/** Bevestiging per code (zie pushRing). Alleen voor regels met minstens twee codes (woorden van
+ *  5+ tekens): daar zijn losse korte stukjes geen deel van de code. Een regel met één code en
+ *  korte stukjes erachter ("CDEPC-463390 12 B9") wordt nooit ingekort. Geeft null als het niet kan. */
+function codeConfirm(text, v4) {
+  if (!v4) return null;
+  const a = clean(text).split(/\s+/).filter(Boolean), b = clean(v4).split(/\s+/).map(fold).filter(Boolean);
+  if (a.filter((w) => key(w).length >= 5).length < 2) return null;
+  // Langste gemeenschappelijke rij woorden (in volgorde).
+  const n = a.length, m = b.length, L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = fold(a[i]) && fold(a[i]) === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const keep = [];
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (fold(a[i]) && fold(a[i]) === b[j]) { keep.push(i); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+  }
+  const dropped = a.filter((_, i) => !keep.includes(i));
+  if (!dropped.length || dropped.some((w) => key(w).length > 2)) return null;
+  return { text: keep.map((i) => a[i]).join(" "), dropped };
+}
+
 function splitRing(text) {
   const t = clean(text), m = t.match(/^(.*?\d.*?)\s*((MASTERED|MANUFACTURED|MADE|PRESSED)\s?(BY|IN)\b.*)$/i);
   return m && key(m[1]).length >= 5 ? [clean(m[1]), clean(m[2])] : [t];
@@ -1027,10 +1046,10 @@ function classifyRing(text) {
 /** Leest de scans van cd `k` en toont de tabel. */
 async function readScans(k) {
   const sp = scanProj && scanProj.list.find((d) => d.disc === k);
-  if (!sp || !sp.play || !sp.label || readBusy) return;
+  if (!sp || !(sp.hub_play || sp.play) || !sp.label || readBusy) return;
   readBusy = true;
   readShown = k;
-  const info = (readInfo[k] = { rows: [], state: "busy", dir: sp.play.replace(/[\\/][^\\/]+$/, "") });
+  const info = (readInfo[k] = { rows: [], state: "busy", dir: sp.label.replace(/[\\/][^\\/]+$/, "") });
   showPage("page-read");
   renderRead();
   readSteps.start([
@@ -1099,6 +1118,11 @@ async function readScans(k) {
     const keepImgs = (r, side) => { const imgs = r.imgs || (r.img ? [r.img] : []); if (imgs.length) info.ringImgs.push({ side, text: r.text, imgs }); };
     const turnNote = (side) => (t) => log(`${side}: extra scan ${t}.`);
     const pushRing = (r, side) => {
+      // Bevestiging per code: lazen v6 en v4 dezelfde codes, en verschillen ze alleen in losse
+      // korte stukjes (rommel als "2" of "11" uit puntjes en blokjes), dan blijven alleen de
+      // codes die beide lazen over, en die zijn bevestigd.
+      const pc = r.via && r.via.length ? null : codeConfirm(r.text, r.check && r.check.text);
+      if (pc) { log(`${side}: bevestigd per code: "${pc.text}" (weggelaten, niet door v4 gelezen: ${pc.dropped.join(", ")}).`); r = { ...r, text: pc.text, via: ["v4 (per code)"] }; }
       const parts = splitRing(sidCompact(r.text));
       for (const part of parts) {
         const via = r.via && r.via.length ? r.via : confirmedBy(r.check, part) ? ["v4"] : [];
@@ -1121,6 +1145,14 @@ async function readScans(k) {
     const labelRing = sp.hub_label || sp.label, labelExtra = [sp.hub_label2, sp.hub_label ? sp.label : null, sp.label2].filter(Boolean);
     const labelLines = await readRing(labelRing, labelExtra, turnNote("Labelkant"), { blurMm: 0.045 });
     for (const r of labelLines) { keepImgs(r, "labelkant"); pushRing(r, "labelkant (binnenring)"); }
+    // De gravure van de speelkant is door het plastic heen ook op de labelkant te zien: leest de
+    // labelkant precies dezelfde tekst op dezelfde ring (±1 mm), dan is dat een tweede lezing.
+    for (const a of ring) {
+      if (a.ok || key(a.text).length < 5 || a.r == null) continue;
+      const play = /^speelkant/.test(a.side);
+      const b = ring.find((x) => x !== a && /^speelkant/.test(x.side) !== play && x.r != null && Math.abs(x.r - a.r) <= 1 && key(x.text) === key(a.text));
+      if (b) { a.ok = true; a.via = [...(a.via || []), play ? "binnenring labelkant" : "binnenring speelkant"]; log(`Bevestigd door de andere kant: ${a.text} (${a.r.toFixed(1)} mm).`); }
+    }
     for (const r of bestReadings(ring)) {
       // Uit welke stukken op de ring deze regel bestaat ("CDEPC-463390 + 12 + B9").
       const src = ring.find((x) => x.text === r.text && x.pieces && x.pieces.length > 1);

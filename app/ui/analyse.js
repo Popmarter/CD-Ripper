@@ -287,7 +287,6 @@ async function anRun(info, k, say, answers = {}, pack = "") {
       c.pts += { ok: 1, deels: 0.5, lijkt: 0.5, niet: 0 }[best.mark] * (weight[f] || 1);
     }
     try { const h = await kdMeasure(info, remaining, say); if (h) checks.push(h); } catch (e) { checks.push(`Meting (PaddleOCR v6): niet gelukt (${e.message || e}).`); }
-    try { const h = await kdComparePhotos(remaining, say); if (h) checks.push(h); } catch (e) { checks.push(`Foto's vergelijken: niet gelukt (${e.message || e}).`); }
     steps.push({ title: "5. Gericht controleren", text: checks.length ? checks.join(" ") : "Vergeleken met wat de scans lazen (zie de tabel hieronder).", n: remaining.length });
   }
   if (mbRel) for (const c of remaining) if ((mbRel.discogs || []).includes(c.r.id)) { c.hint += "MusicBrainz koppelt deze uitgave (bewering). "; c.pts += 0.5; }

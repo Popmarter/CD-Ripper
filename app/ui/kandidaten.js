@@ -367,12 +367,11 @@ async function kdIdentify(info, progress) {
   // Uitgaven die alleen passen omdat Discogs een veld leeg laat, apart melden.
   const empties = remaining.filter((c) => !(outcome.kind === "one" && c.r.id !== outcome.release) && diffs.some((k) => KD_ON_DISC.has(k) && c.marks[k] && c.marks[k].mark === "leeg"));
   if (empties.length) outcome.empty = empties.map((c) => `r${c.r.id}: ${diffs.filter((k) => KD_ON_DISC.has(k) && c.marks[k].mark === "leeg").map((k) => KD_NAMES[k]).join(", ")} leeg op Discogs`);
-  // Hulp (geen hard bewijs): de PaddleOCR-meting en de foto's op Discogs, alleen als er
+  // Hulp (geen hard bewijs): de PaddleOCR-meting, alleen als er
   // nog meer dan één uitgave over is.
   if (remaining.length > 1) {
     const hints = [];
     try { const h = await kdMeasure(info, remaining, progress); if (h) hints.push(h); } catch (e) { hints.push(`Meting (PaddleOCR v6): niet gelukt (${e.message || e}).`); }
-    try { const h = await kdComparePhotos(remaining, progress); if (h) hints.push(h); } catch (e) { hints.push(`Foto's vergelijken: niet gelukt (${e.message || e}).`); }
     if (hints.length) outcome.hints = hints;
   }
   return { steps, cands, diffs, remaining, outcome };
@@ -493,124 +492,6 @@ async function kdJoinPieces(imgs) {
   let at = gap;
   bmps.forEach((b, i) => { x.drawImage(b, at, 0, ws[i], H); at += ws[i] + gap; b.close(); });
   return c.toDataURL("image/jpeg", 0.92).split(",")[1];
-}
-
-/** De cd op een beeld rond afgerold (48 stralen van 25% tot 98% van de straal × 256
- *  hoeken, grijswaarden, genormaliseerd). Zo zijn twee beelden van een cd te vergelijken,
- *  hoe de cd ook gedraaid lag. */
-function kdImageFeatures(src, cx, cy, rad) {
-  const S = 256, c = document.createElement("canvas"); c.width = c.height = S;
-  const x = c.getContext("2d", { willReadFrequently: true });
-  x.fillStyle = "#fff"; x.fillRect(0, 0, S, S);
-  x.drawImage(src, cx - rad, cy - rad, 2 * rad, 2 * rad, 0, 0, S, S);
-  const p = x.getImageData(0, 0, S, S).data;
-  // Drie kanalen: helderheid en twee kleurverschillen (een rode of blauwe balk telt mee).
-  const R = 48, A = 256, out = new Float32Array(3 * R * A);
-  for (let i = 0; i < R; i++) {
-    const r = (0.25 + (0.73 * i) / (R - 1)) * (S / 2);
-    for (let j = 0; j < A; j++) {
-      const a = (j / A) * 2 * Math.PI, px = Math.min(S - 1, Math.max(0, Math.round(S / 2 + r * Math.cos(a)))), py = Math.min(S - 1, Math.max(0, Math.round(S / 2 + r * Math.sin(a))));
-      const q = (py * S + px) * 4;
-      out[i * A + j] = 0.299 * p[q] + 0.587 * p[q + 1] + 0.114 * p[q + 2];
-      out[R * A + i * A + j] = p[q] - p[q + 1];
-      out[2 * R * A + i * A + j] = p[q + 2] - (p[q] + p[q + 1]) / 2;
-    }
-  }
-  // Helderheid genormaliseerd; de kleurkanalen met dezelfde schaal (anders wordt een grijze cd
-  // met wat ruis "kleurrijk").
-  const n = R * A;
-  let m = 0; for (let k = 0; k < n; k++) m += out[k]; m /= n;
-  let sd = 0; for (let k = 0; k < n; k++) { out[k] -= m; sd += out[k] ** 2; }
-  sd = Math.sqrt(sd / n) || 1;
-  for (let k = 0; k < 3 * n; k++) out[k] /= sd;
-  return out;
-}
-/** Hoe goed twee afgerolde cd's overeenkomen bij de best passende draaiing (-1..1). */
-function kdImageSim(a, b) {
-  // Genormaliseerde correlatie over alle drie de kanalen, bij de best passende draaiing.
-  const R = 48, A = 256, C = 3;
-  let na = 0, nb = 0;
-  for (let k = 0; k < C * R * A; k++) { na += a[k] * a[k]; nb += b[k] * b[k]; }
-  const norm = Math.sqrt(na * nb) || 1;
-  let best = -1;
-  for (let off = 0; off < A; off++) {
-    let s = 0;
-    for (let c = 0; c < C; c++) for (let i = 0; i < R; i++) { const o = (c * R + i) * A; for (let j = 0; j < A; j++) s += a[o + j] * b[o + ((j + off) % A)]; }
-    best = Math.max(best, s / norm);
-  }
-  return best;
-}
-
-// Vanaf deze overeenkomst (na de best passende draaiing) heet een foto "gelijk".
-const KD_SAME = 0.7;
-
-/** Staat er een cd op deze foto? Zo ja: { x, y, rad } van de cd. Foto's op Discogs hebben
- *  geen schaal, dus een paar schattingen (cd vult het beeld, of iets kleiner). */
-function kdDiscOnPhoto(bmp) {
-  const m = Math.min(bmp.width, bmp.height);
-  if (m < 150) return null;
-  for (const frac of [1, 0.8, 0.6]) {
-    const ppm = (m * frac) / (2 * CD_GEOM.outerR);
-    let found = [];
-    try { found = locateDiscs(bmp, ppm); } catch { found = []; }
-    const d = found[0];
-    if (!d) continue;
-    const rad = CD_GEOM.outerR * ppm;
-    // De hele cd moet op de foto staan (een beetje rand eraf mag).
-    if (d.x - rad < -0.1 * rad || d.y - rad < -0.1 * rad || d.x + rad > bmp.width + 0.1 * rad || d.y + rad > bmp.height + 0.1 * rad) continue;
-    return { x: d.x, y: d.y, rad: Math.min(rad, d.x, d.y, bmp.width - d.x, bmp.height - d.y) };
-  }
-  return null;
-}
-
-/** De scan van een kant van de cd vergelijken met de foto's van de cd zelf (niet de hoes)
- *  van elke resterende uitgave op Discogs. Per uitgave: "gelijk", "niet gelijk" of "geen
- *  cd-foto op Discogs". Foto's van verschillende uitgaven worden nooit met elkaar
- *  vergeleken. Telt alleen als hulp, sluit niets uit. */
-async function kdComparePhotos(remaining, progress) {
-  if (!settings.discogs_token) return "Foto's vergelijken: vul je Discogs-token in bij Instellingen.";
-  const sp = scanProj && scanProj.list.find((d) => d.disc === readShown);
-  if (!sp || (!sp.label && !sp.play)) return null;
-  progress("Foto's van de cd op Discogs vergelijken met je scans…");
-  // Kenmerken van de eigen scans (labelkant en speelkant).
-  const mine = [];
-  for (const [path, side] of [[sp.label, "labelkant"], [sp.play, "speelkant"]]) {
-    if (!path) continue;
-    const { bytes, bmp, scale } = await loadScan(path, 1600);
-    try {
-      const dpi = readDpi(bytes);
-      const ppm = ((dpi >= 150 ? dpi : settings.scan_dpi || 1200) / 25.4) * scale;
-      const d = singleDisc(bmp, ppm);
-      mine.push({ side, f: kdImageFeatures(bmp, d.x, d.y, Math.min(CD_GEOM.outerR * ppm, d.x, d.y, bmp.width - d.x, bmp.height - d.y)) });
-    } finally {
-      bmp.close();
-    }
-  }
-  const lines = [];
-  for (const c of remaining.slice(0, 4)) {
-    let rel;
-    try { rel = await invoke("discogs_get", { path: `/releases/${c.r.id}` }); } catch (e) { lines.push(`r${c.r.id}: foto's niet op te halen.`); continue; }
-    let discPhotos = 0, same = null;
-    for (const im of (rel.images || []).slice(0, 10)) {
-      let b;
-      try { b = await createImageBitmap(new Blob([await invoke("discogs_image", { url: im.uri || im.uri150 })])); } catch { continue; }
-      try {
-        const d = kdDiscOnPhoto(b);
-        if (!d) continue; // hoes, achterkant, boekje: niet gebruiken
-        discPhotos++;
-        const f = kdImageFeatures(b, d.x, d.y, d.rad);
-        for (const m of mine) if (kdImageSim(m.f, f) >= KD_SAME) same = m.side;
-      } finally {
-        b.close();
-      }
-      if (same) break;
-    }
-    const verdict = !discPhotos ? "geen cd-foto op Discogs" : same ? `gelijk (${same})` : "niet gelijk";
-    if (same) c.hint = (c.hint || "") + "Cd-foto op Discogs gelijk aan je scan. ";
-    else if (discPhotos) c.hint = (c.hint || "") + "Cd-foto op Discogs niet gelijk aan je scan. ";
-    lines.push(`r${c.r.id}: ${verdict}`);
-  }
-  return `Cd-foto's op Discogs vergeleken met je scans (hulp, geen hard bewijs): ${lines.join("; ")}.`;
 }
 
 /** Concept-inzending voor Discogs als geen enkele uitgave past: alle gelezen velden en de

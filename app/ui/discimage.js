@@ -267,7 +267,14 @@ function fullDiscImage(bmp, pxPerMm, cx, cy, maxPx, label, rotateDeg = 0) {
    Score = mean edge strength in the ring 26–56 mm from the centre, plus a little for colour
    variation. The two scans of one disc are compared with each other. */
 function printedScore(bmp, pxPerMm, cx, cy) {
-  const s = Math.min(1, 4 / pxPerMm), R = 57 * pxPerMm;
+  return ringPrint(bmp, pxPerMm, cx, cy, 26, 56);
+}
+
+/** Hoe bedrukt is de ring van r0 tot r1 mm rond (cx, cy)? Randen (lichtsprongen) plus de
+ *  spreiding van de kleurverzadiging: een bedrukt label scoort hoog, de glimmende speelkant laag.
+ *  Voor de binnenring-scans (tot 30 mm) wordt de ring van 24 tot 29 mm gebruikt. */
+function ringPrint(bmp, pxPerMm, cx, cy, r0mm, r1mm) {
+  const s = Math.min(1, 4 / pxPerMm), R = (r1mm + 1) * pxPerMm;
   const w = Math.max(8, Math.round(2 * R * s));
   const c = document.createElement("canvas"); c.width = c.height = w;
   const ctx = c.getContext("2d", { willReadFrequently: true });
@@ -275,7 +282,7 @@ function printedScore(bmp, pxPerMm, cx, cy) {
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(bmp, cx - R, cy - R, 2 * R, 2 * R, 0, 0, w, w);
   const d = ctx.getImageData(0, 0, w, w).data;
-  const mm = w / (2 * 57), r0 = 26 * mm, r1 = 56 * mm, mid = w / 2;
+  const mm = w / (2 * (r1mm + 1)), r0 = r0mm * mm, r1 = r1mm * mm, mid = w / 2;
   const gray = i => d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
   let edge = 0, sat = 0, satSq = 0, n = 0;
   for (let y = 1; y < w - 1; y++) {
