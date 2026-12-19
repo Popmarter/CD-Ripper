@@ -68,6 +68,15 @@ pub fn drive_offset(drive: &dyn CdDrive) -> anyhow::Result<(i64, String)> {
 
 /// Leest TOC en subkanaal (MCN, ISRC's, pauzes).
 pub fn inspect(drive: &mut dyn CdDrive, offset: (i64, String)) -> anyhow::Result<DiscInfo> {
+    inspect_with(drive, offset, &mut |_, _| {})
+}
+
+/// Als [`inspect`], met `progress(track, tracks)` per track (pauzes en ISRC's zoeken).
+pub fn inspect_with(
+    drive: &mut dyn CdDrive,
+    offset: (i64, String),
+    progress: &mut dyn FnMut(usize, usize),
+) -> anyhow::Result<DiscInfo> {
     let toc = drive.read_toc()?;
     let range = toc.rip_range()?;
     let mcn = drive.read_mcn().unwrap_or(None);
@@ -75,6 +84,7 @@ pub fn inspect(drive: &mut dyn CdDrive, offset: (i64, String)) -> anyhow::Result
     let mut tracks = Vec::new();
     let mut subchannel_ok = true;
     for (i, t) in audio.iter().enumerate() {
+        progress(i + 1, audio.len());
         let idx = toc.tracks.iter().position(|x| x.number == t.number).unwrap_or(0);
         let end = toc.track_end(idx, &range);
         let pregap = if i == 0 {
@@ -129,8 +139,24 @@ fn find_pregap(drive: &mut dyn CdDrive, prev_start: i32, start: i32, number: u8)
     if track != number || index != 0 {
         return Some(start);
     }
-    // Binair zoeken naar de eerste sector die al bij `number` hoort.
-    let (mut lo, mut hi) = (prev_start + 1, start - 1);
+    // Pauzes zijn meestal kort: eerst in stappen terug vanaf `start` (1, 2,
+    // 4, 8 s...), zodat het station dicht bij de trackgrens blijft zoeken,
+    // dan binair binnen dat stuk naar de eerste sector die bij `number` hoort.
+    let first = prev_start + 1;
+    let mut hi = start - 1;
+    let mut lo = first;
+    let mut step = 75;
+    while hi > first {
+        let probe = (start - 1 - step).max(first);
+        let (t, _) = q_track(drive, probe)?;
+        if t == number {
+            hi = probe;
+            step *= 2;
+        } else {
+            lo = probe + 1;
+            break;
+        }
+    }
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
         let (t, _) = q_track(drive, mid)?;
@@ -180,6 +206,8 @@ pub struct RipResult {
     pub accurate: bool,
     pub seconds: u64,
     pub log: String,
+    /// DR en LUFS (ook in dr.txt en lufs.txt).
+    pub loudness: crate::loudness::DiscLoudness,
 }
 
 /// Lezer over een stuk van het tussenbestand die meteen CRC32, de
@@ -223,6 +251,8 @@ pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
 /// Bestandsnamen van de image, de cue-sheet en het logboek.
 pub const IMAGE_FLAC: &str = "cd.flac";
 pub const IMAGE_CUE: &str = "cd.cue";
+pub const DR_TXT: &str = "dr.txt";
+pub const LUFS_TXT: &str = "lufs.txt";
 pub const IMAGE_LOG: &str = "cd.log";
 
 /// Ript de cd: eerst de image (één FLAC van de hele cd) met cue-sheet en
@@ -330,6 +360,31 @@ fn rip_inner(
     }
     progress("Tracks schrijven", n as u64, n as u64);
 
+    // 3. Dynamiek (DR) en luidheid (LUFS) per track en van de hele cd.
+    let mut meters = Vec::new();
+    for (i, t) in info.tracks.iter().enumerate() {
+        opts_cancel(&opts)?;
+        progress("DR en LUFS meten", i as u64, n as u64);
+        let s0 = sample_of(t.start_lba);
+        let s1 = if i + 1 < n { sample_of(info.tracks[i + 1].start_lba) } else { total_samples };
+        seek(&mut raw, &layout, s0)?;
+        let mut m = crate::loudness::TrackMeter::new(t.number)?;
+        let mut left = ((s1 - s0) * 4) as usize;
+        let mut buf = vec![0u8; 1 << 20];
+        let mut samples = Vec::with_capacity(buf.len() / 2);
+        while left > 0 {
+            let chunk = left.min(buf.len());
+            raw.read_exact(&mut buf[..chunk])?;
+            samples.clear();
+            samples.extend(buf[..chunk].as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)));
+            m.add(&samples)?;
+            left -= chunk;
+        }
+        meters.push(m);
+    }
+    let loudness = crate::loudness::finish(meters)?;
+    progress("DR en LUFS meten", n as u64, n as u64);
+
     let (ar_status, ar_found, verdicts) = match &ar_lookup {
         Ok(Some(p)) if !p.is_empty() => ("gevonden".to_string(), true, accuraterip::verify(p, &crcs)),
         Ok(_) => ("niet in de database".to_string(), false, vec![TrackVerdict::default(); n]),
@@ -379,9 +434,15 @@ fn rip_inner(
         accurate,
         seconds: started.elapsed().as_secs(),
         log: String::new(),
+        loudness,
     };
     res.log = log_text(info, &report, &res, &crcs);
     std::fs::write(image_dir.join(IMAGE_LOG), &res.log)?;
+    let title = format!("Cd {:08X}, {} tracks", info.ids.cddb, n);
+    for dir in [image_dir, tracks_dir] {
+        std::fs::write(dir.join(DR_TXT), crate::loudness::dr_text(&res.loudness, &title))?;
+        std::fs::write(dir.join(LUFS_TXT), crate::loudness::lufs_text(&res.loudness, &title))?;
+    }
     Ok(res)
 }
 

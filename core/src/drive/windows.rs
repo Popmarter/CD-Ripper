@@ -28,6 +28,9 @@ const IOCTL_STORAGE_EJECT_MEDIA: u32 = 0x002D_4808;
 const IOCTL_STORAGE_CHECK_VERIFY: u32 = 0x002D_4800;
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_NOT_READY: i32 = 21;
+const ERROR_MEDIA_CHANGED: i32 = 1110;
+/// Snelle controle zonder leesrechten (FILE_ANY_ACCESS).
+const IOCTL_STORAGE_CHECK_VERIFY2: u32 = 0x002D_0800;
 /// Grootte van de uitgelijnde transferbuffer (ruim boven 20 x 2352 bytes).
 const BOUNCE_SIZE: usize = 64 * 1024;
 /// Veel adapters (USB, AHCI) eisen een uitgelijnde databuffer; met een
@@ -101,6 +104,89 @@ pub fn list_drives() -> Vec<String> {
         .map(|i| format!("{}:", (b'A' + i) as char))
         .filter(|d| unsafe { GetDriveTypeW(wide(&format!("{d}\\")).as_ptr()) } == DRIVE_CDROM)
         .collect()
+}
+
+/// Snelle controle of er een cd in het station ligt, zonder het station
+/// te identificeren (geen INQUIRY): handig om de lade elke seconde te bewaken.
+pub fn media_present(letter: &str) -> bool {
+    let letter = format!("{}:", letter.trim_end_matches(['\\', ':']).to_ascii_uppercase());
+    let path = wide(&format!("\\\\.\\{letter}"));
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut returned = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_CHECK_VERIFY2,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    let err = std::io::Error::last_os_error().raw_os_error();
+    unsafe {
+        CloseHandle(handle);
+    }
+    // "Media gewisseld" betekent: er is net een cd geplaatst.
+    if ok != 0 || err == Some(ERROR_MEDIA_CHANGED) {
+        return true;
+    }
+    if err == Some(ERROR_NOT_READY) {
+        return false;
+    }
+    // Niet elk stuurprogramma kent de snelle controle: dan de gewone, met leesrechten.
+    media_present_read(&letter)
+}
+
+fn media_present_read(letter: &str) -> bool {
+    let path = wide(&format!("\\\\.\\{letter}"));
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut returned = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_CHECK_VERIFY,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    let err = std::io::Error::last_os_error().raw_os_error();
+    unsafe {
+        CloseHandle(handle);
+    }
+    ok != 0 || err == Some(ERROR_MEDIA_CHANGED)
 }
 
 /// Paginagrens-uitgelijnde buffer voor SPTI-transfers.
@@ -356,7 +442,12 @@ impl WinDrive {
     fn media_present_impl(&mut self) -> bool {
         let mut none = [0u8; 0];
         let mut out = [0u8; 0];
-        self.ioctl_read(IOCTL_STORAGE_CHECK_VERIFY, &mut none, &mut out).is_ok()
+        match self.ioctl_read(IOCTL_STORAGE_CHECK_VERIFY, &mut none, &mut out) {
+            Ok(_) => true,
+            Err(e) => {
+                e.downcast_ref::<std::io::Error>().and_then(std::io::Error::raw_os_error) == Some(ERROR_MEDIA_CHANGED)
+            }
+        }
     }
 }
 

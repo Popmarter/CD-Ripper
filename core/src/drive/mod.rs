@@ -98,6 +98,23 @@ pub fn list() -> Vec<String> {
     }
 }
 
+/// `true` als er een cd in het station ligt; snel genoeg om elke seconde
+/// te vragen (het station wordt niet geïdentificeerd).
+pub fn media_present(letter: &str) -> bool {
+    if simulated() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        windows::media_present(letter)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = letter;
+        false
+    }
+}
+
 /// Opent een station.
 pub fn open(letter: &str) -> anyhow::Result<Box<dyn CdDrive + Send>> {
     if simulated() {
