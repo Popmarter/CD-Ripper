@@ -150,7 +150,7 @@ a.link { color: #0066cc; text-decoration: underline; cursor: pointer; }
 
 .scan-fig { margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .scan-fig figcaption { font-weight: bold; }
-.scan-fig canvas { width: 300px; height: 300px; background: #222; border: 1px solid #a0a0a0; }
+.scan-fig canvas { width: 220px; height: 220px; background: #222; border: 1px solid #a0a0a0; }
 #scan-discs tr { cursor: default; }
 #scan-discs tr.grp td { font-weight: bold; background: #e8e8e8; }
 #scan-discs tr.now td { background: #fff3c4; }
@@ -181,3 +181,9 @@ a.link { color: #0066cc; text-decoration: underline; cursor: pointer; }
 
 #read-rows tr.grp td { font-weight: bold; background: #e8e8e8; }
 #read-rows tr.rest td:first-child { color: #555; }
+.hub-fig canvas { cursor: pointer; }
+.hub-fig div { font-size: 11px; max-width: 300px; }
+tr.kd-green td, .kd-green { background: #d7f0d0; }
+tr.kd-yellow td, .kd-yellow { background: #fbf1c2; }
+#page-scan .btn-col { width: 130px; }
+.hub-fig div { max-width: 220px; }

@@ -177,6 +177,16 @@ function kdCheck(value, pool, kind) {
   return { mark, sim: best, seen };
 }
 
+/** Kleur van een overgebleven kandidaat: groen = de gekozen uitgave; geel = past ook, maar op
+ *  Discogs staat te weinig om hem uit te sluiten of te kiezen. Geeft { cls, text }. */
+function kdTint(c, o, cols) {
+  const empty = (cols || []).filter((k) => { const v = (c.marks[k] && c.marks[k].values) || (c.f && c.f[k]) || []; return !v.length; });
+  const miss = empty.length ? `; op Discogs ontbreekt: ${empty.map((k) => KD_NAMES[k]).join(", ")}` : "";
+  if (o && o.kind === "one" && c.r.id === o.release) return { cls: "kd-green", text: "gekozen: past bij alle feiten" };
+  if (o && o.kind === "one") return { cls: "kd-yellow", text: `past ook, maar is niet te bevestigen${miss}` };
+  return { cls: "kd-yellow", text: `past${miss}${o && o.kind === "more" ? " (nog niet te kiezen)" : ""}` };
+}
+
 /**
  * De hele zoektocht met de lokale data. Geeft { steps, cands, diffs, remaining, outcome }.
  */
@@ -649,16 +659,16 @@ function renderKd(res) {
     const rows = [...res.remaining, ...res.cands.filter((c) => c.out)];
     for (const c of rows) {
       const r = c.r;
-      html += `<tr${c.out ? ' class="muted"' : ""}><td>${link(r.id)}</td><td>${esc(r.country || "")} ${esc(String(r.released || "").slice(0, 4))}</td><td>${esc(((r.labels || [])[0] || {}).name || "")} ${esc(((r.labels || [])[0] || {}).catno || "")}</td>`;
+      const tint = kdTint(c, o, cols);
+      html += `<tr class="${c.out ? "muted" : tint.cls}"><td>${link(r.id)}</td><td>${esc(r.country || "")} ${esc(String(r.released || "").slice(0, 4))}</td><td>${esc(((r.labels || [])[0] || {}).name || "")} ${esc(((r.labels || [])[0] || {}).catno || "")}</td>`;
       for (const k of cols) {
         const mk = c.marks[k] || { mark: "leeg", values: [] };
         const vals = (mk.values || []).length ? mk.values.slice(0, 3).map(esc).join("<br>") : `<span class="muted">(leeg op Discogs)</span>`;
         html += `<td title="${esc(KD_TIP[mk.mark] || "")}${mk.seen ? `: ${esc(mk.seen)}` : ""}">${KD_MARK[mk.mark] ? `<b>${KD_MARK[mk.mark]}</b> ` : ""}${vals}</td>`;
       }
-      const noMx = !c.out && res.diffs.includes("matrix") && c.marks.matrix && c.marks.matrix.mark === "leeg";
-      html += `<td>${c.out ? esc(c.out) : noMx ? "niet te controleren (geen matrix op Discogs)" : "past"}${c.hint ? `<br><span class="muted">hulp: ${esc(c.hint.trim())}</span>` : ""}</td></tr>`;
+      html += `<td>${c.out ? esc(c.out) : esc(tint.text)}${c.hint ? `<br><span class="muted">hulp: ${esc(c.hint.trim())}</span>` : ""}</td></tr>`;
     }
-    html += `</table><div class="muted" style="margin-top:4px">✓ gelezen in de scan · ½ alleen het begin gelezen · ≈ lijkt erop · – niet gelezen (sluit niets uit)</div>`;
+    html += `</table><div class="muted" style="margin-top:4px"><span class="kd-green">&nbsp;groen&nbsp;</span> de gekozen uitgave · <span class="kd-yellow">&nbsp;geel&nbsp;</span> past ook, maar Discogs heeft te weinig gegevens om te kiezen · ✓ gelezen in de scan · ½ alleen het begin gelezen · ≈ lijkt erop · – niet gelezen (sluit niets uit)</div>`;
   }
   box.innerHTML = html;
   box.querySelectorAll("a[data-url]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); invoke("open_url", { url: a.dataset.url }); }));

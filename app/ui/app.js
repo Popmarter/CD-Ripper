@@ -415,6 +415,7 @@ const firstScan = {}; // cd -> [{ path, score, preview }, …] (scans tot nu toe
 const previews = {}; // cd -> { play, label } (dataURL's)
 const redo = new Set(); // cd's die opnieuw gescand worden
 const inlayWait = new Set(); // cd's waarvan de vier cd-scans binnen zijn; nu nog de inlay (scan 5)
+const hubWait = new Set(); // cd's waarvan de inlay binnen (of overgeslagen) is; nu nog de binnenring (scan 6)
 const scanSrc = {}; // pad van een nieuwe scan -> { bron, bestand, tijd }
 let scanRowSel = null; // aangeklikte rij in de tabel Scans: { disc, slot }
 
@@ -429,6 +430,7 @@ const srcOf = (path, what) => ({ ...(scanSrc[path] || { bron: "scanner" }), wat:
 
 function scanState(d) {
   if (inlayWait.has(d.disc)) return "inlay";
+  if (hubWait.has(d.disc)) return "hub";
   if (firstScan[d.disc] && firstScan[d.disc].length) return "half";
   if (d.play && d.label && !redo.has(d.disc)) return "done";
   return "none";
@@ -532,7 +534,8 @@ function renderScan() {
     "draai de cd om: speelkant (de glimmende kant) naar beneden, en klik op Scan now (scan 3 van 4).",
     "draai de cd een stuk rond, speelkant nog steeds naar beneden, en klik op Scan now (scan 4 van 4).",
   ];
-  if (st === "inlay") text = `Cd ${scanDisc}: leg nu het inlaykaartje (de achterkant uit het doosje) met de bedrukte kant naar beneden op de glasplaat en klik op Scan now (scan 5 van 5). Geen inlay? Klik op Zonder inlay.`;
+  if (st === "inlay") text = `Cd ${scanDisc}: leg nu het inlaykaartje (de achterkant uit het doosje) met de bedrukte kant naar beneden op de glasplaat en klik op Scan now (scan 5 van 6). Geen inlay? Klik op Zonder inlay.`;
+  else if (st === "hub") text = `Cd ${scanDisc}: leg de cd met de speelkant (glimmend) naar beneden strak in de hoek van de glasplaat met het pijltje en klik op Scan now: de binnenring op 3200 dpi (scan 6 van 6, een paar minuten). Overslaan? Klik op Zonder binnenring.`;
   else if (cur && n > 0) text = `Cd ${scanDisc}: ${steps[n]}`;
   else if (!p || !p.list.length) text = "Rip eerst een cd, of kies Bestand > Scannen zonder rip.";
   else if (st === "none") text = `Cd ${scanDisc}: ${steps[0]}`;
@@ -543,11 +546,12 @@ function renderScan() {
   renderScanTable(p, cur, st);
   const can = !!cur && !scanBusy;
   $("btn-scan").disabled = !can || st === "done";
-  $("btn-scan-file").disabled = !can || st === "done";
+  $("btn-scan-file").disabled = !can || st === "done" || st === "hub";
   $("btn-scan-swap").disabled = !can || st !== "done";
   $("btn-scan-redo").disabled = !can || st === "none";
   $("btn-scan-stop").disabled = !scanBusy;
   $("btn-scan-noinlay").disabled = !can || st !== "inlay";
+  $("btn-scan-nohub").disabled = !can || st !== "hub";
   $("btn-scan-hub").disabled = !can;
   drawScanPreviews(cur, st);
 }
@@ -566,28 +570,29 @@ function renderScanTable(p, cur, st) {
   const dirOf = (f) => String(f || "").replace(/[\\/][^\\/]*$/, "");
   const first = p.list[0];
   const album = rel ? `${rel.artist} – ${rel.title}` : String(first.image_dir).split(/[\\/]/).filter(Boolean).pop();
-  const scanned = p.list.reduce((a, d) => a + SLOTS.slice(0, 5).filter(([k]) => d[k]).length, 0);
+  const scanned = p.list.reduce((a, d) => a + SLOTS.slice(0, 6).filter(([k]) => d[k]).length, 0);
   info.innerHTML = `<div><b>Album</b>${esc(album)}${rel ? "" : " <span class=\"muted\">(mapnaam)</span>"}</div>` +
-    `<div><b>Cd's</b>${p.discs} (${p.list.length} geript${p.ripped_all ? ", alles geript" : ""}) · ${scanned} van ${p.list.length * 5} scans binnen · scanresolutie ${settings.scan_dpi || 1200} dpi</div>` +
+    `<div><b>Cd's</b>${p.discs} (${p.list.length} geript${p.ripped_all ? ", alles geript" : ""}) · ${scanned} van ${p.list.length * 6} scans binnen · scanresolutie ${settings.scan_dpi || 1200} dpi</div>` +
     `<div><b>Rip</b>${esc(first.image_dir)}</div>` +
     `<div><b>Scans</b>${esc(first.image_dir)}${String(first.image_dir).includes("\\") ? "\\" : "/"}Scans · <b style="min-width:0">Artwork</b> ${esc(first.artwork_dir)}</div>`;
   const rows = [];
   for (const d of p.list) {
     const s2 = scanState(d);
     const k = (firstScan[d.disc] || []).length;
-    rows.push(`<tr class="grp${d.disc === scanDisc ? " sel" : ""}" data-disc="${d.disc}"><td colspan="9">Cd ${d.disc}${s2 === "done" ? " – klaar" : s2 === "inlay" ? " – nu de inlay" : k ? ` – ${k} van 4 cd-scans binnen` : ""}</td></tr>`);
+    rows.push(`<tr class="grp${d.disc === scanDisc ? " sel" : ""}" data-disc="${d.disc}"><td colspan="9">Cd ${d.disc}${s2 === "done" ? " – klaar" : s2 === "inlay" ? " – nu de inlay" : s2 === "hub" ? " – nu de binnenring" : k ? ` – ${k} van 4 cd-scans binnen` : ""}</td></tr>`);
     // Welke rij is nu aan de beurt?
     const busyNow = d.disc === scanDisc && s2 !== "done";
-    const nowSlot = !busyNow ? null : s2 === "inlay" ? "inlay" : ["label", "label2", "play", "play2"][k] || null;
+    const nowSlot = !busyNow ? null : s2 === "inlay" ? "inlay" : s2 === "hub" ? "hub_play" : ["label", "label2", "play", "play2"][k] || null;
     SLOTS.forEach(([slot, name], i) => {
       const file = d[slot];
       const pending = i < 4 && !file && (firstScan[d.disc] || [])[i];
       const fi = (d.info && d.info[slot]) || null;
       const note = (d.notes && d.notes[slot]) || (pending ? scanSrc[pending.path] : null) || {};
-      if (HUB_SLOTS.has(slot) && !file) return; // Scan Binnenring is een losse, optionele actie
+      // Binnenring: de eerste van de speelkant is scan 6; de rest is een losse, optionele actie.
+      if (HUB_SLOTS.has(slot) && !file && !(slot === "hub_play" && (s2 === "hub" || s2 === "done"))) return;
       let status = file ? "gescand" : pending ? "gescand (nog niet ingedeeld)" : "wacht";
       if (nowSlot === slot) status = scanBusy ? "bezig" : "nu aan de beurt";
-      if (!file && slot === "inlay" && s2 === "done") status = "overgeslagen";
+      if (!file && (slot === "inlay" || slot === "hub_play") && s2 === "done") status = "overgeslagen";
       const w = note.wia || null;
       const wiaTxt = w ? ` (${w.via ? `${esc(w.via)}, ` : ""}${esc(w.format || "?")}${w.fallback ? `, teruggevallen; geprobeerd: ${esc(w.tried || "")}` : ""}${w.bits ? `, ${w.bits} bit` : ""}${w.device ? `, ${esc(w.device)}` : ""}${w.requested_dpi && w.dpi && w.dpi < w.requested_dpi * 0.97 ? `, <b>gevraagd ${w.requested_dpi} dpi, gekregen ${w.dpi}</b>` : ""})` : "";
       const bron = note.bron === "bestand" ? `bestand${note.bestand ? `: ${esc(String(note.bestand).split(/[\\/]/).pop())}` : ""}` : file || pending ? `scanner${wiaTxt}` : "";
@@ -624,7 +629,32 @@ function drawDataUrl(canvas, url) {
 }
 
 const rowPreview = {}; // pad -> dataURL
+/** De binnenring-scans (Scan Binnenring) klein in beeld, met dpi en hoe gescand. Klik = openen. */
+function drawHubPreviews(cur) {
+  for (const side of ["play", "label"]) {
+    const c = $(`prev-hub-${side}`), cap = $(`cap-hub-${side}`);
+    const path = cur && cur[`hub_${side}`];
+    c.onclick = path ? () => invoke("open_folder", { path }).catch((e) => scanStatus(String(e), true)) : null;
+    if (!path) {
+      drawDataUrl(c, null);
+      cap.textContent = cur && hubWait.has(cur.disc) && side === "play" ? "nu aan de beurt (scan 6)" : "nog niet gescand";
+      continue;
+    }
+    const fi = (cur.info && cur.info[`hub_${side}`]) || null, note = (cur.notes && cur.notes[`hub_${side}`]) || {};
+    const w = note.wia || {};
+    const how = w.via || (w.format ? "WIA" : note.bron === "bestand" ? "bestand" : "");
+    const extra = cur[`hub_${side}2`] ? " · plus een tweede scan" : "";
+    cap.textContent = [fi && fi.dpi ? `${fi.dpi} dpi` : "", how ? `via ${how}` : "", fi && fi.w ? `${fi.w} × ${fi.h} px` : "", fi ? fi.time : note.tijd || ""].filter(Boolean).join(" · ") + extra;
+    if (rowPreview[path] === undefined) {
+      rowPreview[path] = null;
+      scanThumb(path).then((u) => { rowPreview[path] = u; drawDataUrl(c, u); }).catch(() => {});
+    }
+    drawDataUrl(c, rowPreview[path]);
+  }
+}
+
 async function drawScanPreviews(cur, st) {
+  drawHubPreviews(cur);
   const a = $("prev-a"), b = $("prev-b");
   if (!cur) { drawDataUrl(a, null); drawDataUrl(b, null); return; }
   if (scanRowSel && scanRowSel.disc === cur.disc && cur[scanRowSel.slot]) {
@@ -776,7 +806,10 @@ async function handleScan(res) {
       scanStatus("Inlay opgeslagen. Ga verder met de cd-scans.");
       return { inlayOnly: true, disc: k };
     }
-    return { first: false, disc: k };
+    // Nu nog de binnenring (scan 6), of Zonder binnenring.
+    hubWait.add(k);
+    await loadScanProject();
+    return { hubNext: true, disc: k };
   }
   scanStatus("Scan bekijken…");
   const cur = await analyseScan(res.path, res.dpi);
@@ -809,6 +842,7 @@ async function handleScan(res) {
 
 async function doScan(fromFile) {
   if (scanBusy) return;
+  if (!fromFile && hubWait.has(scanDisc)) return scanHub({ auto: true });
   let source = null, after = null;
   if (fromFile) {
     source = await window.__TAURI__.dialog.open({ title: "Kies 1 tot 5 bestanden (Ctrl-klik voor meer): labelkant, speelkant, inlay", multiple: true, filters: [{ name: "Scans", extensions: ["jpg", "jpeg", "png"] }] });
@@ -897,13 +931,10 @@ async function doScan(fromFile) {
         ? `Scan ${after.n} van ${SCANS_PER_DISC} is overgenomen.\n\nKies nu met Bestand… de volgende scan.`
         : `Scan ${after.n} van ${SCANS_PER_DISC} is klaar.\n\n${next} en klik op Scan now.`, { title: `Scan ${after.n + 1} van ${SCANS_PER_DISC}`, kind: "info" });
     } catch (_) { /* melding staat ook in de statusregel */ }
-  } else if (after && !after.first) {
-    // Alle vier de scans binnen: klaar met deze cd.
-    const left = scanProj && scanProj.list.some((d) => scanState(d) !== "done");
-    scanStatus(left ? `Cd ${after.disc}: beide kanten zijn twee keer gescand en opgeslagen.` : "Klaar: alle cd's zijn gescand en opgeslagen.");
-    await loadScanProject();
-    // Label rechtzetten en alles lezen (PaddleOCR).
-    readScans(after.disc);
+  } else if (after && after.hubNext) {
+    try {
+      await window.__TAURI__.dialog.message("De inlay is opgeslagen.\n\nNu de binnenring (scan 6 van 6): leg de cd met de speelkant naar beneden strak in de hoek van de glasplaat met het pijltje en klik op Scan now. Overslaan? Klik op Zonder binnenring.", { title: "Scan 6 van 6: binnenring", kind: "info" });
+    } catch (_) { /* staat ook in de instructie */ }
   }
 }
 
@@ -1001,7 +1032,7 @@ async function importMany(paths) {
   }
   scanBusy = false;
   await loadScanProject();
-  if (ok) readScans(k);
+  if (ok) askRead(k);
 }
 
 /** Nog geen scanner gekozen: zelf zoeken. Eén scanner (of één Epson/Perfection): die
@@ -1044,22 +1075,24 @@ function dpiWarning(res, want) {
 /** Scan Binnenring: prescan van de glasplaat, het midden van de cd zoeken, dan alleen een
  *  vierkant van 60 × 60 mm rond het midden op 3200 dpi. Opgeslagen als
  *  binnenring-speelkant(-2) of binnenring-labelkant(-2); bij het lezen gaat die voor. */
-async function scanHub() {
+async function scanHub(opts = {}) {
   if (scanBusy) return;
   const k = scanDisc;
   const cur = scanProj && scanProj.list.find((d) => d.disc === k);
   if (!cur) return;
   const dlg = window.__TAURI__.dialog;
-  const play = await dlg.ask("Welke kant ligt naar beneden op de glasplaat?", { title: "Scan Binnenring", kind: "info", okLabel: "Speelkant (glimmend)", cancelLabel: "Labelkant (bedrukt)" }).catch(() => true);
+  // Scan 6 van de vaste volgorde: speelkant, de instructie zegt al waar de cd moet liggen.
+  const auto = !!opts.auto;
+  const play = auto ? true : await dlg.ask("Welke kant ligt naar beneden op de glasplaat?", { title: "Scan Binnenring", kind: "info", okLabel: "Speelkant (glimmend)", cancelLabel: "Labelkant (bedrukt)" }).catch(() => true);
   const side = play ? "play" : "label";
   const have = side === "play" ? cur.hub_play : cur.hub_label;
   let extra = false;
-  if (have) {
+  if (have && !auto) {
     extra = await dlg.ask("Van deze kant is al een binnenring-scan. Opslaan als tweede scan (de cd tussendoor een stuk rondgedraaid, ter bevestiging)?\n\nNee = de eerste scan vervangen.", { title: "Scan Binnenring", kind: "info", okLabel: "Als tweede scan", cancelLabel: "Eerste vervangen" }).catch(() => false);
   }
   // Boven 1200 dpi kan de V800 alleen via TWAIN; dat doet NAPS2 (gratis). Zonder NAPS2: WIA.
   const naps2 = await invoke("naps2_status").catch(() => null);
-  if (naps2) {
+  if (naps2 && !auto) {
     const go = await dlg.ask("Leg de cd strak in de hoek van de glasplaat met het pijltje (daar begint de scanner). Bij 3200 dpi scant de scanner vanaf die hoek tot voorbij het midden van de cd: hoe dichter bij de hoek, hoe sneller.", { title: "Scan Binnenring", kind: "info", okLabel: "Ligt erin", cancelLabel: "Stoppen" }).catch(() => false);
     if (!go) return;
   }
@@ -1119,6 +1152,7 @@ async function scanHub() {
       } finally { hb.close(); }
     } catch { off = 0; }
     await invoke("scan_assign", { disc: k, hub: res.path, hub_side: side, extra });
+    for (const p of Object.keys(rowPreview)) if (/binnenring-/i.test(p)) delete rowPreview[p];
     const slot = `hub_${side}${extra ? "2" : ""}`;
     await noteScans(k, { [slot]: { bron: "scanner", tijd: new Date().toLocaleString("nl-NL"), wat: `binnenring (${side === "play" ? "speelkant" : "labelkant"})`, wia: res.wia || null, gebied_mm: region } });
     log(`Cd ${k}: binnenring van de ${side === "play" ? "speelkant" : "labelkant"} gescand op ${res.dpi} dpi${naps2 ? " via NAPS2" : " via WIA"}${extra ? " (tweede scan)" : ""}. Bij het lezen gaat deze scan voor.`);
@@ -1134,6 +1168,13 @@ async function scanHub() {
     scanStatus(String(e), true);
   }
   scanBusy = false;
+  if (auto) {
+    // Vaste stap: gelukt = door naar lezen (na de vraag); mislukt = de stap blijft staan.
+    if (ok) hubWait.delete(k);
+    await loadScanProject();
+    if (ok) askRead(k);
+    return;
+  }
   await loadScanProject();
   if (ok && cur.play && cur.label) {
     const again = await dlg.ask("De binnenring is gescand. Nu opnieuw lezen met deze scan?", { title: "Scan Binnenring", kind: "info", okLabel: "Ja, lezen", cancelLabel: "Later" }).catch(() => false);
@@ -1144,10 +1185,26 @@ $("btn-scan-noinlay").onclick = async () => {
   const k = scanDisc;
   if (!inlayWait.has(k)) return;
   inlayWait.delete(k);
-  scanStatus("Zonder inlay verder.");
+  hubWait.add(k);
+  scanStatus("Zonder inlay verder. Nu de binnenring (scan 6), of Zonder binnenring.");
   await loadScanProject();
-  readScans(k);
 };
+$("btn-scan-nohub").onclick = async () => {
+  const k = scanDisc;
+  if (!hubWait.has(k)) return;
+  hubWait.delete(k);
+  scanStatus("Zonder binnenring verder.");
+  await loadScanProject();
+  askRead(k);
+};
+
+/** Alle scans van cd k zijn binnen: eerst vragen, dan pas lezen (scherm Gelezen). */
+async function askRead(k) {
+  const left = scanProj && scanProj.list.some((d) => scanState(d) !== "done");
+  scanStatus(left ? `Cd ${k} is helemaal gescand en opgeslagen.` : "Klaar: alle cd's zijn gescand en opgeslagen.");
+  const go = await window.__TAURI__.dialog.ask(`De scans van cd ${k} zijn klaar. Nu lezen?\n\nLater kan ook: met de knop Lezen (scherm Gelezen) start je het zelf.`, { title: "Lezen", kind: "info", okLabel: "Ja, lezen", cancelLabel: "Later" }).catch(() => false);
+  if (go) readScans(k);
+}
 $("btn-scan-swap").onclick = async () => {
   const cur = scanProj && scanProj.list.find((d) => d.disc === scanDisc);
   if (!cur || !cur.play || !cur.label) return;
@@ -1165,6 +1222,7 @@ $("btn-scan-swap").onclick = async () => {
 $("btn-scan-redo").onclick = () => {
   delete firstScan[scanDisc];
   inlayWait.delete(scanDisc);
+  hubWait.delete(scanDisc);
   delete previews[scanDisc];
   redo.add(scanDisc);
   scanStatus("Scan deze cd opnieuw; de nieuwe scans vervangen de oude.");

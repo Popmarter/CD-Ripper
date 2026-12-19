@@ -338,15 +338,16 @@ function anRender() {
       for (const c of [...res.remaining, ...res.cands.filter((x) => x.out)]) {
         const r = c.r, l0 = (r.labels || [])[0] || {};
         const nT = (r.tracklist || []).filter((t) => String(t[0] || "").trim()).length;
-        h += `<tr${c.out ? ' class="muted"' : ""}><td>${link(r.id)}</td><td>${anEsc(r.country || "")} ${anEsc(String(r.released || "").slice(0, 4))}</td><td>${anEsc(l0.name || "")} ${anEsc(l0.catno || "")}</td><td>${nT || ""}</td>`;
+        const tint = kdTint(c, o, cols);
+        h += `<tr class="${c.out ? "muted" : tint.cls}"><td>${link(r.id)}</td><td>${anEsc(r.country || "")} ${anEsc(String(r.released || "").slice(0, 4))}</td><td>${anEsc(l0.name || "")} ${anEsc(l0.catno || "")}</td><td>${nT || ""}</td>`;
         for (const f of cols) {
           const mk = c.marks[f] || { mark: c.f[f].length ? "" : "leeg", values: c.f[f] };
           const vals = (mk.values || c.f[f]).length ? (mk.values || c.f[f]).slice(0, 3).map(anEsc).join("<br>") : `<span class="muted">(leeg op Discogs)</span>`;
           h += `<td title="${anEsc(KD_TIP[mk.mark] || "")}${mk.seen ? `: ${anEsc(mk.seen)}` : ""}">${KD_MARK[mk.mark] ? `<b>${KD_MARK[mk.mark]}</b> ` : ""}${vals}</td>`;
         }
-        h += `<td>${c.out ? anEsc(c.out) : "past"}${c.hint ? `<br><span class="muted">hulp: ${anEsc(c.hint.trim())}</span>` : ""}</td></tr>`;
+        h += `<td>${c.out ? anEsc(c.out) : anEsc(tint.text)}${c.hint ? `<br><span class="muted">hulp: ${anEsc(c.hint.trim())}</span>` : ""}</td></tr>`;
       }
-      h += `</table><div class="muted" style="margin-top:4px">✓ gelezen in de scan · ½ alleen het begin gelezen · ≈ lijkt erop · – niet gelezen (sluit niets uit)</div>`;
+      h += `</table><div class="muted" style="margin-top:4px"><span class="kd-green">&nbsp;groen&nbsp;</span> de gekozen uitgave · <span class="kd-yellow">&nbsp;geel&nbsp;</span> past ook, maar Discogs heeft te weinig gegevens om te kiezen · ✓ gelezen in de scan · ½ alleen het begin gelezen · ≈ lijkt erop · – niet gelezen (sluit niets uit)</div>`;
     }
     if (a.saved) h += `<p class="muted">Verslag bewaard: ${anEsc(a.saved)}</p>`;
   }

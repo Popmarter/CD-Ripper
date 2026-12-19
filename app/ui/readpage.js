@@ -296,6 +296,54 @@ function ringOffset(a, b) {
   return { deg: at / 2, sure: best > 0 ? Math.max(0, Math.min(1, (best - second) / best)) : 0 };
 }
 
+/** Streepjesbanden (een rij dunne, even lange streepjes rond de ring, zoals een barcode) zijn
+ *  geen tekst en worden wit gemaakt voordat er tekst gezocht wordt. De band wordt in stroken
+ *  van `h` pixels hoog bekeken, elke strook in vakjes zo breed als hoog. Een vakje is streepjes
+ *  als het veel overgangen licht/donker heeft (≥ 6, dus ≥ 3 streepjes; een letter heeft er
+ *  hoogstens 4), boven en onder hetzelfde patroon (streepjes lopen over de hele hoogte) en
+ *  vooral verticale randen (≥ 2× de horizontale; tekst haalt hooguit 1,4×). Alleen reeksen
+ *  van twee of meer vakjes tellen (een losse "1" of "I" is geen streepjesband).
+ *  Past het canvas ter plekke aan; geeft het aantal witgemaakte vakjes. */
+function maskStripes(c, h) {
+  const W = c.width, H = c.height;
+  h = Math.max(8, Math.round(h));
+  if (H < h || W < h * 2) return 0;
+  const x = c.getContext("2d", { willReadFrequently: true });
+  const im = x.getImageData(0, 0, W, H), d = im.data;
+  const gray = new Float32Array(W * H);
+  let bg = 0;
+  for (let i = 0; i < W * H; i++) { gray[i] = d[4 * i] * 0.3 + d[4 * i + 1] * 0.59 + d[4 * i + 2] * 0.11; }
+  const sorted = Float32Array.from(gray).sort();
+  bg = sorted[Math.floor(sorted.length * 0.9)]; // lichte achtergrond van de ring
+  const corr = (a, b) => { const n = a.length; let ma = 0, mb = 0; for (let i = 0; i < n; i++) { ma += a[i]; mb += b[i]; } ma /= n; mb /= n; let sab = 0, saa = 0, sbb = 0; for (let i = 0; i < n; i++) { sab += (a[i] - ma) * (b[i] - mb); saa += (a[i] - ma) ** 2; sbb += (b[i] - mb) ** 2; } return saa && sbb ? sab / Math.sqrt(saa * sbb) : 0; };
+  const marks = [];
+  for (let top = 0; top + h <= H; top += h >> 1) {
+    const m = Math.max(1, Math.round(h * 0.15)), y0 = top + m, y1 = top + h - m, mid = (y0 + y1) >> 1;
+    const flags = [];
+    for (let x0 = 0; x0 + h <= W; x0 += h) {
+      let gx = 0, gy = 0;
+      const pa = new Float32Array(h), pb = new Float32Array(h);
+      for (let yy = y0; yy < y1; yy++) for (let xx = 0; xx < h; xx++) {
+        const v = gray[yy * W + x0 + xx];
+        if (xx + 1 < h) gx += Math.abs(gray[yy * W + x0 + xx + 1] - v);
+        if (yy + 1 < y1) gy += Math.abs(gray[(yy + 1) * W + x0 + xx] - v);
+        (yy < mid ? pa : pb)[xx] += v;
+      }
+      const prof = pa.map((v, i) => v + pb[i]);
+      let lo = Infinity, hi = -Infinity;
+      for (const v of prof) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      let tr = 0;
+      if ((hi - lo) / (y1 - y0) > 25) { const th = (hi + lo) / 2; for (let i = 1; i < h; i++) if ((prof[i] > th) !== (prof[i - 1] > th)) tr++; }
+      flags.push(tr >= 6 && gx >= 2 * gy && corr(pa, pb) >= 0.85);
+    }
+    flags.forEach((f, i) => { if (f && (flags[i - 1] || flags[i + 1])) marks.push([i * h, top]); });
+  }
+  // Ruim (een halve vakmaat rondom): de randen van de streepjes horen erbij.
+  for (const [mx, my] of marks) for (let yy = Math.max(0, my - (h >> 1)); yy < Math.min(H, my + h + (h >> 1)); yy++) for (let xx = Math.max(0, mx - (h >> 1)); xx < Math.min(W, mx + h + (h >> 1)); xx++) { const j = 4 * (yy * W + xx); d[j] = d[j + 1] = d[j + 2] = bg; }
+  if (marks.length) x.putImageData(im, 0, 0);
+  return marks.length;
+}
+
 /** Eén scan: alle regels van de binnenring. Per band van de ring zoekt PaddleOCR v6 eerst
  *  waar de tekst precies staat (een band bevat vaak meerdere regels: de code, "MADE IN …",
  *  een IFPI-code); elk gevonden stuk wordt in vier standen gelezen, in de beste stand zo
@@ -379,6 +427,8 @@ async function readRingScan(path, withSig, opts = {}) {
     // Eerst elke band helemaal rond; alleen als daar niets uit komt de losse stukken.
     let found = 0;
     for (const band of set.bands || []) {
+      // Streepjesbanden eerst wit maken: dan leest geen van beide passen er "tekst" in.
+      maskStripes(band.canvas, 1.5 * (band.ppm || 22));
       found += await fromStrip(band, band.canvas);
       // Nog eens zonder de grote lichte vlakken (blokjesring): alleen de gegraveerde tekst.
       found += await fromStrip(band, ringTopHat(band.canvas, band.ppm || 22));
