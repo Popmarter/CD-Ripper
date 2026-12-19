@@ -1,0 +1,30 @@
+name: ringscan
+
+on:
+  push:
+    paths: ['ringscan/**', '.github/workflows/ringscan.yml']
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: ringscan
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Pakketten
+        run: pip install -r requirements.txt pyinstaller pytest
+      - name: Leesmodellen ophalen (PaddleOCR via RapidOCR)
+        run: python -c "from rapidocr import RapidOCR; RapidOCR()"
+      - name: Tests
+        run: python -m pytest -q tests
+      - name: Exe bouwen
+        run: pyinstaller --noconfirm --windowed --name CD-binnenring --collect-all rapidocr --collect-binaries onnxruntime --exclude-module matplotlib --exclude-module torch --exclude-module tensorrt --exclude-module paddle --exclude-module openvino run.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CD-binnenring-windows
+          path: ringscan/dist/CD-binnenring

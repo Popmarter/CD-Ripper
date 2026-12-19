@@ -3,3 +3,7 @@ app/src-tauri/gen
 *.wav
 *.flac
 *.raw
+__pycache__/
+ringscan/build/
+ringscan/dist/
+*.spec

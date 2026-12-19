@@ -1,0 +1,80 @@
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).parent))
+from synth import DEFAULT_TEXTS, RingText, make_scan  # noqa: E402
+
+from ringscan import naps2, pipeline, ring  # noqa: E402
+
+
+def _save(tmp_path, a, dpi, name="scan.png"):
+    p = tmp_path / name
+    Image.fromarray(a).save(p, dpi=(dpi, dpi))
+    return p
+
+
+def test_center_is_found_to_a_tenth_of_a_mm(tmp_path):
+    a = make_scan(DEFAULT_TEXTS, dpi=1200, center_off_mm=(1.1, -0.8))
+    s = ring.load(_save(tmp_path, a, 1200))
+    cx, cy = ring.find_center(s)
+    n = a.shape[0]
+    assert abs(cx - (n / 2 + 1.1 * s.ppm)) < 0.1 * s.ppm
+    assert abs(cy - (n / 2 - 0.8 * s.ppm)) < 0.1 * s.ppm
+
+
+def test_hub_is_cut_from_a_corner_scan(tmp_path):
+    dpi = 600
+    ppm = dpi / 25.4
+    hub = make_scan([], dpi=dpi, size_mm=56, center_off_mm=(0, 0))
+    n = int(95 * ppm)
+    big = np.full((n, n), 228, np.uint8)
+    x0, y0 = int(33 * ppm), int(32 * ppm)
+    big[y0:y0 + hub.shape[0], x0:x0 + hub.shape[1]] = hub
+    s, (ox, oy) = ring.load_hub(_save(tmp_path, big, dpi))
+    cx, cy = ring.find_center(s)
+    assert abs(ox + cx - (x0 + hub.shape[0] / 2)) < 0.15 * ppm
+    assert abs(oy + cy - (y0 + hub.shape[0] / 2)) < 0.15 * ppm
+
+
+def test_reads_all_orientations_and_writes_txt(tmp_path):
+    texts = [
+        RingText("CDEPC 463390 2 B9", 20.6, 15),
+        RingText("01 SONOPRESS", 19.5, 200, inward=True),
+        RingText("IFPI 9452", 12.5, 40, mirrored=True, contrast=-30),
+    ]
+    a = make_scan(texts, dpi=1200)
+    res = pipeline.process(_save(tmp_path, a, 1200, "in.png"), tmp_path / "uit", name="test")
+    got = {r.text for r in res.readings}
+    assert {"CDEPC 463390 2 B9", "01 SONOPRESS", "IFPI 9452"} <= got
+    txt = res.txt.read_text(encoding="utf-8-sig")
+    assert "CDEPC 463390 2 B9" in txt
+    for f in ("ring-ontrold.png", "ring-gelezen.png", "scan.png"):
+        assert (res.folder / f).is_file()
+
+
+def test_jpeg_scan_is_noticed(tmp_path):
+    a = make_scan([], dpi=600)
+    p = tmp_path / "s.jpg"
+    Image.fromarray(a).save(p, quality=75, dpi=(600, 600))
+    assert ring.jpeg_blockiness(ring.load(p).gray) > 1.25
+    assert ring.jpeg_blockiness(ring.load(_save(tmp_path, a, 600)).gray) < 1.1
+
+
+def test_profile_check(tmp_path, monkeypatch):
+    d = tmp_path / "NAPS2"
+    d.mkdir()
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    (d / "profiles.xml").write_text(
+        "<ArrayOfScanProfile><ScanProfile><DisplayName>CD binnenring</DisplayName>"
+        "<MaxQuality>false</MaxQuality></ScanProfile></ArrayOfScanProfile>", encoding="utf-8")
+    pc = naps2.check_profile()
+    assert pc.found and pc.max_quality is False
+    (d / "profiles.xml").write_text(
+        "<ArrayOfScanProfile><ScanProfile><DisplayName>Ander</DisplayName></ScanProfile></ArrayOfScanProfile>",
+        encoding="utf-8")
+    assert not naps2.check_profile().found
