@@ -886,8 +886,19 @@ function splitRing(text) {
 }
 
 /** Ringregels in rijen zetten. */
+/** Ringtekst die geen tekst is: kleine letters, herhalingen, weinig verschillende tekens. */
+function ringJunk(text) {
+  const t = String(text).replace(/\s+/g, ""), k = key(t);
+  if (k.length < 2) return true;
+  if (/[a-z]/.test(t) && !/[A-Z]{2}|\d/.test(t)) return true;
+  if (/([A-Z])\1{2,}/.test(k)) return true;
+  return k.length >= 8 && new Set(k).size / k.length < 0.35;
+}
+
 function classifyRing(text) {
   const t = clean(text);
+  // "MADE IN … BY …" is altijd de perserij, ook als de naam verlezen is (PMDC → PMDO).
+  if (/\bMADE\s?IN\b.+\bBY\b/i.test(t)) return "plant";
   // SID's alleen in de vaste vorm: IFPI L + 3–4 tekens (mastering), IFPI + 4–5 tekens (mould).
   if (/\bIFPI\s?L\s?[A-Z0-9]{3,4}\b/i.test(t)) return "mastering_sid";
   if (/\bIFPI\s?(?!L)[A-Z0-9]{4,5}\b/i.test(t)) return "mould_sid";
@@ -998,7 +1009,9 @@ async function readScans(k) {
       // Overige ringtekst: op de klemring (straal tot 16,5 mm) of daarbuiten (gegraveerd).
       let f = classifyRing(r.text);
       if (f === "other") f = r.r != null && r.r < 16.5 ? "clamp" : "engraved";
-      for (const side of r.sides) add(f, r.text, side, "scanner", src ? src.pieces.join(" + ") : "", r.ok ? "ja" : "nee", r.v4, r.via);
+      // Rommel (krassen, balken, kleine letters) is geen persingsgegeven.
+      if (f !== "plant" && ringJunk(r.text)) continue;
+      for (const side of r.sides) if (r.ok || !/^labelkant/.test(side)) add(f, r.text, side, "scanner", src ? src.pieces.join(" + ") : "", r.ok ? "ja" : "nee", r.v4, r.via);
     }
     renderRead();
     readSteps.step("rim");
@@ -1075,6 +1088,7 @@ function renderRead(k = readShown) {
   $("read-again").disabled = readBusy || !k;
   $("read-folder").disabled = !info.dir;
   $("read-discogs").disabled = readBusy || info.state === "busy" || !info.rows.length;
+  $("read-analyse").disabled = $("read-discogs").disabled;
   $("read-mb").disabled = readBusy || !k || !info.dir;
   if (typeof renderDiscogs === "function") renderDiscogs(info.discogs);
   const how = { rip: "gelezen van de cd tijdens het rippen", scanner: "gescand (PaddleOCR v6)", inlay: "gescand van de inlay (PaddleOCR v6), telt als laatste controle" };

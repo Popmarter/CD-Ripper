@@ -409,6 +409,19 @@ async function kdMeasureField(info, remaining, progress, field, name) {
   if (!best) return `Meting ${name} (PaddleOCR v6): de codes bevatten tekens die het model niet kent.`;
   const margin = best[0].v - best[1].v;
   const times = !isFinite(margin) ? "veel" : margin > 20 ? "meer dan een miljard" : `ongeveer ${Math.round(Math.exp(margin)).toLocaleString("nl-NL")}`;
+  // Wat de scan zelf las, ook meten: past dat veel beter dan elke kandidaat, dan staat er
+  // waarschijnlijk een code die bij geen kandidaat hoort en wijst de meting niemand aan.
+  const rowF = { matrix: "matrix", mastering: "mastering_sid", mould: "mould_sid" }[field];
+  // Alleen lezingen waarvan de cijfers echt anders zijn dan de beste kandidaat (een losse
+  // extra letter of punt telt niet).
+  const dg = (v) => String(v).replace(/\D/g, "");
+  const own = [...new Set((info.rows || []).filter((r) => r.field === rowF && r.how === "scanner").map((r) => norm(r.value)).filter((v) => v && dg(v).length >= 3 && !dg(best[0].o.code).includes(dg(v)) && !dg(v).includes(dg(best[0].o.code)) && !opts.some((o) => kdNorm(o.code) === kdNorm(v))))];
+  if (own.length && bestImg) {
+    const os = await Paddle.score(bestImg, own);
+    let oi = -1;
+    os.forEach((v, i) => { if (isFinite(v) && v - best[0].v > KD_MARGIN && (oi < 0 || v > os[oi])) oi = i; });
+    if (oi >= 0) return `Meting ${name} (PaddleOCR v6): de scan leest "${own[oi]}", en dat past ${Math.exp(Math.min(20, os[oi] - best[0].v)) > 1e8 ? "veel" : Math.round(Math.exp(os[oi] - best[0].v)).toLocaleString("nl-NL") + "×"} beter dan elke kandidaat (beste: "${best[0].o.code}"). Geen kandidaat heeft deze ${name}; de meting wijst niemand aan.`;
+  }
   if (margin < KD_MARGIN) return `Meting ${name} (PaddleOCR v6, hulp): onbeslist. "${best[0].o.code}" en "${best[1].o.code}" zijn ongeveer even waarschijnlijk (${times}× verschil, nodig is 20×).`;
   // Bijna-varianten van de winnaar die geen kandidaat zijn (1/I, 0/O, 5/6, 8/3 …): is er een
   // die veel beter past, dan staat er waarschijnlijk iets anders en is de meting zwak.

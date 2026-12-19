@@ -115,6 +115,7 @@
         <button id="read-folder" disabled>Map openen</button>
         <button id="read-mb" disabled title="MusicBrainz opnieuw raadplegen voor deze cd, zonder opnieuw te rippen">MusicBrainz opnieuw</button>
         <button id="read-discogs" disabled>Zoek op Discogs</button>
+        <button id="read-analyse" disabled title="Eerst alle bekende feiten, daarna stap voor stap naar de juiste Discogs-uitgave">Analyse</button>
       </div>
       <div id="mb-head" style="padding:4px 2px"></div>
       <div class="list" style="flex:1">
@@ -124,6 +125,19 @@
         </table>
       </div>
       <div id="discogs-results" class="list" style="max-height:40%;margin-top:6px"></div>
+    </fieldset>
+  </div>
+
+  <!-- ============ Analyse ============ -->
+  <div id="page-analyse" class="page hidden">
+    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <legend>Analyse <span id="an-which"></span></legend>
+      <div class="row" style="margin-bottom:6px">
+        <button id="an-back">Terug naar Gelezen</button>
+        <button id="an-start" class="default">Start Analyse</button>
+        <span id="an-progress" class="muted grow"></span>
+      </div>
+      <div id="an-body" class="list" style="flex:1;padding:6px"></div>
     </fieldset>
   </div>
 
@@ -277,5 +291,6 @@
   <script src="discogs.js"></script>
   <script src="musicbrainz.js"></script>
   <script src="kandidaten.js"></script>
+  <script src="analyse.js"></script>
 </body>
 </html>

@@ -728,6 +728,23 @@ fn concept_save(dir: String, text: String) -> Res<String> {
     Ok(f.display().to_string())
 }
 
+/// Bewaart het verslag van de Analyse als analyse.json in de map van de rip (naast Scans).
+#[tauri::command]
+fn analyse_save(dir: String, json: String) -> Res<String> {
+    let mut dir = std::path::PathBuf::from(dir);
+    if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("scans")) {
+        if let Some(p) = dir.parent() {
+            dir = p.to_path_buf();
+        }
+    }
+    if !dir.is_dir() {
+        return Err("map van de rip niet gevonden".into());
+    }
+    let f = dir.join("analyse.json");
+    std::fs::write(&f, json).map_err(|e| e.to_string())?;
+    Ok(f.display().to_string())
+}
+
 /// Een foto van Discogs (alleen i.discogs.com), als ruwe bytes.
 #[tauri::command]
 async fn discogs_image(url: String) -> Res<tauri::ipc::Response> {
@@ -1227,6 +1244,7 @@ fn main() {
             cancel_project,
             scan_project,
             find_rips,
+            analyse_save,
             load_rip,
             scanner_list,
             scan_cancel,
