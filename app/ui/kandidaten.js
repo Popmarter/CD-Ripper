@@ -106,7 +106,10 @@ function kdFind(needle, hay) {
 }
 
 /** Matrix zonder toevoegingen ("MASTERED BY …", [opmerkingen]). */
-const kdMatrixCode = (v) => String(v || "").replace(/\[[^\]]*\]/g, " ").replace(/\s*\b(MASTERED|MANUFACTURED|MADE|PRESSED)\b.*$/i, "").trim();
+// Alleen het stukje "MADE IN <land> BY <naam>" (of MASTERED BY …) weg: een code ervoor of erna blijft.
+const KD_COUNTRY_WORD = "AUSTRIA|GERMANY|W\\.?\\s?GERMANY|HOLLAND|NETHERLANDS|FRANCE|U\\.?K\\.?|ENGLAND|USA|U\\.S\\.A\\.?|JAPAN|ITALY|SPAIN|SWEDEN|BELGIUM|CANADA|AUSTRALIA|EU|E\\.U\\.?";
+const KD_MADE_RE = new RegExp(`\\b(MASTERED|MANUFACTURED|MADE|PRESSED|PRINTED)\\b(\\s+IN\\s+(THE\\s+)?(${KD_COUNTRY_WORD}|(?!BY\\b)[A-Z.]+))?(\\s+BY\\s+(?!\\d)[A-Z][A-Z0-9.&-]*(\\s+(${KD_COUNTRY_WORD}|[A-Z])(?=\\s|$))?)?`, "gi");
+const kdMatrixCode = (v) => String(v || "").replace(/\[[^\]]*\]/g, " ").replace(KD_MADE_RE, " ").replace(/\s+/g, " ").trim();
 
 const KD_ROLES = /pressed by|manufactured by|made by|glass mastered at|mastered at|lacquer cut at|printed by/i;
 
@@ -383,12 +386,14 @@ async function kdMeasure(info, remaining, progress) {
  *  PaddleOCR v6 elk van de codes van de resterende kandidaten op de ringregel die erop lijkt. */
 async function kdMeasureField(info, remaining, progress, field, name) {
   const withMx = remaining.filter((c) => c.f[field].length);
-  if (withMx.length < 2 || !(info.ringImgs || []).length) return null;
+  if (!withMx.length || !(info.ringImgs || []).length) return null;
   const norm = (v) => (field === "matrix" ? kdMatrixCode(v) : String(v).toUpperCase().replace(/\s+/g, " ").trim());
   const opts = [];
   for (const c of withMx) for (const v of c.f[field]) { const code = norm(v); if (code && key(code).length >= 3 && !opts.some((o) => o.code === code)) opts.push({ code, ids: [] }); }
   for (const c of withMx) for (const v of c.f[field]) { const o = opts.find((x) => x.code === norm(v)); if (o && !o.ids.includes(c.r.id)) o.ids.push(c.r.id); }
-  if (opts.length < 2) return null;
+  // Eén code (de andere kandidaten hebben dit veld leeg): alleen meten tegen wat de scan las.
+  const single = opts.length === 1;
+  if (!opts.length) return null;
   // De ringregel(s) die op deze codes lijken: de stukken van die regel naast elkaar in één plaatje.
   const sid = field !== "matrix";
   const lines = info.ringImgs.filter((x) => (sid ? /IFPI|1FP|FPI/i.test(x.text) : true) && opts.some((o) => kdFind(kdNorm(x.text).slice(0, 8), sid ? o.code.replace(/\s+/g, "") : o.code) >= 0.6));
@@ -407,7 +412,7 @@ async function kdMeasureField(info, remaining, progress, field, name) {
     }
   }
   if (!best) return `Meting ${name} (PaddleOCR v6): de codes bevatten tekens die het model niet kent.`;
-  const margin = best[0].v - best[1].v;
+  const margin = single ? Infinity : best[0].v - best[1].v;
   const times = !isFinite(margin) ? "veel" : margin > 20 ? "meer dan een miljard" : `ongeveer ${Math.round(Math.exp(margin)).toLocaleString("nl-NL")}`;
   // Wat de scan zelf las, ook meten: past dat veel beter dan elke kandidaat, dan staat er
   // waarschijnlijk een code die bij geen kandidaat hoort en wijst de meting niemand aan.
@@ -420,8 +425,13 @@ async function kdMeasureField(info, remaining, progress, field, name) {
     const os = await Paddle.score(bestImg, own);
     let oi = -1;
     os.forEach((v, i) => { if (isFinite(v) && v - best[0].v > KD_MARGIN && (oi < 0 || v > os[oi])) oi = i; });
+    if (oi >= 0 && single) {
+      for (const id of best[0].o.ids) { const c = remaining.find((x) => x.r.id === id); if (c) c.hint = (c.hint || "") + `PaddleOCR-meting: ${name} "${best[0].o.code}" past niet bij de scan ("${own[oi]}" past beter). `; }
+      return `Meting ${name} (PaddleOCR v6, hulp): alleen ${best[0].o.ids.map((i) => `r${i}`).join(", ")} noemt een ${name} ("${best[0].o.code}"), maar de scan leest "${own[oi]}" en dat past ${Math.exp(Math.min(20, os[oi] - best[0].v)) > 1e8 ? "veel" : Math.round(Math.exp(os[oi] - best[0].v)).toLocaleString("nl-NL") + "×"} beter.`;
+    }
     if (oi >= 0) return `Meting ${name} (PaddleOCR v6): de scan leest "${own[oi]}", en dat past ${Math.exp(Math.min(20, os[oi] - best[0].v)) > 1e8 ? "veel" : Math.round(Math.exp(os[oi] - best[0].v)).toLocaleString("nl-NL") + "×"} beter dan elke kandidaat (beste: "${best[0].o.code}"). Geen kandidaat heeft deze ${name}; de meting wijst niemand aan.`;
   }
+  if (single) return null;
   if (margin < KD_MARGIN) return `Meting ${name} (PaddleOCR v6, hulp): onbeslist. "${best[0].o.code}" en "${best[1].o.code}" zijn ongeveer even waarschijnlijk (${times}× verschil, nodig is 20×).`;
   // Bijna-varianten van de winnaar die geen kandidaat zijn (1/I, 0/O, 5/6, 8/3 …): is er een
   // die veel beter past, dan staat er waarschijnlijk iets anders en is de meting zwak.

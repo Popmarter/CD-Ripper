@@ -72,9 +72,19 @@ function anFacts(info, k) {
   return { rip, scan };
 }
 
+/** Het land in een tekst als "MADE IN GERMANY BY PMDC" of "Made By – PMDC, France" (of null). */
+function anCountry(t) {
+  const s = String(t || "").toUpperCase();
+  const map = [[/W\.?\s?GERMANY|GERMANY|DEUTSCHLAND/, "GERMANY"], [/FRANCE/, "FRANCE"], [/\bU\.?K\.?(?=\W|$)|ENGLAND|GREAT BRITAIN|UNITED KINGDOM/, "UK"], [/HOLLAND|NETHERLANDS/, "HOLLAND"],
+    [/AUSTRIA/, "AUSTRIA"], [/\bU\.?S\.?A\.?(?=\W|$)|UNITED STATES/, "USA"], [/JAPAN/, "JAPAN"], [/ITALY/, "ITALY"], [/SPAIN/, "SPAIN"], [/SWEDEN/, "SWEDEN"], [/BELGIUM/, "BELGIUM"], [/CANADA/, "CANADA"], [/AUSTRALIA/, "AUSTRALIA"]];
+  const hits = map.filter(([re]) => re.test(s)).map(([, n]) => n);
+  return hits.length === 1 ? hits[0] : null;
+}
+
 /** De tracklijst van een Discogs-uitgave tegen de TOC: "past", "past niet" (met reden) of "onbekend". */
 function anToc(rel, ripSecs) {
-  const tl = (rel.tracklist || []).filter((t) => String(t[0] || "").trim());
+  // Video- en datatracks (enhanced cd) staan niet in de audio-TOC.
+  const tl = (rel.tracklist || []).filter((t) => String(t[0] || "").trim() && !/\b(video|cd-?rom|multimedia|enhanced|data track|screensaver|interactive)\b/i.test(String(t[1] || "")));
   if (!tl.length || !ripSecs) return { v: "onbekend" };
   const groups = new Map();
   for (const t of tl) {
@@ -96,6 +106,7 @@ function anToc(rel, ripSecs) {
       if (off < 2 && Math.abs(sum - total) <= 10) return { v: "past", sure: true };
       why.push(`${off} van de ${n} tracktijden wijken meer dan 5 s af`);
     } else if (known && Math.abs(sum - total) > 10) why.push(`${durs.length} tracks (${anMmss(sum)}) tegen ${n} op de cd (${anMmss(total)})`);
+    else if (!known) why.push(`${durs.length} tracks op Discogs tegen ${n} op de cd`);
     else anyUnknown = true;
   }
   if (anyUnknown || !why.length) return { v: "onbekend" };
@@ -172,15 +183,37 @@ async function anRun(info, k, say, answers = {}) {
     // Ook als geen enkele kandidaat de gelezen matrix heeft: de cijfers van een bevestigde lezing
     // (minstens 6) moeten in de matrix van de kandidaat staan; één ander cijfer is een andere code.
     const dig = (v) => String(v).replace(/\D/g, "");
-    const digitsFit = (read, v) => { const a = dig(read), b = dig(kdMatrixCode(v)); if (a.length < 6 || b.length < 6) return true; const [s1, l1] = a.length <= b.length ? [a, b] : [b, a]; return l1.includes(s1) || l1.includes(s1.slice(0, -1)) || l1.includes(s1.slice(1)); };
+    // Leg de cijfers van de lezing langs die van de kandidaat (begin op dezelfde 6 cijfers) en
+    // vergelijk tot een van beide ophoudt: elk ander cijfer = een andere code. Rommel ná het
+    // einde van de Discogs-matrix telt niet.
+    const digitsFit = (read, code) => {
+      const a = dig(read), b = dig(code);
+      for (let i = 0; i + 6 <= a.length && i <= 3; i++) {
+        const j = b.indexOf(a.slice(i, i + 6));
+        if (j < 0) continue;
+        let ok = true;
+        for (let p = 0; i + p < a.length && j + p < b.length; p++) if (a[i + p] !== b[j + p]) { ok = false; break; }
+        if (ok) return true;
+      }
+      return false;
+    };
     rule("Bevestigde matrix", (c) => {
       if (!c.f.matrix.length) return null;
       const s = sim.get(c);
       const bySim = s && top >= 0.95 && s.sim < top - 0.04 && s.mark !== "deels";
-      const byDigits = mxSure.some((r) => !c.f.matrix.some((v) => digitsFit(r.value, v)));
+      const codes = c.f.matrix.map(kdMatrixCode).filter((v) => dig(v).length >= 6);
+      const byDigits = codes.length > 0 && mxSure.some((r) => dig(r.value).length >= 6 && !codes.some((v) => digitsFit(r.value, v)));
       return bySim || byDigits ? `matrix past niet bij de bevestigde lezing (${mxSure.map((r) => r.value).join(" / ")})` : null;
     });
   }
+  // Een bevestigd "MADE IN <land>" (ring of labelopdruk) tegen het land dat de kandidaat bij de
+  // matrix of de perserij noemt. Kandidaten die geen land noemen, blijven staan.
+  const scanLand = [...new Set(info.rows.filter((r) => (r.field === "plant" || r.field === "made_in") && r.how === "scanner" && r.check === "ja" && /MADE\s?IN/i.test(r.value)).map((r) => anCountry(r.value)).filter(Boolean))];
+  if (scanLand.length === 1) rule(`Bevestigd land (MADE IN ${scanLand[0]})`, (c) => {
+    const txt = [...c.f.matrix.filter((v) => /MADE\s?IN/i.test(v)), ...c.f.plant.filter((p) => /made by|pressed by|manufactured by/i.test(p))];
+    const lands = [...new Set(txt.map(anCountry).filter(Boolean))];
+    return lands.length && !lands.includes(scanLand[0]) ? `ander land (${lands.join(", ")}) dan op de cd (${scanLand[0]})` : null;
+  });
   if (!ripBar) {
     // Bevestigd: v4 las hetzelfde, of MusicBrainz (disc-ID precies gelijk) noemt dezelfde barcode.
     const mbBar = mbRel && mbRel.exact ? anDigits(mbRel.barcode) : "";
