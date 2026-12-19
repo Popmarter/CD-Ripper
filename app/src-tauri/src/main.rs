@@ -992,6 +992,25 @@ async fn scan_now(
         .map_err(|e| e.to_string())?
 }
 
+/// Of NAPS2 (nodig voor Scan Binnenring boven 1200 dpi) geïnstalleerd is.
+#[tauri::command]
+fn naps2_status() -> Option<String> {
+    scanner::naps2_exe().map(|p| p.display().to_string())
+}
+
+/// Scan Binnenring via NAPS2 (TWAIN): het vlak vanaf de hoek van de scanner tot en met
+/// `region`, op `dpi`; alleen `region` wordt bewaard.
+#[tauri::command]
+async fn scan_hub_twain(app: AppHandle, disc: u32, region: scanner::Region, dpi: u32) -> Res<scanner::ScanResult> {
+    let d = project_disc(&app.state::<AppState>(), disc)?;
+    let s = load_settings(&app);
+    let out = scans_dir(&d).join(scan_name());
+    let dpi = dpi.clamp(150, 6400);
+    tauri::async_runtime::spawn_blocking(move || scanner::scan_twain(&s.scanner_name, dpi, region, &out))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 const PREVIEW_DPI: u32 = 75;
 
 /// Neemt een bestaande scan (JPEG of PNG) over voor cd `disc`.
@@ -1250,6 +1269,8 @@ fn main() {
             scan_cancel,
             scan_only_project,
             scan_now,
+            naps2_status,
+            scan_hub_twain,
             scan_import,
             scan_read,
             scan_assign,

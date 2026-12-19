@@ -1,6 +1,6 @@
 [package]
 name = "cd-ripper"
-version = "0.17.1"
+version = "0.17.2"
 edition = "2021"
 description = "CD-Ripper"
 publish = false
@@ -11,6 +11,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+png = "0.18"
 cdrip = { path = "../../core" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1", features = ["derive"] }

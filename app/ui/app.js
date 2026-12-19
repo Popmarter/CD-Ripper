@@ -589,7 +589,7 @@ function renderScanTable(p, cur, st) {
       if (nowSlot === slot) status = scanBusy ? "bezig" : "nu aan de beurt";
       if (!file && slot === "inlay" && s2 === "done") status = "overgeslagen";
       const w = note.wia || null;
-      const wiaTxt = w ? ` (${esc(w.format || "?")}${w.fallback ? `, teruggevallen; geprobeerd: ${esc(w.tried || "")}` : ""}${w.bits ? `, ${w.bits} bit` : ""}${w.device ? `, ${esc(w.device)}` : ""}${w.requested_dpi && w.dpi && w.requested_dpi !== w.dpi ? `, gevraagd ${w.requested_dpi} dpi` : ""})` : "";
+      const wiaTxt = w ? ` (${w.via ? `${esc(w.via)}, ` : ""}${esc(w.format || "?")}${w.fallback ? `, teruggevallen; geprobeerd: ${esc(w.tried || "")}` : ""}${w.bits ? `, ${w.bits} bit` : ""}${w.device ? `, ${esc(w.device)}` : ""}${w.requested_dpi && w.dpi && w.dpi < w.requested_dpi * 0.97 ? `, <b>gevraagd ${w.requested_dpi} dpi, gekregen ${w.dpi}</b>` : ""})` : "";
       const bron = note.bron === "bestand" ? `bestand${note.bestand ? `: ${esc(String(note.bestand).split(/[\\/]/).pop())}` : ""}` : file || pending ? `scanner${wiaTxt}` : "";
       const dpi = fi && fi.dpi ? `${fi.dpi} dpi` : "";
       const px = fi && fi.w ? `${fi.w} × ${fi.h}` : "";
@@ -867,6 +867,7 @@ async function doScan(fromFile) {
         }
       }
       scanSrc[res.path] = { bron: "scanner", tijd: new Date().toLocaleString("nl-NL"), wia: res.wia || null };
+      if (!res.inlay) { const w = dpiWarning(res, dpi); if (w) log(`Cd ${scanDisc}: ${w}`); }
     }
     scanSteps.step("check");
     const h = await handleScan(res);
@@ -1030,6 +1031,15 @@ $("btn-scan-file").onclick = () => doScan(true);
 $("btn-scan-hub").onclick = () => scanHub();
 
 const HUB_DPI = 3200, HUB_HALF_MM = 30; // binnenring tot 24,5 mm + ruim 5 mm rand
+// Via NAPS2 scant de scanner vanaf zijn hoek; boven deze maat (mm) wordt het vlak groot en traag.
+const HUB_MAX_MM = 100, HUB_SECS_PER_MM = 2.4; // V800: 90 mm hoog op 3200 dpi ≈ 210 s
+
+/** Melding als de scanner minder dpi gaf dan gevraagd (WIA kiest stil de dichtstbijzijnde). */
+function dpiWarning(res, want) {
+  const got = Number(res && res.dpi) || 0;
+  if (!got || !want || got >= want * 0.97) return "";
+  return `Let op: de scanner gaf ${got} dpi in plaats van de gevraagde ${want} dpi.`;
+}
 
 /** Scan Binnenring: prescan van de glasplaat, het midden van de cd zoeken, dan alleen een
  *  vierkant van 60 × 60 mm rond het midden op 3200 dpi. Opgeslagen als
@@ -1047,6 +1057,12 @@ async function scanHub() {
   if (have) {
     extra = await dlg.ask("Van deze kant is al een binnenring-scan. Opslaan als tweede scan (de cd tussendoor een stuk rondgedraaid, ter bevestiging)?\n\nNee = de eerste scan vervangen.", { title: "Scan Binnenring", kind: "info", okLabel: "Als tweede scan", cancelLabel: "Eerste vervangen" }).catch(() => false);
   }
+  // Boven 1200 dpi kan de V800 alleen via TWAIN; dat doet NAPS2 (gratis). Zonder NAPS2: WIA.
+  const naps2 = await invoke("naps2_status").catch(() => null);
+  if (naps2) {
+    const go = await dlg.ask("Leg de cd strak in de hoek van de glasplaat met het pijltje (daar begint de scanner). Bij 3200 dpi scant de scanner vanaf die hoek tot voorbij het midden van de cd: hoe dichter bij de hoek, hoe sneller.", { title: "Scan Binnenring", kind: "info", okLabel: "Ligt erin", cancelLabel: "Stoppen" }).catch(() => false);
+    if (!go) return;
+  }
   scanBusy = true;
   renderScan();
   let ok = false;
@@ -1055,8 +1071,8 @@ async function scanHub() {
     scanSteps.start([
       { id: "pre", label: "Prescan hele glasplaat (lamp warmt op)", secs: 60 },
       { id: "find", label: "Midden van de cd zoeken", secs: 3 },
-      { id: "hub", label: `Binnenring scannen op ${HUB_DPI} dpi`, secs: 240 },
-      { id: "check", label: "Opslaan", secs: 5 },
+      { id: "hub", label: naps2 ? `Binnenring scannen op ${HUB_DPI} dpi (NAPS2)` : "Binnenring scannen (WIA)", secs: naps2 ? 230 : 240 },
+      { id: "check", label: "Opslaan en controleren", secs: 10 },
     ]);
     scanStatus("Prescan van de glasplaat (de cd zoeken)…");
     scanSteps.step("pre");
@@ -1075,15 +1091,42 @@ async function scanHub() {
     } finally {
       bmp.close();
     }
-    scanStatus(`Midden gevonden. De binnenring scannen op ${HUB_DPI} dpi (${region.w} × ${region.h} mm)… dat duurt een paar minuten.`);
-    scanSteps.step("hub");
-    const res = await invoke("scan_now", { disc: k, preview: false, region, dpi: HUB_DPI });
+    let res;
+    if (naps2) {
+      // NAPS2 scant van de hoek tot en met het vierkant rond het midden.
+      const pw = Math.ceil(region.x + region.w), ph = Math.ceil(region.y + region.h);
+      const mins = Math.max(1, Math.round((ph * HUB_SECS_PER_MM) / 60));
+      if (Math.max(pw, ph) > HUB_MAX_MM) {
+        const go = await dlg.ask(`De cd ligt ver van de hoek met het pijltje. De scanner moet dan ${pw} × ${ph} mm scannen op ${HUB_DPI} dpi (ongeveer ${mins} minuten en een groot bestand).\n\nLeg de cd liever strak in die hoek en klik op Stoppen, dan opnieuw Scan Binnenring.`, { title: "Scan Binnenring", kind: "warning", okLabel: "Toch scannen", cancelLabel: "Stoppen" }).catch(() => false);
+        if (!go) throw "Gestopt: leg de cd strak in de hoek met het pijltje en klik opnieuw op Scan Binnenring.";
+      }
+      scanStatus(`Midden gevonden. De binnenring scannen op ${HUB_DPI} dpi via NAPS2 (vlak ${pw} × ${ph} mm vanaf de hoek)… ongeveer ${mins} minuten.`);
+      scanSteps.step("hub");
+      res = await invoke("scan_hub_twain", { disc: k, region, dpi: HUB_DPI });
+    } else {
+      scanStatus(`Midden gevonden. De binnenring scannen (${region.w} × ${region.h} mm)… dat duurt een paar minuten.`);
+      scanSteps.step("hub");
+      res = await invoke("scan_now", { disc: k, preview: false, region, dpi: HUB_DPI });
+    }
     scanSteps.step("check");
+    // Staat het midden van de cd wel in het midden van de uitsnede? (Anders viel het vlak ernaast.)
+    let off = 0;
+    try {
+      const { bmp: hb } = await loadScan(res.path, 1500);
+      try {
+        const ppm = hb.width / region.w, c = hubCenter(hb, ppm);
+        off = Math.hypot(c.x - hb.width / 2, c.y - hb.height / 2) / ppm;
+      } finally { hb.close(); }
+    } catch { off = 0; }
     await invoke("scan_assign", { disc: k, hub: res.path, hub_side: side, extra });
     const slot = `hub_${side}${extra ? "2" : ""}`;
     await noteScans(k, { [slot]: { bron: "scanner", tijd: new Date().toLocaleString("nl-NL"), wat: `binnenring (${side === "play" ? "speelkant" : "labelkant"})`, wia: res.wia || null, gebied_mm: region } });
-    log(`Cd ${k}: binnenring van de ${side === "play" ? "speelkant" : "labelkant"} gescand op ${res.dpi} dpi${extra ? " (tweede scan)" : ""}. Bij het lezen gaat deze scan voor.`);
-    scanStatus("Binnenring gescand en opgeslagen. Klik op Opnieuw lezen (scherm Gelezen) om hem te gebruiken.");
+    log(`Cd ${k}: binnenring van de ${side === "play" ? "speelkant" : "labelkant"} gescand op ${res.dpi} dpi${naps2 ? " via NAPS2" : " via WIA"}${extra ? " (tweede scan)" : ""}. Bij het lezen gaat deze scan voor.`);
+    const warn = [dpiWarning(res, HUB_DPI)];
+    if (warn[0] && !naps2) warn.push("Installeer NAPS2 (gratis, naps2.com) om de binnenring op 3200 dpi te scannen.");
+    if (off > 3.5) warn.push(`Het midden van de cd ligt ${off.toFixed(1)} mm naast het midden van de scan; misschien staat de binnenring er niet helemaal op.`);
+    for (const w of warn.filter(Boolean)) log(`Cd ${k}: ${w}`);
+    scanStatus(warn.filter(Boolean).length ? `Binnenring opgeslagen. ${warn.filter(Boolean).join(" ")}` : "Binnenring gescand en opgeslagen. Klik op Opnieuw lezen (scherm Gelezen) om hem te gebruiken.", warn.filter(Boolean).length > 0);
     await scanSteps.done("Binnenring gescand");
     ok = true;
   } catch (e) {

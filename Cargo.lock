@@ -437,12 +437,13 @@ dependencies = [
 
 [[package]]
 name = "cd-ripper"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "cdrip",
  "chrono",
+ "png",
  "serde",
  "serde_json",
  "tauri",

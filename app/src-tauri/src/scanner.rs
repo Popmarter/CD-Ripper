@@ -182,16 +182,26 @@ fn run_ps(script: &str, args: &[String], timeout: Duration) -> Res<String> {
     let mut cmd = Command::new(powershell());
     cmd.args(["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&file)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .args(args);
+    let r = run(cmd, timeout);
+    let _ = std::fs::remove_file(&file);
+    let (ok, stdout, stderr) = r?;
+    if !ok {
+        return Err(friendly(&stderr));
+    }
+    Ok(stdout)
+}
+
+/// Draait een programma zonder venster; geeft (gelukt, stdout, stderr). Stoppen en een
+/// tijdslimiet breken het af.
+fn run(mut cmd: Command, timeout: Duration) -> Res<(bool, String, String)> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = cmd.spawn().map_err(|e| format!("PowerShell starten mislukt: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("Starten mislukt: {e}"))?;
     let mut out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
     let t_out = std::thread::spawn(move || {
@@ -211,13 +221,11 @@ fn run_ps(script: &str, args: &[String], timeout: Duration) -> Res<String> {
             Ok(None) if CANCEL.load(std::sync::atomic::Ordering::SeqCst) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = std::fs::remove_file(&file);
                 return Err("Scannen gestopt.".into());
             }
             Ok(None) if start.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = std::fs::remove_file(&file);
                 return Err("De scanner reageerde niet op tijd. Staat hij aan, en is Epson Scan 2 dicht?".into());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
@@ -225,11 +233,7 @@ fn run_ps(script: &str, args: &[String], timeout: Duration) -> Res<String> {
         }
     };
     let (stdout, stderr) = (t_out.join().unwrap_or_default(), t_err.join().unwrap_or_default());
-    let _ = std::fs::remove_file(&file);
-    if !status.success() {
-        return Err(friendly(&stderr));
-    }
-    Ok(stdout)
+    Ok((status.success(), stdout, stderr))
 }
 
 /// De eerste zinnige regel van een PowerShell-foutmelding.
@@ -310,7 +314,9 @@ pub fn scan(device: &str, dpi: u32, region: Option<Region>, out: &Path, keep_ori
     let _busy = lock()?;
     let secs = if region.is_none() && dpi < 300 { 240 } else if dpi > 1200 { 1200 } else { 420 };
     let stdout = run_ps(SCAN_PS, &args, Duration::from_secs(secs))?;
-    // De scanner kan een andere resolutie gekozen hebben dan gevraagd.
+    // De scanner kan een andere resolutie gekozen hebben dan gevraagd (de V800 via WIA:
+    // hoogstens 1200 dpi). Beide worden bewaard.
+    let asked = dpi;
     let wia = serde_json::from_str::<serde_json::Value>(stdout.trim().lines().last().unwrap_or("")).ok();
     let dpi = wia
         .as_ref()
@@ -321,8 +327,186 @@ pub fn scan(device: &str, dpi: u32, region: Option<Region>, out: &Path, keep_ori
         return Err("De scanner gaf geen beeld terug.".into());
     }
     let wia = wia.map(|mut v| {
-        v["requested_dpi"] = dpi.into();
+        v["requested_dpi"] = asked.into();
         v
     });
     Ok(ScanResult { path: out.display().to_string(), dpi, wia })
+}
+
+/// NAPS2 (gratis, open source; naps2.com): de consoleversie, als die geïnstalleerd is.
+pub fn naps2_exe() -> Option<PathBuf> {
+    let mut dirs = Vec::new();
+    for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if let Ok(d) = std::env::var(var) {
+            dirs.push(Path::new(&d).join("NAPS2"));
+        }
+    }
+    if let Ok(d) = std::env::var("LOCALAPPDATA") {
+        dirs.push(Path::new(&d).join(r"Programs\NAPS2"));
+    }
+    dirs.push(PathBuf::from(r"C:\Program Files\NAPS2"));
+    dirs.into_iter().map(|d| d.join("NAPS2.Console.exe")).find(|p| p.is_file())
+}
+
+/// Kiest uit de TWAIN-lijst van NAPS2 de scanner die bij de WIA-naam hoort: een woord met
+/// een cijfer (zoals V800) moet overeenkomen; VueScan en dergelijke tellen niet mee.
+pub fn pick_twain(lines: &[String], wia_name: &str) -> Option<String> {
+    let lines: Vec<&String> = lines.iter().filter(|l| !l.to_lowercase().contains("vuescan")).collect();
+    let words: Vec<String> = wia_name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.len() >= 3 && w.chars().any(|c| c.is_ascii_digit()))
+        .map(str::to_lowercase)
+        .collect();
+    let hit = lines.iter().find(|l| words.iter().any(|w| l.to_lowercase().contains(w.as_str())));
+    hit.or_else(|| lines.first()).map(|s| s.to_string())
+}
+
+fn twain_device(exe: &Path, wia_name: &str) -> Res<String> {
+    let mut cmd = Command::new(exe);
+    cmd.args(["--listdevices", "--driver", "twain"]);
+    let (_, out, _) = run(cmd, Duration::from_secs(90))?;
+    let lines: Vec<String> = out.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    pick_twain(&lines, wia_name).ok_or_else(|| "NAPS2 vindt geen TWAIN-scanner. Staat de scanner aan?".to_string())
+}
+
+/// Scan Binnenring via NAPS2 met TWAIN: de V800 geeft via WIA hoogstens 1200 dpi, via TWAIN
+/// wel 3200. NAPS2 scant altijd vanaf de hoek van de scanner (de oorsprong), dus het vlak loopt
+/// van die hoek tot en met `region`; daarna wordt alleen `region` eruit geknipt.
+pub fn scan_twain(wia_name: &str, dpi: u32, region: Region, out: &Path) -> Res<ScanResult> {
+    let exe = naps2_exe().ok_or("NAPS2 is niet geïnstalleerd.")?;
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let _busy = lock()?;
+    let device = twain_device(&exe, wia_name)?;
+    let (pw, ph) = ((region.x + region.w).ceil() as i64, (region.y + region.h).ceil() as i64);
+    let tmp = out.with_extension("naps2.png");
+    let _ = std::fs::remove_file(&tmp);
+    let mut cmd = Command::new(&exe);
+    cmd.arg("-o").arg(&tmp).args([
+        "--driver",
+        "twain",
+        "--device",
+        &device,
+        "--dpi",
+        &dpi.to_string(),
+        "--pagesize",
+        &format!("{pw}x{ph}mm"),
+        "--bitdepth",
+        "color",
+        "--force",
+    ]);
+    let (ok, stdout, stderr) = run(cmd, Duration::from_secs(1800))?;
+    if !ok || !tmp.is_file() {
+        let _ = std::fs::remove_file(&tmp);
+        let msg = stderr.lines().chain(stdout.lines()).map(str::trim).find(|l| !l.is_empty()).unwrap_or("geen beeld");
+        return Err(format!("Scannen via NAPS2 mislukt: {msg}"));
+    }
+    let r = crop_png(&tmp, out, pw as f64, ph as f64, region);
+    let _ = std::fs::remove_file(&tmp);
+    let (real, full, cut) = r?;
+    let info = serde_json::json!({
+        "via": "NAPS2 (TWAIN)",
+        "device": device,
+        "requested_dpi": dpi,
+        "dpi": real,
+        "format": "PNG",
+        "vlak_mm": [pw, ph],
+        "vlak_px": [full.0, full.1],
+        "px": [cut.0, cut.1],
+    });
+    Ok(ScanResult { path: out.display().to_string(), dpi: real, wia: Some(info) })
+}
+
+/// (echte dpi, vlak in px, uitsnede in px)
+type Cropped = (u32, (u32, u32), (u32, u32));
+
+/// Knipt `region` (mm vanaf de hoek) uit de PNG van een vlak van `pw` × `ph` mm, regel voor
+/// regel (de 3200 dpi-scan hoeft niet in zijn geheel in het geheugen). De echte resolutie volgt
+/// uit de breedte in pixels; die gaat als pHYs in het bestand. Geeft (dpi, vlak px, uitsnede px).
+fn crop_png(src: &Path, out: &Path, pw: f64, ph: f64, region: Region) -> Res<Cropped> {
+    let file = std::fs::File::open(src).map_err(|e| e.to_string())?;
+    let mut dec = png::Decoder::new(std::io::BufReader::new(file));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = dec.read_info().map_err(|e| format!("scan onleesbaar: {e}"))?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    let (ct, _) = reader.output_color_type();
+    let bpp = ct.samples();
+    // Pixels per mm uit de breedte; de hoogte moet daar ongeveer bij passen.
+    let ppm = w as f64 / pw;
+    if ((h as f64 / ph) - ppm).abs() / ppm > 0.05 {
+        return Err(format!("De scan heeft een onverwachte maat ({w} × {h} px voor {pw} × {ph} mm)."));
+    }
+    let dpi = (ppm * 25.4).round() as u32;
+    let x0 = ((region.x * ppm).round() as u32).min(w.saturating_sub(1));
+    let y0 = ((region.y * ppm).round() as u32).min(h.saturating_sub(1));
+    let cw = ((region.w * ppm).round() as u32).min(w - x0).max(1);
+    let chh = ((region.h * ppm).round() as u32).min(h - y0).max(1);
+    let tmp = out.with_extension("png.tmp");
+    {
+        let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(f), cw, chh);
+        enc.set_color(ct);
+        enc.set_depth(png::BitDepth::Eight);
+        let ppmeter = (ppm * 1000.0).round() as u32;
+        enc.set_pixel_dims(Some(png::PixelDimensions { xppu: ppmeter, yppu: ppmeter, unit: png::Unit::Meter }));
+        let mut wr = enc.write_header().map_err(|e| e.to_string())?;
+        let mut sw = wr.stream_writer().map_err(|e| e.to_string())?;
+        let (a, b) = (x0 as usize * bpp, (x0 + cw) as usize * bpp);
+        let mut y = 0u32;
+        while let Some(row) = reader.next_row().map_err(|e| format!("scan onleesbaar: {e}"))? {
+            if y >= y0 && y < y0 + chh {
+                std::io::Write::write_all(&mut sw, &row.data()[a..b]).map_err(|e| e.to_string())?;
+            }
+            y += 1;
+            if y >= y0 + chh {
+                break;
+            }
+        }
+        sw.finish().map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, out).map_err(|e| e.to_string())?;
+    Ok((dpi, (w, h), (cw, chh)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_v800_not_vuescan() {
+        let l: Vec<String> = ["VueScan TWAIN", "EPSON Perfection V800/V850", "EPSON WF-7830 Series"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(pick_twain(&l, "EPSON Perfection V800/V850").as_deref(), Some("EPSON Perfection V800/V850"));
+        assert_eq!(pick_twain(&l, "").as_deref(), Some("EPSON Perfection V800/V850"));
+    }
+
+    #[test]
+    fn crops_region_with_dpi() {
+        let dir = std::env::temp_dir().join(format!("crop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("a.png");
+        // 90 × 90 mm op 10 px/mm = 900 px; pixel (x, y) krijgt kleur (x % 256, y % 256, 7).
+        {
+            let f = std::fs::File::create(&src).unwrap();
+            let mut e = png::Encoder::new(f, 900, 900);
+            e.set_color(png::ColorType::Rgb);
+            let mut w = e.write_header().unwrap();
+            let mut data = Vec::with_capacity(900 * 900 * 3);
+            for y in 0..900u32 {
+                for x in 0..900u32 {
+                    data.extend([(x % 256) as u8, (y % 256) as u8, 7]);
+                }
+            }
+            w.write_image_data(&data).unwrap();
+        }
+        let out = dir.join("b.png");
+        let (dpi, full, cut) = crop_png(&src, &out, 90.0, 90.0, Region { x: 30.0, y: 20.0, w: 60.0, h: 60.0 }).unwrap();
+        assert_eq!((dpi, full, cut), (254, (900, 900), (600, 600)));
+        let mut r = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&out).unwrap())).read_info().unwrap();
+        assert_eq!(r.info().pixel_dims.unwrap().xppu, 10000);
+        let mut buf = vec![0; r.output_buffer_size().unwrap()];
+        r.next_frame(&mut buf).unwrap();
+        assert_eq!(&buf[0..3], &[(300 % 256) as u8, 200, 7]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
