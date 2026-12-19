@@ -22,6 +22,8 @@ pub struct SimDrive {
     pub isrcs: HashMap<u8, String>,
     /// Vertraging per leesopdracht (demo).
     pub delay: std::time::Duration,
+    /// Sectoren waarop het station elke leesopdracht weigert ("Onjuiste functie").
+    pub refuse: Vec<i32>,
 }
 
 impl SimDrive {
@@ -36,6 +38,7 @@ impl SimDrive {
             mcn: None,
             isrcs: HashMap::new(),
             delay: std::time::Duration::ZERO,
+            refuse: Vec::new(),
         }
     }
 
@@ -102,6 +105,9 @@ impl CdDrive for SimDrive {
 
     fn read_audio(&mut self, lba: i32, count: u32, buf: &mut [u8]) -> anyhow::Result<()> {
         self.reads += 1;
+        if self.refuse.iter().any(|&r| r >= lba && r < lba + count as i32) {
+            anyhow::bail!("lezen van sector {lba} (+{count}) mislukt: Onjuiste functie (gesimuleerd)");
+        }
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
         }

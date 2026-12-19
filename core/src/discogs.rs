@@ -265,7 +265,8 @@ impl Client {
         anyhow::bail!("Discogs: te veel verzoeken, probeer het zo opnieuw")
     }
 
-    fn get(&self, path: &str) -> anyhow::Result<Value> {
+    /// Ruwe GET op de API (pad als "/releases/1" of met zoekvraag).
+    pub fn get(&self, path: &str) -> anyhow::Result<Value> {
         self.request("GET", path, None)
     }
 

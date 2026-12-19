@@ -1,0 +1,19 @@
+Scantest CD-Ripper 16-12-2026, 21:04:33
+
+== /tmp/st/Joan Baez - Live [r201]
+Tijd: 24 s. Zekerheid: onzeker, voorsprong 0.0 punt. Bovenaan: niets. Oordeel: onbekend (geen eerdere koppeling)
+Samenvatting: Deze cd is niet geript (scannen zonder rip), dus koppelen kan hier niet.
+Gelezen: feit other: MASTERED BY DAD AUSTRAm | feit matrix: CDEPC-46339012B9 | aanwijzing catno: EPC4633902 | feit labeltext: JOAN BAEZ · LIVE · 1.THE BOXER · 2.DON'T CRY FOR ME ARGENTINA · EPC4633902 · BIEM/STEMRA · STEREO · COMPACT · disc · DIGITAL AUDIO · 1980 CBS Inc. · C0199 · 3. GRACIAS A LA VIDA (HERE'S TO LIFE) · 4.THE ROSE · 5.FOR SASHA · 6.DIAMONDS AND RUST · 7.SOYUZ DRUZYEI (CIRCLE OF FRIENDS) · 8.CAMBODIA · 9.KINDER (SIND SO KLEINE HANDE) · 10.HERE'S TO YOU · 11.BLOWININ THE WIND
+Twijfels: Het leesmodel (Ollama) is niet beschikbaar: Ollama niet bereikbaar: fetch failed. Alleen PaddleOCR is gebruikt; het label is niet gelezen. / Wat maar één keer gelezen is, staat als onbevestigd in de lijst. Het telt alleen mee als het precies op een uitgave staat. / Geen uitgave komt sterk overeen met wat er gelezen is.
+Logboek (laatste regels):
+   [21:04:33] CD-Ripper gestart. Plaats een cd en kies Inlezen.
+   [21:04:36] Speelkant: 6 tekstregel(s) gevonden in de ring.
+   [21:04:40] PaddleOCR: 3 lezing(en) op de speelkant: CDEPC-46339012B9 | MASTERED BY DAD AUSTRAm.
+   [21:04:40] Speelkant: PaddleOCR las de matrixcode twee keer gelijk; het leesmodel hoeft de speelkant niet te lezen.
+   [21:04:55] PaddleOCR labelkant: JOAN BAEZ | LIVE | 1.THE BOXER | 2.DON'T CRY FOR ME ARGENTINA | EPC4633902 | BIEM/STEMRA | STEREO | COMPACT | disc | DIGITAL AUDIO | 1980 CBS Inc. | C0199 | 3. GRACIAS A LA VIDA (HERE'S TO LIFE) | 4.THE ROSE | 5.FOR SASHA | 6.DIAMONDS AND RUST | 7.SOYUZ DRUZYEI (CIRCLE OF FRIENDS) | 8.CAMBODIA | 9.KINDER (SIND SO KLEINE HANDE) | 10.HERE'S TO YOU | 11.BLOWININ THE WIND
+   [21:04:55] Aanwijzingen: 10 lezing(en) van de ring, 24 van het label.
+   [21:04:55] Zoeken op code "CDEPC-46339012B9": 0 uitgaven.
+   [21:04:56] Zoeken op catalogusnummer "EPC4633902": 0 uitgaven.
+   [21:04:57] Zoeken op "JOAN BAEZ LIVE": 0 uitgaven.
+   [21:04:57] Cd 1 herkend: 4 codes gelezen, 0 uitgaven vergeleken.
+   

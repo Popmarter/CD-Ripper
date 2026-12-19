@@ -9,7 +9,7 @@
   <!-- ============ Rippen ============ -->
   <div id="page-rip" class="page">
     <fieldset>
-      <legend>Cd</legend>
+      <legend>Cd <span id="project-info"></span></legend>
       <div class="row" style="align-items:flex-start">
         <div class="grow form-3" style="grid-template-columns:auto 1fr auto 1fr auto 1fr">
           <label for="drive">Station:</label><select id="drive"></select>
@@ -21,7 +21,7 @@
         </div>
         <div class="btn-col">
           <button id="btn-read" class="default">Inlezen</button>
-          <button id="btn-rip" disabled>Rippen</button>
+          <button id="btn-rip" title="Cd inlezen (als dat nog niet gebeurd is) en rippen">Start rip</button>
         </div>
         <div class="btn-col">
           <button id="btn-cancel" disabled>Stoppen</button>
@@ -32,12 +32,16 @@
           <button id="btn-image-folder" disabled>Image-map</button>
           <button id="btn-tracks-folder" disabled>Tracks-map</button>
         </div>
+        <div class="btn-col">
+          <button id="btn-mb-check" title="Controleren of de MusicBrainz-data (lokaal) is ingelezen">MusicBrainz-data</button>
+          <button id="btn-load-rip" title="Een eerdere rip van deze app laden en daarvandaan verder werken (scannen, lezen, Discogs)">Eerdere rip laden…</button>
+        </div>
       </div>
     </fieldset>
 
-    <fieldset>
+    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
       <legend>Tracks</legend>
-      <div class="list" style="height:120px">
+      <div class="list" style="flex:1;min-height:120px">
         <table>
           <thead><tr><th class="num">#</th><th>Lengte</th><th>Pauze</th><th>ISRC</th><th>Copy CRC</th><th>AccurateRip</th><th>CTDB</th><th>Leesfouten</th></tr></thead>
           <tbody id="tracks"></tbody>
@@ -49,41 +53,98 @@
       </div>
     </fieldset>
 
-    <fieldset id="discogs-box" style="flex:1;display:flex;flex-direction:column;min-height:260px">
-      <legend>Discogs-uitgave</legend>
-      <div class="row" style="align-items:stretch;flex:1;min-height:0">
-        <div class="grow col" style="min-height:0">
-          <div class="form-3">
-            <label>Barcode:</label><input data-filter="barcode" type="text">
-            <label>Cat.nr.:</label><input data-filter="catno" type="text">
-            <label>Matrix:</label><input data-filter="matrix" type="text">
-            <label>Land:</label><input data-filter="country" type="text">
-            <label>Jaar:</label><input data-filter="year" type="text">
-            <label>Label:</label><input data-filter="label" type="text">
-            <label>Artiest:</label><input id="ts-artist" type="text">
-            <label>Album:</label><input id="ts-title" type="text">
-            <span></span><span id="variant-count" class="muted"></span>
-          </div>
-          <div class="split" style="flex:1">
-            <div class="list grow">
-              <table>
-                <thead><tr><th>Land</th><th>Jaar</th><th>Label</th><th>Cat.nr.</th><th>Formaat</th><th>Opmerking</th></tr></thead>
-                <tbody id="variants"></tbody>
-              </table>
+    <textarea id="log" class="hidden" readonly></textarea>
+  </div>
+
+  <!-- ============ Scannen ============ -->
+  <div id="page-scan" class="page hidden">
+    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <legend>Scannen, stap voor stap <span id="scan-project"></span></legend>
+      <div class="wz-wrap">
+        <div id="wz-steps" class="wz-steps"></div>
+        <div class="wz-main">
+          <h2 id="wz-title"></h2>
+          <div id="wz-sub" class="muted"></div>
+          <div id="wz-cols" class="wz-cols">
+            <div class="wz-todo">
+              <div class="wz-box"><h4 id="wz-todo-h">Wat je doet</h4><ol id="wz-todo"></ol></div>
+              <div class="wz-box"><h4>Zo ligt het op de glasplaat</h4><div id="wz-glass"></div><div id="wz-legend" class="muted" style="font-size:11px;text-align:center"></div></div>
             </div>
-            <textarea id="variant-detail" readonly style="width:280px"></textarea>
+            <div class="wz-res">
+              <canvas id="wz-img" width="420" height="420" title="Klik: de scan op ware grootte openen"></canvas>
+              <ul id="wz-checks" class="wz-checks"></ul>
+            </div>
           </div>
-        </div>
-        <div class="btn-col">
-          <button id="btn-text-search" disabled>Zoeken</button>
-          <button id="btn-choose" disabled>Dit is mijn cd</button>
-          <button id="btn-not-found" disabled>Niet gevonden</button>
-          <button id="btn-discogs-page" disabled>Op Discogs</button>
+          <div id="wz-final" class="wz-final hidden"></div>
+          <div class="row" style="margin-top:8px">
+            <div class="progress grow"><div id="scan-bar"></div></div>
+            <span id="scan-progress-text" style="width:260px">Gereed</span>
+          </div>
+          <div id="scan-status" class="muted" style="min-height:18px"></div>
+          <div class="wz-btns">
+            <button id="btn-wz-main" class="default" disabled>Scan</button>
+            <button id="btn-wz-second" class="hidden">Opnieuw scannen</button>
+            <a href="#" id="wz-file" class="hidden">of gebruik een bestand…</a>
+          </div>
         </div>
       </div>
     </fieldset>
+  </div>
 
-    <textarea id="log" class="hidden" readonly></textarea>
+  <!-- ============ Gelezen ============ -->
+  <div id="page-read" class="page hidden">
+    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <legend>Gelezen van de cd <span id="read-which"></span></legend>
+      <div class="row" style="margin-bottom:6px">
+        <div class="progress grow"><div id="read-bar"></div></div>
+        <span id="read-progress-text" style="width:300px">Gereed</span>
+        <button id="read-again" disabled>Opnieuw lezen</button>
+        <button id="read-folder" disabled>Map openen</button>
+        <button id="read-mb" disabled title="MusicBrainz opnieuw raadplegen voor deze cd, zonder opnieuw te rippen">MusicBrainz opnieuw</button>
+        <button id="read-discogs" disabled>Zoek op Discogs</button>
+        <button id="read-analyse" disabled title="Eerst alle bekende feiten, daarna stap voor stap naar de juiste Discogs-uitgave">Analyse</button>
+      </div>
+      <div id="mb-head" style="padding:4px 2px"></div>
+      <div class="list" style="flex:1">
+        <table>
+          <thead><tr><th style="width:190px">Gegeven</th><th>Cd-scan</th><th style="width:17%">Rip / afgeleid</th><th id="read-inlay-head" class="hidden" style="width:17%">Inlay</th><th style="width:17%">MusicBrainz</th><th style="width:130px">Kant</th><th style="width:190px">Hoe gevonden</th></tr></thead>
+          <tbody id="read-rows"></tbody>
+        </table>
+      </div>
+      <div id="discogs-results" class="list" style="max-height:40%;margin-top:6px"></div>
+    </fieldset>
+  </div>
+
+  <!-- ============ Analyse ============ -->
+  <div id="page-analyse" class="page hidden">
+    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <legend>Analyse <span id="an-which"></span></legend>
+      <div class="row" style="margin-bottom:6px">
+        <button id="an-back">Terug naar Gelezen</button>
+        <button id="an-start" class="default">Start Analyse</button>
+        <button id="an-check" disabled title="De gevonden uitgave naast je scans: waar op de cd en inlay staat wat Discogs noemt">Check with Discogs</button>
+        <span id="an-progress" class="muted grow"></span>
+      </div>
+      <div id="an-body" class="list" style="flex:1;padding:6px"></div>
+    </fieldset>
+  </div>
+
+  <div id="page-check" class="page hidden">
+    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <legend>Check with Discogs <span id="ck-title"></span></legend>
+      <div class="row" style="margin-bottom:6px;align-items:center">
+        <span id="ck-which" class="grow"></span>
+        <button id="ck-prev">Vorige uitgave</button>
+        <button id="ck-next">Volgende uitgave</button>
+        <button id="ck-open">Open op discogs.com</button>
+        <button id="ck-back">Terug naar Analyse</button>
+      </div>
+      <div id="ck-main" style="flex:1;min-height:0;display:flex;gap:14px;position:relative">
+        <div id="ck-dg" class="ck-dg"></div>
+        <div id="ck-scans" class="ck-scans"></div>
+        <svg id="ck-arrows" style="position:absolute;left:0;top:0;pointer-events:none"></svg>
+      </div>
+    </fieldset>
   </div>
 
   <!-- ============ Overzicht ============ -->
@@ -96,12 +157,11 @@
         <span class="grow"></span>
         <button id="ov-open" disabled>Image-map</button>
         <button id="ov-open-tracks" disabled>Tracks-map</button>
-        <button id="ov-discogs" disabled>Op Discogs</button>
         <button id="ov-remove" disabled>Uit lijst</button>
       </div>
       <div class="list" style="flex:1">
         <table>
-          <thead><tr><th>Datum</th><th>Artiest</th><th>Album</th><th>Jaar</th><th>Cat.nr.</th><th>Rip</th><th>Controle</th><th>Discogs</th><th>Collectiemap</th></tr></thead>
+          <thead><tr><th>Datum</th><th>Artiest</th><th>Album</th><th>Jaar</th><th>Cat.nr.</th><th>Cd</th><th>DR</th><th>LUFS</th><th>Rip</th><th>Controle</th></tr></thead>
           <tbody id="ov-rows"></tbody>
         </table>
       </div>
@@ -111,6 +171,49 @@
   <div class="statusbar">
     <span id="status-main" class="grow">Gereed</span>
     <span id="status-count"></span>
+  </div>
+
+  <!-- ============ Nieuw project ============ -->
+  <div id="mb-dialog" class="modal hidden">
+    <div class="dialog" style="width:520px">
+      <div class="dialog-title">MusicBrainz</div>
+      <div class="dialog-body" id="mb-body"></div>
+      <div class="dialog-foot" id="mb-foot"></div>
+    </div>
+  </div>
+  <div id="rip-pick-dialog" class="modal hidden">
+    <div class="dialog" style="width:560px">
+      <div class="dialog-title">Eerdere rip laden</div>
+      <div class="dialog-body">
+        <p>Welke rip wil je laden?</p>
+        <select id="rip-pick-list" size="12" style="width:100%"></select>
+      </div>
+      <div class="dialog-foot">
+        <button id="rip-pick-ok" class="default">Laden</button>
+        <button id="rip-pick-cancel">Annuleren</button>
+      </div>
+    </div>
+  </div>
+  <div id="project-dialog" class="modal hidden">
+    <div class="dialog" style="width:420px">
+      <div class="dialog-title">Nieuw project</div>
+      <div class="dialog-body">
+        <p><b>Uit hoeveel cd's bestaat dit album?</b> Klik op het aantal; het rippen begint daarna vanzelf.</p>
+        <p id="project-reading" class="muted"></p>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button data-discs="1" class="default">1 cd</button>
+          <button data-discs="2">2 cd's</button>
+          <button data-discs="3">3 cd's</button>
+          <button data-discs="4">4 cd's</button>
+          <label style="margin-left:8px">Anders: <input id="project-other" type="number" min="1" max="20" style="width:50px"></label>
+          <button id="project-other-ok">OK</button>
+        </div>
+        <p class="muted" style="margin-top:8px">Je hoeft verder niets aan te klikken. Na elke cd gaat de lade open; leg dan de volgende cd van het album erin.</p>
+      </div>
+      <div class="dialog-foot">
+        <button id="project-cancel">Annuleren</button>
+      </div>
+    </div>
   </div>
 
   <!-- ============ Instellingen ============ -->
@@ -128,14 +231,51 @@
           </div>
         </fieldset>
         <fieldset>
+          <legend>Scanner</legend>
+          <div class="form">
+            <label>Scanner:</label>
+            <div class="row"><select id="scanner-id" class="grow"><option value="">(de eerste die Windows kent)</option></select><button id="btn-scanners">Zoeken</button></div>
+            <label>Resolutie:</label>
+            <select id="scan-dpi"><option value="600">600 dpi (snel)</option><option value="1200">1200 dpi (kleine codes beter leesbaar)</option></select>
+            <label>Scangebied (mm, vierkant):</label>
+            <input id="scan-area" type="number" min="125" max="300" step="1">
+          </div>
+          <div id="settings-error" class="err hidden" style="margin-top:6px"></div>
+        </fieldset>
+        <fieldset>
           <legend>Discogs</legend>
           <div class="form">
             <label>Persoonlijk token:</label>
-            <div class="row"><input id="discogs-token" type="password" class="grow" autocomplete="off"><button id="btn-folders">Mappen ophalen</button></div>
-            <label>Map bij gevonden uitgave:</label><select id="folder-found"></select>
-            <label>Map bij niet gevonden:</label><select id="folder-unsure"></select>
+            <input id="discogs-token" type="password" class="grow" placeholder="discogs.com → Settings → Developers → Generate token">
+            <label>Map voor Discogs-data:</label>
+            <div class="row grow"><input id="discogs-data-dir" class="grow"><button data-pick="discogs-data-dir">…</button></div>
           </div>
-          <div id="settings-error" class="err hidden" style="margin-top:6px"></div>
+          <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
+            <button id="btn-dump-get" title="Opent data.discogs.com: download daar het bestand ..._releases.xml.gz naar D:">Dump downloaden (website)</button>
+            <button id="btn-dump-import">Dump inlezen…</button>
+            <button id="btn-dump-stop" class="hidden">Stoppen</button>
+            <span id="dump-status" class="muted"></span>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>MusicBrainz (lokaal, geen internet)</legend>
+          <div class="form">
+            <label>Map voor MusicBrainz-data:</label>
+            <div class="row grow"><input id="mb-data-dir" class="grow"><button data-pick="mb-data-dir">…</button></div>
+          </div>
+          <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
+            <button id="btn-mbdump-get" title="Opent data.metabrainz.org: kies de nieuwste map en download mbdump.tar.bz2 naar D:">Dump downloaden (website)</button>
+            <button id="btn-mbdump-import">Dump inlezen…</button>
+            <button id="btn-mbdump-stop" class="hidden">Stoppen</button>
+            <span id="mbdump-status" class="muted"></span>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Scannen zonder rip</legend>
+          <div class="form">
+            <label>Scanarchief (scans zonder rip):</label>
+            <div class="row"><input id="scan-archive-dir" type="text" class="grow"><button data-pick="scan-archive-dir" style="min-width:30px">...</button></div>
+          </div>
         </fieldset>
       </div>
       <div class="dialog-foot">
@@ -145,6 +285,19 @@
     </div>
   </div>
 
+  <script src="discimage.js"></script>
   <script src="app.js"></script>
+  <script src="steps.js"></script>
+  <script src="ocr/ort.wasm.min.js"></script>
+  <script src="paddle.js"></script>
+  <script src="knowledge.js"></script>
+  <script src="derive.js"></script>
+  <script src="readpage.js"></script>
+  <script src="artwork.js"></script>
+  <script src="discogs.js"></script>
+  <script src="musicbrainz.js"></script>
+  <script src="kandidaten.js"></script>
+  <script src="analyse.js"></script>
+  <script src="checkdg.js"></script>
 </body>
 </html>
