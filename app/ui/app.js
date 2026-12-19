@@ -416,6 +416,7 @@ const previews = {}; // cd -> { play, label } (dataURL's)
 const redo = new Set(); // cd's die opnieuw gescand worden
 const inlayWait = new Set(); // cd's waarvan de vier cd-scans binnen zijn; nu nog de inlay (scan 5)
 const hubWait = new Set(); // cd's waarvan de inlay binnen (of overgeslagen) is; nu nog de binnenring (scan 6)
+const hubLabelWait = new Set(); // cd's waarbij je ook de binnenring van de labelkant wilt (scan 7)
 const scanSrc = {}; // pad van een nieuwe scan -> { bron, bestand, tijd }
 let scanRowSel = null; // aangeklikte rij in de tabel Scans: { disc, slot }
 
@@ -535,6 +536,7 @@ function renderScan() {
     "draai de cd een stuk rond, speelkant nog steeds naar beneden, en klik op Scan now (scan 4 van 4).",
   ];
   if (st === "inlay") text = `Cd ${scanDisc}: leg nu het inlaykaartje (de achterkant uit het doosje) met de bedrukte kant naar beneden op de glasplaat en klik op Scan now (scan 5 van 6). Geen inlay? Klik op Zonder inlay.`;
+  else if (st === "hub" && hubLabelWait.has(scanDisc)) text = `Cd ${scanDisc}: draai de cd om (labelkant naar beneden), weer strak in de hoek met het pijltje, en klik op Scan now: de binnenring van de labelkant op 3200 dpi (scan 7). Toch niet? Klik op Zonder binnenring.`;
   else if (st === "hub") text = `Cd ${scanDisc}: leg de cd met de speelkant (glimmend) naar beneden strak in de hoek van de glasplaat met het pijltje en klik op Scan now: de binnenring op 3200 dpi (scan 6 van 6, een paar minuten). Overslaan? Klik op Zonder binnenring.`;
   else if (cur && n > 0) text = `Cd ${scanDisc}: ${steps[n]}`;
   else if (!p || !p.list.length) text = "Rip eerst een cd, of kies Bestand > Scannen zonder rip.";
@@ -582,14 +584,14 @@ function renderScanTable(p, cur, st) {
     rows.push(`<tr class="grp${d.disc === scanDisc ? " sel" : ""}" data-disc="${d.disc}"><td colspan="9">Cd ${d.disc}${s2 === "done" ? " – klaar" : s2 === "inlay" ? " – nu de inlay" : s2 === "hub" ? " – nu de binnenring" : k ? ` – ${k} van 4 cd-scans binnen` : ""}</td></tr>`);
     // Welke rij is nu aan de beurt?
     const busyNow = d.disc === scanDisc && s2 !== "done";
-    const nowSlot = !busyNow ? null : s2 === "inlay" ? "inlay" : s2 === "hub" ? "hub_play" : ["label", "label2", "play", "play2"][k] || null;
+    const nowSlot = !busyNow ? null : s2 === "inlay" ? "inlay" : s2 === "hub" ? (hubLabelWait.has(d.disc) ? "hub_label" : "hub_play") : ["label", "label2", "play", "play2"][k] || null;
     SLOTS.forEach(([slot, name], i) => {
       const file = d[slot];
       const pending = i < 4 && !file && (firstScan[d.disc] || [])[i];
       const fi = (d.info && d.info[slot]) || null;
       const note = (d.notes && d.notes[slot]) || (pending ? scanSrc[pending.path] : null) || {};
       // Binnenring: de eerste van de speelkant is scan 6; de rest is een losse, optionele actie.
-      if (HUB_SLOTS.has(slot) && !file && !(slot === "hub_play" && (s2 === "hub" || s2 === "done"))) return;
+      if (HUB_SLOTS.has(slot) && !file && !(slot === "hub_play" && (s2 === "hub" || s2 === "done")) && !(slot === "hub_label" && hubLabelWait.has(d.disc))) return;
       let status = file ? "gescand" : pending ? "gescand (nog niet ingedeeld)" : "wacht";
       if (nowSlot === slot) status = scanBusy ? "bezig" : "nu aan de beurt";
       if (!file && (slot === "inlay" || slot === "hub_play") && s2 === "done") status = "overgeslagen";
@@ -842,7 +844,7 @@ async function handleScan(res) {
 
 async function doScan(fromFile) {
   if (scanBusy) return;
-  if (!fromFile && hubWait.has(scanDisc)) return scanHub({ auto: true });
+  if (!fromFile && hubWait.has(scanDisc)) return scanHub({ auto: true, side: hubLabelWait.has(scanDisc) ? "label" : "play" });
   let source = null, after = null;
   if (fromFile) {
     source = await window.__TAURI__.dialog.open({ title: "Kies 1 tot 5 bestanden (Ctrl-klik voor meer): labelkant, speelkant, inlay", multiple: true, filters: [{ name: "Scans", extensions: ["jpg", "jpeg", "png"] }] });
@@ -1083,7 +1085,7 @@ async function scanHub(opts = {}) {
   const dlg = window.__TAURI__.dialog;
   // Scan 6 van de vaste volgorde: speelkant, de instructie zegt al waar de cd moet liggen.
   const auto = !!opts.auto;
-  const play = auto ? true : await dlg.ask("Welke kant ligt naar beneden op de glasplaat?", { title: "Scan Binnenring", kind: "info", okLabel: "Speelkant (glimmend)", cancelLabel: "Labelkant (bedrukt)" }).catch(() => true);
+  const play = auto ? opts.side !== "label" : await dlg.ask("Welke kant ligt naar beneden op de glasplaat?", { title: "Scan Binnenring", kind: "info", okLabel: "Speelkant (glimmend)", cancelLabel: "Labelkant (bedrukt)" }).catch(() => true);
   const side = play ? "play" : "label";
   const have = side === "play" ? cur.hub_play : cur.hub_label;
   let extra = false;
@@ -1169,8 +1171,18 @@ async function scanHub(opts = {}) {
   }
   scanBusy = false;
   if (auto) {
-    // Vaste stap: gelukt = door naar lezen (na de vraag); mislukt = de stap blijft staan.
-    if (ok) hubWait.delete(k);
+    // Vaste stap: gelukt = (na de speelkant de keuze voor de labelkant, dan) de vraag om te lezen;
+    // mislukt = de stap blijft staan.
+    if (ok && side === "play") {
+      const more = await dlg.ask("De binnenring van de speelkant is opgeslagen.\n\nOok de binnenring van de labelkant scannen (scan 7)? Soms staat daar extra tekst die door het plastic te zien is, zoals IFPI-codes of de perserij. Vaak is één kant genoeg.", { title: "Binnenring labelkant?", kind: "info", okLabel: "Ook labelkant", cancelLabel: "Nee, lezen" }).catch(() => false);
+      if (more) {
+        hubLabelWait.add(k);
+        await loadScanProject();
+        scanStatus("Draai de cd om (labelkant naar beneden), strak in de hoek met het pijltje, en klik op Scan now.");
+        return;
+      }
+    }
+    if (ok) { hubWait.delete(k); hubLabelWait.delete(k); }
     await loadScanProject();
     if (ok) askRead(k);
     return;
@@ -1193,6 +1205,7 @@ $("btn-scan-nohub").onclick = async () => {
   const k = scanDisc;
   if (!hubWait.has(k)) return;
   hubWait.delete(k);
+  hubLabelWait.delete(k);
   scanStatus("Zonder binnenring verder.");
   await loadScanProject();
   askRead(k);
@@ -1223,6 +1236,7 @@ $("btn-scan-redo").onclick = () => {
   delete firstScan[scanDisc];
   inlayWait.delete(scanDisc);
   hubWait.delete(scanDisc);
+  hubLabelWait.delete(scanDisc);
   delete previews[scanDisc];
   redo.add(scanDisc);
   scanStatus("Scan deze cd opnieuw; de nieuwe scans vervangen de oude.");

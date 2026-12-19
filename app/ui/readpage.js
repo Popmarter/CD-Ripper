@@ -908,7 +908,9 @@ function classifyLabel(lines, opts = {}) {
   // Artiest en titel: de grootste regels die nog over zijn (artiest staat meestal boven).
   const left = lines.map((l, i) => ({ ...l, i })).filter((l) => !used.has(l.i) && l.rest && key(l.rest).length >= 2 && !/^\d+$/.test(key(l.rest)));
   // Artiest of titel: geen losse logo-brokjes ("+he", "label") of onzekere lezingen.
-  const nameLike = (l) => key(l.rest).length >= 4 && !/^\s*\d{1,2}\s*[^\w\s]/.test(l.rest) && !["AUSTRIA", "GERMANY", "HOLLAND", "ENGLAND", "FRANCE"].some((c) => likeness(c, l.rest) >= 0.6) && !/^(THE|LABEL|LTD|STEREO|MONO|DIGITAL|AUDIO|COMPACT|DISC)$/.test(key(l.rest)) && (l.conf ?? 1) >= 0.8;
+  // Nooit een catalogusnummer ("VCD-79306/7", 5+ cijfers) of een speelduur ("Total Time: 64:25").
+  const codeLike = (t) => /[A-Z]{1,6}[-·.\/]?\d{4,}/i.test(t) || (t.match(/\d/g) || []).length >= 5 || /\b\d{1,3}:\d{2}\b/.test(t) || /\b(total|playing|running)\s*time\b/i.test(t);
+  const nameLike = (l) => key(l.rest).length >= 4 && !codeLike(l.rest) && !/^\s*\d{1,2}\s*[^\w\s]/.test(l.rest) && !["AUSTRIA", "GERMANY", "HOLLAND", "ENGLAND", "FRANCE"].some((c) => likeness(c, l.rest) >= 0.6) && !/^(THE|LABEL|LTD|STEREO|MONO|DIGITAL|AUDIO|COMPACT|DISC)$/.test(key(l.rest)) && (l.conf ?? 1) >= 0.8;
   // Artiest en titel: de twee bovenste regels die groot gedrukt zijn (minstens half zo
   // hoog als de grootste); de bovenste is meestal de artiest.
   const names = left.filter(nameLike);

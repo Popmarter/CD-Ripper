@@ -10,7 +10,7 @@ const AN_DIFF_FIELD = { matrix: "matrix", mastering: "mastering_sid", mould: "mo
 
 const anDigits = (v) => String(v || "").replace(/\D/g, "").replace(/^0+/, "");
 const anSecs = (s) => { const p = String(s || "").trim().split(":").map(Number); if (p.length < 2 || p.some((x) => !isFinite(x))) return null; return p.reduce((a, x) => a * 60 + x, 0); };
-const anMmss = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+const anMmss = (s) => { const t = Math.round(s); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
 const anLev = (a, b) => { const m = a.length, n = b.length, d = Array.from({ length: m + 1 }, (_, i) => [i, ...Array(n).fill(0)]); for (let j = 1; j <= n; j++) d[0][j] = j; for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return d[m][n]; };
 
 /** Hoe een rij bevestigd is, in woorden. */
@@ -47,7 +47,7 @@ function anFacts(info, k) {
   const ripBar = anDigits((info.rows.find((r) => r.field === "barcode" && r.how === "rip") || {}).value);
   if (ri && ri.tracks && ri.tracks.length) {
     const secs = ri.tracks.map((t) => t.sectors / 75);
-    rip.push({ item: "TOC (inhoudsopgave)", value: `${secs.length} tracks, ${anMmss(secs.reduce((a, b) => a + b, 0))}: ${secs.map(anMmss).join(", ")}`, conf: "ja (gemeten tijdens het rippen)", use: "sluit uit (aantal tracks en tijden tegen de tracklijst op Discogs)" });
+    rip.push({ item: "TOC (inhoudsopgave)", value: `${secs.length} tracks, ${anMmss(secs.reduce((a, b) => a + b, 0))}: ${secs.map(anMmss).join(", ")}`, conf: "ja (gemeten tijdens het rippen)", use: "sluit uit (aantal tracks); de tijden helpen alleen kiezen (Discogs heeft vaak de hoestijden)" });
   }
   for (const r of info.rows.filter((x) => x.how === "rip" && ["barcode", "isrc", "disc_id"].includes(x.field))) rip.push({ item: AN_FIELD[r.field] || r.field, value: r.value, conf: anConfirmed(r), use: anUse(r, ripBar) });
   if (ri && !ripBar) rip.push({ item: "Barcode (MCN)", value: "niet op de cd (de cd gaf geen barcode)", conf: "–", use: "–" });
@@ -83,38 +83,69 @@ function anCountry(t) {
 
 /** De tracklijst van een Discogs-uitgave tegen de TOC: "past", "past niet" (met reden) of "onbekend". */
 function anToc(rel, ripSecs) {
-  // Video- en datatracks (enhanced cd) staan niet in de audio-TOC.
+  // De cd is leidend. Het aantal audiotracks is een feit; de tijden op Discogs komen meestal
+  // van de hoes (Discogs-richtlijn 12.6: gedrukte tijden gaan voor) en mogen afwijken, dus die
+  // helpen alleen kiezen. Video- en datatracks (enhanced cd) staan niet in de audio-TOC.
   const tl = (rel.tracklist || []).filter((t) => String(t[0] || "").trim() && !/\b(video|cd-?rom|multimedia|enhanced|data track|screensaver|interactive)\b/i.test(String(t[1] || "")));
   if (!tl.length || !ripSecs) return { v: "onbekend" };
   const groups = new Map();
   for (const t of tl) {
     const pos = String(t[0]).trim();
-    const mm = pos.match(/^(?:CD|DISC|DISK)?\s*(\d+)\s*[-.]\s*\d+[a-z]?$/i);
+    const mm = pos.match(/^(?:CD|DISC|DISK)?\s*(\d+)\s*[-.]\s*(\d+)[a-z]?$/i);
     const g = mm ? mm[1] : "1";
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(anSecs(t[2]));
+    // Deeltracks (7a, 7b of 7.1, 7.2 bij één cd) zijn samen één track op de cd.
+    const key = mm ? mm[2] : (pos.match(/^(\d+)[a-z]$/i) || [])[1] || pos;
+    if (!groups.has(g)) groups.set(g, new Map());
+    const m = groups.get(g);
+    m.set(key, m.has(key) ? (m.get(key) != null && anSecs(t[2]) != null ? m.get(key) + anSecs(t[2]) : null) : anSecs(t[2]));
   }
-  const n = ripSecs.length, total = ripSecs.reduce((a, b) => a + b, 0);
-  let anyUnknown = false;
-  const why = [];
-  for (const durs of groups.values()) {
-    const known = durs.every((d) => d != null);
-    const sum = known ? durs.reduce((a, b) => a + b, 0) : null;
-    if (durs.length === n) {
-      if (!known) { anyUnknown = true; continue; }
-      const off = durs.filter((d, i) => Math.abs(d - ripSecs[i]) > 5).length;
-      if (off < 2 && Math.abs(sum - total) <= 10) return { v: "past", sure: true };
-      why.push(`${off} van de ${n} tracktijden wijken meer dan 5 s af`);
-    } else if (known && Math.abs(sum - total) > 10) why.push(`${durs.length} tracks (${anMmss(sum)}) tegen ${n} op de cd (${anMmss(total)})`);
-    else if (!known) why.push(`${durs.length} tracks op Discogs tegen ${n} op de cd`);
-    else anyUnknown = true;
+  const n = ripSecs.length;
+  const counts = [];
+  for (const m of groups.values()) {
+    const durs = [...m.values()];
+    counts.push(durs.length);
+    if (durs.length !== n) continue;
+    if (!durs.every((d) => d != null)) return { v: "past", times: "geen tijden op Discogs" };
+    // De stilte tussen de nummers telt op de cd mee: eerst de vaste afwijking (het middelste
+    // verschil) eraf, dan per track ±5 s.
+    const diff = durs.map((d, i) => ripSecs[i] - d).sort((x, y) => x - y);
+    const bias = diff[diff.length >> 1];
+    const off = durs.filter((d, i) => Math.abs(ripSecs[i] - d - bias) > 5).length;
+    if (off === 0) return { v: "past", sure: true, times: "tijden kloppen" };
+    return { v: "past", times: `tijden op Discogs wijken af bij ${off} van de ${n} tracks (hoestijden?)` };
   }
-  if (anyUnknown || !why.length) return { v: "onbekend" };
-  return { v: "past niet", why: `tracklijst past niet bij de TOC: ${why[0]}` };
+  return { v: "past niet", why: `tracklijst past niet bij de cd: ${counts.join(" + ")} track${counts.length === 1 && counts[0] === 1 ? "" : "s"} op Discogs tegen ${n} op de cd` };
+}
+
+/** Verpakking: wat jij opgeeft is een feit; Discogs noemt het soms in het formaat of de Notes. */
+const AN_PACKS = [["jewel", "Jewel case (gewoon doosje)"], ["slim", "Slim jewel case"], ["digipak", "Digipak"], ["card", "Kartonnen hoesje"], ["longbox", "Longbox"], ["box", "Box"], ["", "Weet niet"]];
+const AN_PACK_RE = {
+  jewel: /\bjewel\s?-?case\b/i,
+  slim: /\bslim\s?-?(jewel|line|case)\b|\bslimline\b/i,
+  digipak: /\bdigi-?pac?k\b|\bdigisleeve\b/i,
+  card: /\bcard(board)?\s?(sleeve|wallet|case|cover)\b|\bpaper\s?sleeve\b|\bmini-?lp\b|\bgatefold\s?(card|sleeve)\b/i,
+  longbox: /\blong\s?-?box\b/i,
+  box: /\bbox\s?set\b/i,
+};
+/** Welke verpakkingen Discogs bij een uitgave noemt (formaatnaam, -tekst, beschrijvingen, Notes). */
+function anPacksOf(rel) {
+  const f = (rel.formats || []).map((x) => [x.name, x.text, ...(x.descriptions || [])].join(" ")).join(" ");
+  const t = `${f} ${rel.notes || ""}`;
+  const out = Object.keys(AN_PACK_RE).filter((k) => AN_PACK_RE[k].test(t));
+  if ((rel.formats || []).some((x) => /^box set$/i.test(x.name || ""))) out.push("box");
+  return [...new Set(out)];
+}
+/** Hint uit de maat van de inlay: ongeveer 151 × 118 mm past bij een jewel case. */
+function anInlayHint(k) {
+  const d = typeof scanProj === "object" && scanProj && scanProj.list.find((x) => x.disc === k);
+  const fi = d && d.info && d.info.inlay;
+  if (!fi || !fi.w || !fi.dpi) return "";
+  const a = (fi.w / fi.dpi) * 25.4, b = (fi.h / fi.dpi) * 25.4, L = Math.max(a, b), S = Math.min(a, b);
+  return Math.abs(L - 151) <= 8 && Math.abs(S - 118) <= 8 ? `de inlay is ${Math.round(L)} × ${Math.round(S)} mm: past bij een jewel case (aanwijzing)` : "";
 }
 
 /** De hele Analyse. `say(t)`: voortgang. Geeft { steps, cands, remaining, diffs, outcome }. */
-async function anRun(info, k, say, answers = {}) {
+async function anRun(info, k, say, answers = {}, pack = "") {
   const steps = [];
   const ripBar = anDigits((info.rows.find((r) => r.field === "barcode" && r.how === "rip") || {}).value);
   const m = typeof mbInfo === "object" ? mbInfo[k] : null;
@@ -168,9 +199,22 @@ async function anRun(info, k, say, answers = {}) {
     for (const [c, w] of hits) c.out = w;
     sub.push(`${name}: ${hits.length ? `${hits.length} ${hits.length === 1 ? "valt" : "vallen"} af` : "niemand valt af"}, ${live().length} over`);
   };
-  if (ripSecs) rule("TOC tegen de tracklijst", (c) => { const t = anToc(c.r, ripSecs); if (t.v === "past" && t.sure) c.pts += 1; return t.v === "past niet" ? t.why : null; }, true);
+  if (ripSecs) rule("Aantal tracks (TOC) tegen de tracklijst", (c) => {
+    const t = anToc(c.r, ripSecs);
+    if (t.v === "past" && t.sure) c.pts += 1;
+    if (t.times && !t.sure) c.hint += `${t.times}. `;
+    return t.v === "past niet" ? t.why : null;
+  }, true);
   else sub.push("TOC tegen de tracklijst: geen rip, dus geen TOC");
   if (ripBar) rule("Barcode uit de rip", (c) => (c.f.barcode.length && !c.f.barcode.some((b) => anDigits(b) === ripBar) ? `andere barcode dan de rip gaf (${ripBar})` : null));
+  if (pack) {
+    const name = (AN_PACKS.find(([v]) => v === pack) || [])[1] || pack;
+    rule(`Verpakking (opgegeven: ${name})`, (c) => {
+      // In een longbox of box zit vaak een jewel case: dat woord telt dan niet tegen.
+      const ps = anPacksOf(c.r).filter((x) => !(x === "jewel" && (pack === "longbox" || pack === "box")));
+      return ps.length && !ps.includes(pack) ? `Discogs noemt een andere verpakking (${ps.map((x) => (AN_PACKS.find(([v]) => v === x) || [])[1]).join(", ")})` : null;
+    }, true);
+  }
   const ripIsrc = info.rows.filter((r) => r.field === "isrc" && r.how === "rip").map((r) => String(r.value).replace(/^\d+\.\s*/, "").replace(/-/g, "").toUpperCase());
   if (ripIsrc.length) rule("ISRC's uit de rip", (c) => (c.f.isrc.length >= 2 && !c.f.isrc.some((x) => ripIsrc.includes(x)) ? "andere ISRC's dan de rip gaf" : null));
   const labCat = info.rows.filter((r) => r.field === "catno" && r.how === "scanner" && r.check === "ja" && r.sides.some((x) => /^labelkant/.test(x)));
@@ -313,7 +357,9 @@ function anRender() {
   if (!a) return;
   let h = `<h3 style="margin:2px 0">Bekende feiten: rip en MusicBrainz</h3>${anTable(a.facts.rip, false)}`;
   h += `<h3 style="margin:10px 0 2px">Bekende feiten: scan (cd en inlay)</h3>${anTable(a.facts.scan, true)}`;
-  h += `<p class="muted">Alleen wat gemeten of bevestigd is sluit uitgaven uit. De rest helpt alleen kiezen. Druk op Start Analyse.</p>`;
+  const hint = anInlayHint(a.k);
+  h += `<h3 style="margin:10px 0 2px">Gegeven door jou</h3><table><tr><th style="width:220px">Item</th><th>Waarde</th><th style="width:250px">Gebruik</th></tr><tr><td>Verpakking</td><td><select id="an-pack">${AN_PACKS.map(([v, t]) => `<option value="${v}"${v === a.pack ? " selected" : ""}>${anEsc(t)}</option>`).join("")}</select>${hint ? ` <span class="muted">${anEsc(hint)}</span>` : ""}</td><td>${a.pack ? "<b>sluit uit</b> (als Discogs een andere verpakking noemt)" : "–"}</td></tr></table>`;
+  h += `<p class="muted">Alleen wat gemeten, bevestigd of door jou gegeven is sluit uitgaven uit. De rest helpt alleen kiezen. Druk op Start Analyse.</p>`;
   const res = a.res;
   if (res) {
     h += `<h3 style="margin:10px 0 2px">Analyse</h3><table><tr><th style="width:200px">Stap</th><th>Wat er gebeurde</th><th style="width:90px">Over</th></tr>${res.steps.map((s) => `<tr><td>${anEsc(s.title)}</td><td>${anEsc(s.text)}</td><td>${s.n}</td></tr>`).join("")}</table>`;
@@ -354,6 +400,8 @@ function anRender() {
   const body = $("an-body");
   body.innerHTML = h;
   body.querySelectorAll("a[data-url]").forEach((x) => (x.onclick = (e) => { e.preventDefault(); invoke("open_url", { url: x.dataset.url }); }));
+  const ps = $("an-pack");
+  if (ps) ps.onchange = () => { a.pack = ps.value; try { localStorage.setItem(`cdr-pack:${a.info.dir}`, a.pack); } catch (_) { /* geen opslag */ } anRender(); };
   body.querySelectorAll("[data-an-ans]").forEach((b) => (b.onclick = () => anAnswer(Number(b.dataset.anAns))));
   const cb = $("an-concept");
   if (cb) cb.onclick = async () => { try { $("an-msg").textContent = `Opgeslagen: ${await invoke("concept_save", { dir: a.info.dir, text: kdConcept(a.info, res) })}`; } catch (e) { $("an-msg").textContent = String(e); } };
@@ -371,6 +419,7 @@ async function anSave() {
     versie: "CD-Ripper analyse 1",
     feiten: a.facts,
     antwoorden: a.answers,
+    verpakking: a.pack || "weet niet",
     stappen: res.steps,
     uitslag: { ...res.outcome, question: res.outcome.question ? { field: res.outcome.question.field, opts: res.outcome.question.opts } : undefined },
     kandidaten: [...res.remaining, ...res.cands.filter((c) => c.out)].map((c) => ({ release: c.r.id, titel: kdTitle(c.r), uitslag: c.out || "past", hulp: c.hint || "" })),
@@ -387,7 +436,7 @@ async function anStart() {
   $("an-start").disabled = true;
   const say = (t) => ($("an-progress").textContent = t);
   try {
-    a.res = await anRun(a.info, a.k, say, a.answers);
+    a.res = await anRun(a.info, a.k, say, a.answers, a.pack);
     await anSave();
     say("Klaar.");
   } catch (e) {
@@ -416,7 +465,9 @@ async function anAnswer(i) {
 function anOpen() {
   const info = readInfo[readShown];
   if (!info || !info.rows.length) return;
-  anCur = { k: readShown, info, facts: anFacts(info, readShown), res: null, answers: {} };
+  let pack = "jewel";
+  try { const v = localStorage.getItem(`cdr-pack:${info.dir}`); if (v !== null) pack = v; } catch (_) { /* standaard */ }
+  anCur = { k: readShown, info, facts: anFacts(info, readShown), res: null, answers: {}, pack };
   $("an-which").textContent = `– cd ${readShown}`;
   $("an-progress").textContent = "";
   showPage("page-analyse");

@@ -9,7 +9,7 @@ const mbInfo = {};
 
 const MB_AREA = { XE: "Europa", XW: "Wereldwijd", DE: "Duitsland", NL: "Nederland", GB: "Verenigd Koninkrijk", US: "Verenigde Staten", FR: "Frankrijk", AT: "Oostenrijk", JP: "Japan", IT: "Italië", ES: "Spanje", BE: "België", CA: "Canada", AU: "Australië", SE: "Zweden", CH: "Zwitserland", DK: "Denemarken", NO: "Noorwegen", BR: "Brazilië", MX: "Mexico" };
 const mbSleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const mbLen = (ms) => (ms ? `${Math.floor(ms / 60000)}:${String(Math.round(ms / 1000) % 60).padStart(2, "0")}` : "");
+const mbLen = (ms) => { if (!ms) return ""; const t = Math.round(ms / 1000); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
 
 /** Eén uitgave uit de lokale MusicBrainz-data in een vaste vorm; `discId` kiest het juiste
  *  schijfje bij meer-cd-uitgaven. `exact`: de disc-ID is precies gelijk (feit); anders alleen
