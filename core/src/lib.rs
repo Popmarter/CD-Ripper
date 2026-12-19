@@ -14,6 +14,7 @@ pub mod loudness;
 pub mod musicbrainz;
 pub mod offsets;
 pub mod pipeline;
+pub mod reload;
 pub mod rip;
 pub mod toc;
 pub mod variants;

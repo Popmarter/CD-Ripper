@@ -64,6 +64,20 @@ function mbSave(k) {
   invoke("mb_save", { dir: m.dir, json }).catch((e) => log(`MusicBrainz-gegevens niet bewaard: ${e}`));
 }
 
+/** Bij een geladen rip: de eerder gemaakte keuze uit musicbrainz.json terugzetten (geen vraag).
+ *  Geeft false als er niets bewaard is; dan wordt gewoon opgezocht en gevraagd. */
+async function mbRestore(done) {
+  const dir = done.result.image_dir;
+  const t = await invoke("mb_load", { dir }).catch(() => null);
+  if (!t) return false;
+  let saved;
+  try { saved = JSON.parse(t); } catch (_) { return false; }
+  const releases = saved.uitgaven || [];
+  mbInfo[done.disc] = { state: releases.length ? "done" : "none", discId: saved.disc_id || done.mb_disc_id || "", toc: saved.toc || done.mb_toc || "", releases, choice: saved.keuze ?? null, dir };
+  log(`MusicBrainz: eerdere keuze geladen uit musicbrainz.json (cd ${done.disc}).`);
+  return true;
+}
+
 /** Na de rip van cd `done.disc`: opzoeken, vraag tonen, keuze bewaren. Wacht op het antwoord. */
 async function mbAfterRip(done) {
   await mbRun(done.disc, done.mb_disc_id || "", done.result.image_dir, (ripInfo[done.disc] || {}).mcn, "scannen", done.mb_toc || "");

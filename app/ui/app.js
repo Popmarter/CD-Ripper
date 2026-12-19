@@ -36,6 +36,7 @@ function updateButtons() {
   // Tijdens inlezen, het starten van de rip en het rippen zelf alleen Stoppen aanbieden.
   const busy = ripping || starting || reading;
   $("btn-read").disabled = busy;
+  $("btn-load-rip").disabled = busy;
   $("btn-rip").disabled = busy;
   $("btn-cancel").disabled = !ripping;
   $("btn-eject").disabled = busy;
@@ -400,7 +401,7 @@ async function ripDone(done) {
   refreshProject();
   updateButtons();
   // MusicBrainz raadplegen en laten bevestigen, daarna pas verder naar het scannen.
-  await mbAfterRip(done);
+  if (!(done.loaded && (await mbRestore(done)))) await mbAfterRip(done);
   if (done.disc >= done.discs) openScanPage();
 }
 
@@ -432,6 +433,51 @@ function scanState(d) {
   if (d.play && d.label && !redo.has(d.disc)) return "done";
   return "none";
 }
+
+/** Een eerdere rip van deze app laden: alsof hij net geript is (niets wordt overschreven). */
+async function loadEarlierRip() {
+  if (ripping || starting || reading) return;
+  const dir = await window.__TAURI__.dialog.open({ directory: true, title: "Kies de map met Images en Tracks, de map van één rip, of een album (CD1, CD2…)" });
+  if (!dir) return;
+  let list;
+  try {
+    list = await invoke("find_rips", { path: dir });
+  } catch (e) {
+    status(String(e));
+    log(`Eerdere rip laden: ${e}`);
+    return;
+  }
+  const pick = list.length === 1 ? list[0] : await new Promise((res) => {
+    const sel = $("rip-pick-list");
+    sel.innerHTML = list.map((r, i) => `<option value="${i}">${esc(r.label)}</option>`).join("");
+    sel.selectedIndex = list.length - 1;
+    const dlg = $("rip-pick-dialog");
+    const done = (v) => { dlg.classList.add("hidden"); res(v); };
+    $("rip-pick-ok").onclick = () => done(list[sel.selectedIndex] || null);
+    sel.ondblclick = () => done(list[sel.selectedIndex] || null);
+    $("rip-pick-cancel").onclick = () => done(null);
+    dlg.classList.remove("hidden");
+    sel.focus();
+  });
+  if (!pick) return;
+  let loaded;
+  try {
+    loaded = await invoke("load_rip", { discs: pick.discs });
+  } catch (e) {
+    status(String(e));
+    log(`Eerdere rip laden: ${e}`);
+    return;
+  }
+  for (const o of [firstScan, previews, ripInfo, mbInfo, readInfo]) for (const k of Object.keys(o)) delete o[k];
+  scanDisc = 1;
+  log(`Eerdere rip geladen: ${pick.label} (${loaded.length} cd${loaded.length > 1 ? "'s" : ""}). Er is niets opnieuw geript of overschreven.`);
+  for (const l of loaded) {
+    disc = l.info;
+    renderDisc();
+    await ripDone({ ...l.done, loaded: true });
+  }
+}
+$("btn-load-rip").onclick = loadEarlierRip;
 
 /** Scannen zonder te rippen. */
 async function scanWithoutRip() {

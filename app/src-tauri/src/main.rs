@@ -258,6 +258,160 @@ fn scan_only_project(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     Ok(())
 }
 
+/// Een eerdere rip (van deze app) die geladen kan worden: één cd, of een album met CD1, CD2…
+#[derive(Clone, Serialize)]
+struct FoundRip {
+    label: String,
+    /// Per cd: [image-map, tracks-map].
+    discs: Vec<[String; 2]>,
+}
+
+fn has_log(d: &Path) -> bool {
+    d.join(pipeline::IMAGE_LOG).is_file()
+}
+
+/// CD1, CD2… onder `d` met elk een logboek, op volgorde.
+fn album_discs(d: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<(u32, PathBuf)> = std::fs::read_dir(d)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().to_uppercase();
+            let k = n.strip_prefix("CD")?.trim().parse::<u32>().ok()?;
+            has_log(&e.path()).then(|| (k, e.path()))
+        })
+        .collect();
+    v.sort();
+    v.into_iter().map(|(_, p)| p).collect()
+}
+
+/// De tracks-map die bij een image-map hoort: uit het overzicht, of dezelfde plek onder
+/// de map Tracks (instelling of een map "Tracks" naast "Images").
+fn tracks_for(app: &AppHandle, img: &Path) -> PathBuf {
+    if let Ok(h) = history_path(app) {
+        if let Some(e) = history::load(&h).into_iter().find(|e| Path::new(&e.image_dir) == img && !e.tracks_dir.is_empty()) {
+            return PathBuf::from(e.tracks_dir);
+        }
+    }
+    let s = load_settings(app);
+    if let Ok(rel) = img.strip_prefix(&s.image_dir) {
+        let t = Path::new(&s.tracks_dir).join(rel);
+        if t.is_dir() {
+            return t;
+        }
+    }
+    let parts: Vec<_> = img.components().collect();
+    for i in (0..parts.len()).rev() {
+        if parts[i].as_os_str().to_string_lossy().eq_ignore_ascii_case("images") {
+            let mut t: PathBuf = parts[..i].iter().collect();
+            t.push("Tracks");
+            for c in &parts[i + 1..] {
+                t.push(c);
+            }
+            if t.is_dir() {
+                return t;
+            }
+        }
+    }
+    img.to_path_buf()
+}
+
+/// Zoekt eerdere rips in `path`: de map van één rip, een album (CD1, CD2…) of een map met
+/// de submappen Images en Tracks.
+#[tauri::command]
+fn find_rips(app: AppHandle, path: String) -> Res<Vec<FoundRip>> {
+    let p = PathBuf::from(&path);
+    let one = |img: &Path| [img.display().to_string(), tracks_for(&app, img).display().to_string()];
+    let name = |d: &Path| d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let found_in = |d: &Path| -> Option<FoundRip> {
+        if has_log(d) {
+            return Some(FoundRip { label: name(d), discs: vec![one(d)] });
+        }
+        let a = album_discs(d);
+        (!a.is_empty()).then(|| FoundRip { label: format!("{} ({} cd's)", name(d), a.len()), discs: a.iter().map(|x| one(x)).collect() })
+    };
+    if let Some(f) = found_in(&p) {
+        return Ok(vec![f]);
+    }
+    let root = std::fs::read_dir(&p)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .find(|x| x.is_dir() && name(x).eq_ignore_ascii_case("images"))
+        .unwrap_or(p.clone());
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|x| x.is_dir()).collect();
+    dirs.sort();
+    let list: Vec<FoundRip> = dirs.iter().filter_map(|d| found_in(d)).collect();
+    if list.is_empty() {
+        return Err(format!("Geen rips van CD-Ripper gevonden in {path} (een rip heeft een map met {}).", pipeline::IMAGE_LOG));
+    }
+    Ok(list)
+}
+
+#[derive(Clone, Serialize)]
+struct LoadedDisc {
+    done: RipDone,
+    info: DiscInfo,
+}
+
+/// Laadt een eerdere rip als het lopende project, alsof hij net geript is. Schrijft niets
+/// in de map van de rip; zet hem alleen in het overzicht als hij daar nog niet staat.
+#[tauri::command]
+fn load_rip(app: AppHandle, state: State<'_, AppState>, discs: Vec<[String; 2]>) -> Res<Vec<LoadedDisc>> {
+    if state.busy.load(Ordering::SeqCst) {
+        return Err("Er loopt nog een rip.".into());
+    }
+    if discs.is_empty() {
+        return Err("Geen rip gekozen.".into());
+    }
+    let n = discs.len() as u32;
+    let first = PathBuf::from(&discs[0][0]);
+    let id = if n > 1 { first.parent().unwrap_or(&first) } else { &first }
+        .file_name()
+        .map(|x| x.to_string_lossy().to_string())
+        .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d %H.%M").to_string());
+    let mut out = Vec::new();
+    let mut ripped = Vec::new();
+    let hist = history_path(&app).ok();
+    for (i, [img, trk]) in discs.iter().enumerate() {
+        let (info, r) = cdrip::reload::load(Path::new(img), Path::new(trk)).map_err(err)?;
+        let cddb = format!("{:08X}", info.ids.cddb);
+        if let Some(h) = &hist {
+            if !history::load(h).iter().any(|e| Path::new(&e.image_dir) == Path::new(img)) {
+                let _ = history::upsert(
+                    h,
+                    history::Entry {
+                        id: format!("geladen-{}-{}", chrono::Local::now().format("%Y%m%d%H%M%S"), i + 1),
+                        date: chrono::Local::now().format("%d-%m-%Y %H:%M").to_string(),
+                        album: format!("Onbekende cd ({cddb})"),
+                        tracks: r.tracks.len(),
+                        accurate: r.accurate,
+                        suspicious: r.suspicious,
+                        verification: verification(&r),
+                        disc_crc: r.disc_crc.clone(),
+                        image_dir: img.clone(),
+                        tracks_dir: trk.clone(),
+                        project: id.clone(),
+                        disc: i as u32 + 1,
+                        discs: n,
+                        dr: r.loudness.dr,
+                        lufs: r.loudness.lufs,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        ripped.push(RippedDisc { cddb, accurate: r.accurate, image_dir: PathBuf::from(img), tracks_dir: PathBuf::from(trk) });
+        let mb_disc_id = cdrip::musicbrainz::disc_id(&info.toc);
+        let mb_toc = cdrip::musicbrainz::toc_string(&info.toc);
+        out.push(LoadedDisc { done: RipDone { result: r, disc: i as u32 + 1, discs: n, ejected: false, mb_disc_id, mb_toc }, info });
+    }
+    *state.project.lock().unwrap() = Some(Project { id, discs: n, ripped });
+    Ok(out)
+}
+
 /// Het lopende project, als er nog cd's van geript moeten worden.
 #[tauri::command]
 fn project_status(state: State<'_, AppState>) -> Option<Project> {
@@ -1072,6 +1226,8 @@ fn main() {
             project_status,
             cancel_project,
             scan_project,
+            find_rips,
+            load_rip,
             scanner_list,
             scan_cancel,
             scan_only_project,

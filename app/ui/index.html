@@ -34,6 +34,7 @@
         </div>
         <div class="btn-col">
           <button id="btn-mb-check" title="Controleren of de MusicBrainz-data (lokaal) is ingelezen">MusicBrainz-data</button>
+          <button id="btn-load-rip" title="Een eerdere rip van deze app laden en daarvandaan verder werken (scannen, lezen, Discogs)">Eerdere rip laden…</button>
         </div>
       </div>
     </fieldset>
@@ -158,6 +159,19 @@
       <div class="dialog-title">MusicBrainz</div>
       <div class="dialog-body" id="mb-body"></div>
       <div class="dialog-foot" id="mb-foot"></div>
+    </div>
+  </div>
+  <div id="rip-pick-dialog" class="modal hidden">
+    <div class="dialog" style="width:560px">
+      <div class="dialog-title">Eerdere rip laden</div>
+      <div class="dialog-body">
+        <p>Welke rip wil je laden?</p>
+        <select id="rip-pick-list" size="12" style="width:100%"></select>
+      </div>
+      <div class="dialog-foot">
+        <button id="rip-pick-ok" class="default">Laden</button>
+        <button id="rip-pick-cancel">Annuleren</button>
+      </div>
     </div>
   </div>
   <div id="project-dialog" class="modal hidden">
