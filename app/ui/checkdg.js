@@ -6,6 +6,7 @@
 let ckCur = null; // { k, info, list: [cand], i }
 const CK_COLORS = ["#d33", "#7a3fd1", "#e08a00", "#1a7f37", "#1565c0", "#00897b", "#c2185b", "#5d4037", "#3949ab", "#827717"];
 const ckEsc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const CK_FIELD = { matrix: "Matrix / Runout", mastering_sid: "Mastering SID", mould_sid: "Mould SID", plant: "Perserij", engraved: "Gegraveerd", clamp: "Klemring" };
 const CK_CODES = new Set(["matrix", "mould", "mastering", "catno", "labelcode", "pricecode"]);
 const ckImgCache = {}; // sleutel -> { url, w, h, map(x, y) }
 
@@ -76,20 +77,42 @@ function ckItems(r, info, k) {
 }
 
 /** De plaatjes waar rondjes op moeten, met per plaatje de rondjes { item, box (0–1) }. */
-function ckPanels(items, cur) {
+function ckPanels(items, cur, info) {
   const panels = new Map();
   const title = (path) => (/binnenring-speelkant/i.test(path) ? "Binnenring speelkant" : /binnenring-labelkant/i.test(path) ? "Binnenring labelkant" : path === cur.play ? "Speelkant" : path === cur.label ? "Labelkant" : "Scan");
   const panel = (key, t, src) => { if (!panels.has(key)) panels.set(key, { key, title: t, src, marks: [] }); return panels.get(key); };
-  panel(`label:${cur.label}`, "Labelkant", { kind: "label", path: cur.label });
+  panel(`label:${cur.label}`, "Labelkant", { kind: "label", path: cur.label, rot: ckLabelRot(info) });
+  // De binnenring staat er altijd bij: de speelkant (en de labelkant als die apart gescand is).
+  const ringGeo = (path) => { for (const r of info.rows) for (const l of r.locs || []) if (l.kind === "ring" && l.path === path) return l; return null; };
+  for (const path of [cur.hub_play || cur.play, cur.hub_label].filter(Boolean)) {
+    const g = ringGeo(path);
+    if (g || /binnenring-/i.test(path)) panel(`ring:${path}`, `${title(path)} (binnenring)`, { kind: "ring", path, cx: g ? g.cx : 0, cy: g ? g.cy : 0, ppm: g ? g.ppm : 0 });
+  }
   items.forEach((it, n) => {
     if (!it.hit) return;
     for (const row of it.rows) for (const loc of row.locs || []) {
       if (loc.kind === "ring" && loc.path) panel(`ring:${loc.path}`, `${title(loc.path)} (binnenring)`, { kind: "ring", path: loc.path, cx: loc.cx, cy: loc.cy, ppm: loc.ppm }).marks.push({ n, loc });
-      else if (loc.kind === "box" && loc.img === "label" && cur.label) panel(`label:${cur.label}`, "Labelkant", { kind: "label", path: cur.label }).marks.push({ n, loc });
+      else if (loc.kind === "box" && loc.img === "label" && cur.label) panel(`label:${cur.label}`, "Labelkant", { kind: "label", path: cur.label, rot: loc.rot || 0 }).marks.push({ n, loc });
       else if (loc.kind === "box" && loc.img === "inlay" && cur.inlay) panel(`inlay:${cur.inlay}`, "Inlay", { kind: "inlay", path: cur.inlay, rot: loc.rot || 0 }).marks.push({ n, loc });
     }
   });
+  // Wat op de binnenring gelezen is maar niet bij een Discogs-veld hoort: grijze rondjes.
+  const used = new Set(items.filter((it) => it.hit).flatMap((it) => it.rows));
+  const extra = ckExtras(info, used);
+  for (const x of extra) for (const loc of x.row.locs || []) if (loc.kind === "ring" && panels.has(`ring:${loc.path}`)) panels.get(`ring:${loc.path}`).marks.push({ n: -1, x, loc });
   return [...panels.values()];
+}
+
+/** De rijen van de binnenring (matrix, SID, perserij, gegraveerd) die gelezen zijn. */
+function ckExtras(info, used = new Set()) {
+  const f = new Set(["matrix", "mastering_sid", "mould_sid", "plant", "engraved", "clamp"]);
+  return info.rows.filter((r) => f.has(r.field) && !used.has(r) && (r.locs || []).some((l) => l.kind === "ring")).map((row, i) => ({ row, letter: String.fromCharCode(65 + i) }));
+}
+
+/** Hoeveel graden het label gedraaid moet worden om rechtop te staan (uit het lezen). */
+function ckLabelRot(info) {
+  for (const r of info.rows) for (const l of r.locs || []) if (l.kind === "box" && l.img === "label") return l.rot || 0;
+  return 0;
 }
 
 /** Een plaatje voor een paneel, verkleind tot S pixels, met een functie die een punt op de
@@ -100,7 +123,7 @@ async function ckImage(src, S = 560) {
   let out;
   if (src.kind === "label") {
     const d = await loadDisc(src.path);
-    try { const shot = fullDiscImage(d.bmp, d.pxPerMm, d.x, d.y, S, "", 0); out = { url: "data:image/jpeg;base64," + shot.base64, aspect: 1 }; } finally { d.bmp.close(); }
+    try { const shot = fullDiscImage(d.bmp, d.pxPerMm, d.x, d.y, S, "", src.rot || 0); out = { url: "data:image/jpeg;base64," + shot.base64, aspect: 1 }; } finally { d.bmp.close(); }
   } else if (src.kind === "inlay") {
     const { bmp } = await loadScan(src.path, 1600);
     try {
@@ -172,11 +195,19 @@ async function ckRender() {
   h += `</table>`;
   if (sec("companies").length) { h += `<h2>Companies, etc.</h2><table>`; for (const [it, i] of sec("companies")) h += line(it, i); h += `</table>`; }
   if (sec("ids").length) { h += `<h2>Barcode and Other Identifiers</h2><table>`; for (const [it, i] of sec("ids")) h += line(it, i); h += `</table>`; }
+  // Wat op de binnenring staat maar bij geen enkel veld van deze release hoort.
+  const usedRows = new Set(items.filter((it) => it.hit).flatMap((it) => it.rows));
+  const extras = ckExtras(a.info, usedRows);
+  if (extras.length) {
+    h += `<h2>Op de binnenring gelezen, niet op Discogs</h2><table>`;
+    for (const x of extras) h += `<tr class="ck-extra" id="ck-x${x.letter}"><td class="ck-k">${ckEsc(CK_FIELD[x.row.field] || x.row.field)}:</td><td><span class="ck-m" style="background:#777">${x.letter}</span>${ckEsc(x.row.value)} <i class="muted">(${x.row.check === "ja" ? "bevestigd" : "niet bevestigd"})</i></td></tr>`;
+    h += `</table><p class="muted">Grijs met letter = op jouw cd gelezen, maar deze release noemt het niet. Klopt het, dan kun je het aan Discogs toevoegen.</p>`;
+  }
   h += `<h2>Notes</h2>${r.notes ? `<div style="white-space:pre-wrap">${ckEsc(r.notes)}</div>` : `<div class="muted">(geen)</div>`}`;
   h += `<p class="muted">Groen met nummer = gevonden op jouw cd of inlay; het rondje met hetzelfde nummer rechts laat zien waar. Grijs = niet gevonden (geen bewijs, geen tegenbewijs).</p></div>`;
   $("ck-dg").innerHTML = h;
   // Rechts: de scans met rondjes.
-  const panels = ckPanels(items, cur);
+  const panels = ckPanels(items, cur, a.info);
   const box = $("ck-scans");
   box.innerHTML = panels.map((p, j) => `<div class="ck-panel"><h3>${ckEsc(p.title)}</h3><div class="ck-img" id="ck-p${j}"><div class="muted">laden…</div></div></div>`).join("") || `<div class="muted">Geen scans.</div>`;
   ckArrows([]);
@@ -189,6 +220,13 @@ async function ckRender() {
     for (const m of p.marks) {
       const b = ckBox(m.loc, img);
       if (!b) continue;
+      if (m.n < 0) {
+        // Grijs: gelezen, maar niet op Discogs.
+        const id = `ck-c${j}-${marks.length}`;
+        if (!marks.some((x) => x.from === `ck-x${m.x.letter}` && x.panel === j)) marks.push({ from: `ck-x${m.x.letter}`, to: id, color: "#888", panel: j });
+        inner += `<div class="ck-c ck-grey" id="${id}" style="border-color:#888;left:${(b.x * 100).toFixed(2)}%;top:${(b.y * 100).toFixed(2)}%;width:${(b.w * 100).toFixed(2)}%;height:${(b.h * 100).toFixed(2)}%"><span class="ck-m" style="background:#777">${m.x.letter}</span></div>`;
+        continue;
+      }
       const it = items[m.n];
       const id = `ck-c${j}-${marks.length}`;
       // Eén pijl per veld per plaatje (een tracklijst heeft veel regels); de andere rondjes

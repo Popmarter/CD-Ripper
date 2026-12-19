@@ -490,10 +490,10 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
         let state = app.state::<AppState>();
         state.busy.store(false, Ordering::SeqCst);
         match result {
-            Ok((r, mut d)) => {
-                // Lade open: de cd kan eruit (en naar de scanner).
-                let ejected = d.eject().is_ok();
-                drop(d);
+            Ok((r, d)) => {
+                // Eerst de uitslag, dan pas de lade: reageert het station niet (na leesfouten
+                // kan dat), dan blijft de app niet hangen. Hoogstens 20 seconden wachten.
+                let ejected = false;
                 let id = now.format("%Y%m%d%H%M%S").to_string();
                 if let Ok(p) = history_path(&app) {
                     let _ = history::upsert(
@@ -531,6 +531,24 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
                     });
                 }
                 let _ = app.emit("rip-done", RipDone { result: r, disc: disc_no, discs, ejected, mb_disc_id, mb_toc });
+                {
+                    let app = app.clone();
+                    std::thread::spawn(move || {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let mut d = d;
+                            let ok = d.eject().is_ok();
+                            drop(d);
+                            let _ = tx.send(ok);
+                        });
+                        let res = match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+                            Ok(true) => "geopend",
+                            Ok(false) => "mislukt",
+                            Err(_) => "reageert niet",
+                        };
+                        let _ = app.emit("rip-ejected", res);
+                    });
+                }
             }
             Err(e) => {
                 let cancelled = e.downcast_ref::<Cancelled>().is_some();
@@ -916,7 +934,7 @@ fn scan_project(state: State<'_, AppState>) -> Option<ScanProject> {
                 }
             }
             let art = artwork_dir(d);
-            let artwork = ["labelkant", "speelkant", "inlay"]
+            let artwork = ART_NAMES
                 .iter()
                 .filter(|n| art.join(format!("{n}.png")).is_file())
                 .map(|n| n.to_string())
@@ -1029,6 +1047,19 @@ async fn scan_import(state: State<'_, AppState>, disc: u32, source: String) -> R
 }
 
 /// Pad moet in de map Scans van een cd uit het project liggen.
+/// Een nieuwe scan die niet gebruikt wordt (twijfel, "Opnieuw scannen") weggooien. Alleen
+/// tijdelijke scans (scan-…) in de map Scans; nooit een toegewezen scan.
+#[tauri::command]
+async fn scan_discard(state: State<'_, AppState>, path: String) -> Res<()> {
+    let path = PathBuf::from(path);
+    check_scan_path(&state, &path)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if !name.starts_with("scan-") {
+        return Err("alleen een nieuwe, nog niet gebruikte scan kan weg".into());
+    }
+    std::fs::remove_file(&path).map_err(|e| e.to_string())
+}
+
 fn check_scan_path(state: &AppState, path: &Path) -> Res<()> {
     let p = state.project.lock().unwrap();
     let ok = p.as_ref().is_some_and(|p| {
@@ -1119,6 +1150,9 @@ async fn scan_write(state: State<'_, AppState>, request: tauri::ipc::Request<'_>
     Ok(out.display().to_string())
 }
 
+/// De bewerkte afbeeldingen in de map Artwork: één per scan van de vaste volgorde.
+const ART_NAMES: [&str; 7] = ["inlay", "labelkant", "labelkant-2", "binnenring-labelkant", "binnenring-speelkant", "speelkant", "speelkant-2"];
+
 /// Slaat een bewerkte afbeelding (PNG-bytes als ruwe body) op in de map Artwork van de cd:
 /// kop x-disc (nummer) en x-name (labelkant, speelkant of inlay).
 #[tauri::command]
@@ -1126,7 +1160,7 @@ async fn art_write(state: State<'_, AppState>, request: tauri::ipc::Request<'_>)
     let h = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
     let disc: u32 = h("x-disc").and_then(|v| v.parse().ok()).ok_or("cd ontbreekt")?;
     let name = h("x-name").ok_or("naam ontbreekt")?;
-    if !["labelkant", "speelkant", "inlay"].contains(&name.as_str()) {
+    if !ART_NAMES.contains(&name.as_str()) {
         return Err("onbekende naam".into());
     }
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("geen afbeelding".into()) };
@@ -1272,6 +1306,7 @@ fn main() {
             naps2_status,
             scan_hub_twain,
             scan_import,
+            scan_discard,
             scan_read,
             scan_assign,
             art_write,

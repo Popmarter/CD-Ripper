@@ -185,7 +185,8 @@ a.link { color: #0066cc; text-decoration: underline; cursor: pointer; }
 .hub-fig div { font-size: 11px; max-width: 300px; }
 tr.kd-green td, .kd-green { background: #d7f0d0; }
 tr.kd-yellow td, .kd-yellow { background: #fbf1c2; }
-#page-scan .btn-col { width: 130px; }
+#page-scan .btn-col { width: 150px; }
+#page-scan .btn-col:last-child { width: 190px; }
 .hub-fig div { max-width: 220px; }
 .ck-dg { width: 560px; flex: none; overflow: auto; background: #fff; border: 1px solid #bbb; }
 .ck-dg .ck-url { background: #eee; border-bottom: 1px solid #ccc; padding: 4px 8px; font-size: 11px; color: #444; }
@@ -206,3 +207,14 @@ tr.kd-yellow td, .kd-yellow { background: #fbf1c2; }
 .ck-img img { width: 100%; display: block; }
 .ck-c { position: absolute; border: 3px solid; border-radius: 50%; box-sizing: border-box; }
 .ck-c .ck-m { position: absolute; top: -11px; left: -11px; }
+/* Scannen: alle scans rechts, met naam en Opnieuw scannen */
+.scan-gallery { display: grid; grid-template-columns: repeat(2, 170px); gap: 8px; align-content: start; overflow-y: auto; max-height: 100%; padding-right: 4px; }
+.scan-card { margin: 0; display: flex; flex-direction: column; gap: 3px; padding: 6px; border: 1px solid #c8c8c8; background: #fff; }
+.scan-card.now { border-color: #2e7d32; box-shadow: 0 0 0 2px #a5d6a7; }
+.scan-card canvas { width: 150px; height: 150px; background: #222; border: 1px solid #a0a0a0; cursor: pointer; align-self: center; }
+.scan-card.empty canvas { cursor: default; background: #eee; }
+.scan-card figcaption { display: flex; flex-direction: column; font-size: 12px; line-height: 1.3; }
+.scan-card figcaption .mono { font-size: 11px; word-break: break-all; }
+.scan-card button { font-size: 12px; }
+.ck-grey { border-style: dashed !important; }
+.ck-extra td { color: #555; }

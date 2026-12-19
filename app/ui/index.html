@@ -71,14 +71,12 @@
         </div>
         <div class="btn-col">
           <button id="btn-scan" class="default" disabled>Scan now</button>
-          <button id="btn-scan-file" disabled title="Scans uit bestanden gebruiken: één, of tot 5 tegelijk (labelkant, speelkant, inlay; de app herkent zelf wat wat is)">Bestand…</button>
-          <button id="btn-scan-noinlay" disabled>Zonder inlay</button>
-          <button id="btn-scan-nohub" disabled title="De binnenring-scan (stap 6) overslaan">Zonder binnenring</button>
-          <button id="btn-scan-hub" disabled title="Alleen het midden van de cd (binnenring met matrix en SID-codes) op 3200 dpi scannen: beter te lezen">Scan Binnenring</button>
+          <button id="btn-scan-file" disabled title="Een bestand gebruiken voor de scan die nu aan de beurt is (of 2 tot 5 tegelijk: de app herkent labelkant, speelkant en inlay)">Bestand…</button>
+          <button id="btn-scan-skip" disabled title="Deze scan overslaan (later kan hij alsnog: Toch scannen)">Overslaan</button>
         </div>
         <div class="btn-col">
-          <button id="btn-scan-swap" disabled>Wissel kanten</button>
-          <button id="btn-scan-redo" disabled>Cd opnieuw</button>
+          <button id="btn-scan-read" disabled title="Alle scans zijn binnen en goed: nu lezen">Scans zijn goed, nu lezen</button>
+          <button id="btn-scan-swap" disabled title="Labelkant en speelkant omwisselen (ook de gedraaide scans)">Wissel kanten</button>
           <button id="btn-scan-stop" disabled>Stoppen</button>
         </div>
       </div>
@@ -95,20 +93,12 @@
             </table>
           </div>
         </div>
-        <div class="col" style="gap:8px">
-          <figure class="scan-fig"><figcaption id="cap-a">Speelkant</figcaption><canvas id="prev-a" width="300" height="300"></canvas></figure>
-          <figure class="scan-fig hub-fig"><figcaption>Binnenring speelkant</figcaption><canvas id="prev-hub-play" width="300" height="300" title="Klik: de volledige scan openen"></canvas><div id="cap-hub-play" class="muted"></div></figure>
-        </div>
-        <div class="col" style="gap:8px">
-          <figure class="scan-fig"><figcaption id="cap-b">Labelkant</figcaption><canvas id="prev-b" width="300" height="300"></canvas></figure>
-          <figure class="scan-fig hub-fig"><figcaption>Binnenring labelkant</figcaption><canvas id="prev-hub-label" width="300" height="300" title="Klik: de volledige scan openen"></canvas><div id="cap-hub-label" class="muted"></div><button id="btn-hub-label" class="hidden" title="De binnenring van de labelkant op 3200 dpi scannen (cd met de labelkant naar beneden in de hoek met het pijltje)">Scan labelkant</button></figure>
-        </div>
+        <div id="scan-gallery" class="scan-gallery"></div>
       </div>
-      <p class="muted">Eén cd per keer, waar je wilt op de glasplaat; de app zoekt hem zelf. Per cd 6 scans: 2× de labelkant
-        (tussendoor rondgedraaid), 2× de speelkant, het inlaykaartje (de hele glasplaat wordt gescand) en tot slot de binnenring
-        van de speelkant op 3200 dpi (de cd strak in de hoek met het pijltje). Met Bestand… kun je ook
-        1 tot 5 bestanden tegelijk kiezen (Ctrl-klik); de app herkent zelf welke kant welke is. Rechtgezette, bijgesneden afbeeldingen
-        komen in de map Artwork naast de rip.</p>
+      <p class="muted">Per cd 7 scans, de cd steeds strak in de hoek bij het pijltje: 1 inlay, 2 labelkant, 3 labelkant een stuk
+        rondgedraaid, 4 binnenring labelkant (3200 dpi), 5 binnenring speelkant (3200 dpi), 6 speelkant, 7 speelkant rondgedraaid.
+        De originelen blijven in de map Scans; rechtgezette, bijgesneden versies (witte achtergrond, 3 pixels rand) komen in de map
+        Artwork. Niet tevreden over een scan? Klik eronder op Opnieuw scannen. Pas na Scans zijn goed, nu lezen begint het lezen.</p>
     </fieldset>
   </div>
 

@@ -253,9 +253,11 @@ async function lineVariant(b64, o, fx) {
 
 /** Een vingerafdruk van de binnenring rond de cd (randenergie per halve graad, in 6
  *  banden van de straal): om de draaiing tussen twee scans van dezelfde kant te vinden. */
-function ringSignature(d) {
+function ringSignature(d, rMax = 40) {
   // 15–40 mm: buiten het gat (dat is overal gelijk), met de binnenring en de rand van het label.
-  const ppm = 4, rMin = 15, rMax = 40, a0 = -Math.PI / 2;
+  // Is een van de twee een Scan Binnenring (alleen 60 × 60 mm rond het midden), dan 15–29 mm,
+  // want beide vingerafdrukken moeten hetzelfde stuk van de cd beslaan.
+  const ppm = 4, rMin = 15, a0 = -Math.PI / 2;
   const half = (rMax + 1) * d.pxPerMm, scale = Math.min(1, (ppm * 2) / d.pxPerMm), sp = Math.round(2 * half * scale);
   const c = document.createElement("canvas"); c.width = c.height = sp;
   const ctx = c.getContext("2d", { willReadFrequently: true });
@@ -277,6 +279,30 @@ function ringSignature(d) {
     v = Math.sqrt(v) || 1; for (let i = 0; i < N; i++) sig[b * N + i] /= v;
   }
   return sig;
+}
+
+/** De draaiing tussen twee scans uit de gelezen tekst: stukken met dezelfde tekens (min. 3)
+ *  op beide scans geven elk een draaiing. Pas als minstens twee VERSCHILLENDE teksten op
+ *  dezelfde draaiing (±3°) uitkomen, telt het: één toevallige overeenkomst bewijst niets. */
+function textOffset(a, b) {
+  const cand = [];
+  for (const p of a) for (const q of b) {
+    if (p.deg == null || q.deg == null) continue;
+    const k = key(p.text);
+    if (k.length < 3 || k !== key(q.text)) continue;
+    cand.push({ k, deg: (((q.deg - p.deg) % 360) + 360) % 360 });
+  }
+  let best = null;
+  for (const c of cand) {
+    const near = cand.filter((x) => Math.min(Math.abs(x.deg - c.deg), 360 - Math.abs(x.deg - c.deg)) <= 3);
+    const keys = new Set(near.map((x) => x.k));
+    if (keys.size >= 2 && (!best || keys.size > best.n)) {
+      // Gemiddelde over de cirkel.
+      const sx = near.reduce((t, x) => t + Math.cos((x.deg * Math.PI) / 180), 0), sy = near.reduce((t, x) => t + Math.sin((x.deg * Math.PI) / 180), 0);
+      best = { deg: (((Math.atan2(sy, sx) * 180) / Math.PI) + 360) % 360, n: keys.size };
+    }
+  }
+  return best ? { deg: best.deg, sure: 1, by: "tekst" } : null;
 }
 
 /** Hoeveel graden scan B gedraaid is ten opzichte van scan A, en hoe zeker (0..1). */
@@ -356,7 +382,7 @@ async function readRingScan(path, withSig, opts = {}) {
     // Scan Binnenring (3200 dpi): de stroken op hogere resolutie uitrollen.
     const hub = d.pxPerMm > 80;
     sets = (hub ? [{ pxPerMm: 30, maxW: 2200 }, { pxPerMm: 40, maxW: 2800 }] : [{ pxPerMm: 22 }, { pxPerMm: 28, maxW: 1400 }]).map((o) => ringTextLines(d.bmp, d.pxPerMm, d.x, d.y, { ...o, blurMm: opts.blurMm }));
-    if (withSig) sig = ringSignature(d);
+    if (withSig) sig = ringSignature(d, opts.sigMax || 40);
   } finally {
     d.bmp.close();
   }
@@ -451,17 +477,31 @@ async function readRingScan(path, withSig, opts = {}) {
  *  draaiing wordt zelf bepaald; per plek in de ring telt de best leesbare lezing. Daarna
  *  vormen stukken op dezelfde ring één regel. Geeft [{ text, conf, pieces?, imgs? }]. */
 async function readRing(path, extraPath, note, opts = {}) {
-  const a = await readRingScan(path, !!extraPath, opts);
+  // Eén of meer extra scans van dezelfde kant (de cd gedraaid, of een andere resolutie).
+  const extras = (Array.isArray(extraPath) ? extraPath : [extraPath]).filter(Boolean);
+  // Een Scan Binnenring met een hele cd-scan erbij: de vingerafdruk binnen 29 mm houden.
+  if (extras.length && /binnenring-/i.test([path, ...extras].join(" "))) opts = { ...opts, sigMax: 29 };
+  const a = await readRingScan(path, extras.length > 0, opts);
   // Waar op de scan (voor Check with Discogs): het midden van de cd en per stuk straal en hoek.
   const geo = { path, ...a.geo };
   let all = a.pieces.map((p) => ({ ...p, scan: 1 }));
-  if (extraPath) {
+  // Per scan hoeveel graden hij gedraaid is ten opzichte van de eerste (null = niet te bepalen).
+  const offsets = { [path]: 0 };
+  for (const [i, extra] of extras.entries()) {
+    offsets[extra] = null;
     try {
-      const b = await readRingScan(extraPath, true, opts);
-      const off = ringOffset(a.sig, b.sig);
-      if (note) note(`gedraaid ${Math.round(off.deg)}° (${off.sure >= 0.15 ? "zeker" : "onzeker"})`);
-      // Pas als de draaiing duidelijk is, tellen de stukken van scan 2 op hun plek mee.
-      if (off.sure >= 0.15) all = all.concat(b.pieces.map((p) => ({ ...p, deg: (((p.deg - off.deg) % 360) + 360) % 360, scan: 2 })));
+      const b = await readRingScan(extra, true, opts);
+      // De draaiing: eerst uit de vingerafdruk van de ring; lukt dat niet (een heldere binnenring
+      // heeft weinig kenmerken), dan uit de tekst zelf.
+      let off = ringOffset(a.sig, b.sig);
+      if (off.sure < 0.15) { const t = textOffset(a.pieces, b.pieces); if (t) off = t; }
+      const name = String(extra).split(/[\\/]/).pop();
+      if (note) note(`${name}: gedraaid ${Math.round(off.deg)}° (${off.sure >= 0.15 ? "zeker" : "onzeker"}${off.by ? `, gevonden uit de ${off.by}` : ""})`);
+      // Pas als de draaiing duidelijk is, tellen de stukken van deze scan op hun plek mee.
+      if (off.sure >= 0.15) {
+        offsets[extra] = off.deg;
+        all = all.concat(b.pieces.map((p) => ({ ...p, deg: (((p.deg - off.deg) % 360) + 360) % 360, scan: i + 2 })));
+      }
     } catch (e) {
       if (note) note(`extra scan niet te gebruiken (${e.message || e})`);
     }
@@ -491,6 +531,7 @@ async function readRing(path, extraPath, note, opts = {}) {
   }
   const lines = joinRing(kept);
   for (const p of lines) if (p.spots && p.spots.length) p.geo = geo;
+  lines.offsets = offsets;
   return lines;
 }
 
@@ -995,7 +1036,6 @@ async function readScans(k) {
   readSteps.start([
     { id: "paddle", label: "PaddleOCR laden", secs: 4 },
     { id: "label", label: "Label rechtzetten en lezen", secs: 25 },
-    { id: "save", label: "Rechtgezet label opslaan (PNG)", secs: 8 },
     { id: "play", label: "Binnenring van de speelkant lezen", secs: 45 },
     { id: "ring", label: "Binnenring door het label heen lezen", secs: 45 },
     { id: "rim", label: "Tekst langs de rand van het label lezen", secs: 20 },
@@ -1048,17 +1088,9 @@ async function readScans(k) {
     const printCode = (c) => (c.field === "other" && /\d/.test(c.value) && key(c.value).length >= 3 && key(c.value).length <= 12 ? "print_code" : c.field);
     for (const c of classifyLabel(lab.lines)) {
       const [ck, v4, via] = labelCheck(c.value, lab.lines);
-      add(printCode(c), c.value, "labelkant", "scanner", "", ck, v4, via, boxLoc("label", c.value, lab.lines, lab.size || 1600, lab.size || 1600));
+      add(printCode(c), c.value, "labelkant", "scanner", "", ck, v4, via, boxLoc("label", c.value, lab.lines, lab.size || 1600, lab.size || 1600, lab.rot || 0));
     }
     renderRead();
-    readSteps.step("save");
-    try {
-      const np = await saveLabelUpright(sp.label, lab.rot);
-      if (np && np !== sp.label) sp.label = np;
-      log(`Labelkant rechtgezet en opgeslagen als PNG (${(((lab.rot % 360) + 360) % 360).toFixed(1)}° gedraaid).`);
-    } catch (e) {
-      log(`Labelkant rechtzetten lukte niet: ${e.message || e}`);
-    }
     // De binnenring: op de speelkant, en door het doorzichtige plastic van de labelkant.
     // Per regel alleen de beste lezing (de andere schaal of stand gaf vaak een verminkte).
     readSteps.step("play");
@@ -1073,18 +1105,22 @@ async function readScans(k) {
         ring.push({ text: part, conf: r.conf, side, r: r.r, pieces: parts.length === 1 ? r.pieces : null, ok: via.length > 0, via, v4: r.check ? r.check.text : "", loc: r.geo && r.spots ? { kind: "ring", ...r.geo, spots: r.spots } : null });
       }
     };
-    let playMid = null; // waar de matrixregel op de speelkant staat (graden), voor de Artwork
-    const playRing = sp.hub_play || sp.play, playRing2 = sp.hub_play2 || (sp.hub_play ? null : sp.play2);
-    if (sp.hub_play) log("Speelkant: de binnenring wordt gelezen van de Scan Binnenring (hoge resolutie).");
-    for (const r of await readRing(playRing, playRing2, turnNote("Speelkant"))) {
+    let playMid = null; // waar de matrixregel op de eerste speelkant-scan staat (graden), voor de Artwork
+    // Alle scans van de speelkant: de Scan Binnenring (3200 dpi) eerst, de andere bevestigen.
+    const playRing = sp.hub_play || sp.play, playExtra = [sp.hub_play2, sp.hub_play ? sp.play : null, sp.play2].filter(Boolean);
+    if (sp.hub_play) log("Speelkant: de binnenring wordt gelezen van de Scan Binnenring (hoge resolutie); de andere scans van de speelkant bevestigen.");
+    const playLines = await readRing(playRing, playExtra, turnNote("Speelkant"));
+    for (const r of playLines) {
       keepImgs(r, "speelkant"); pushRing(r, "speelkant (binnenring)");
       const m = r.mid != null ? r.mid : r.deg != null ? (r.deg + (r.span || 0) / 2) % 360 : null;
-      if (!sp.hub_play && m != null && classifyRing(r.text) === "matrix" && (playMid == null || key(r.text).length > playMid.n)) playMid = { deg: m, n: key(r.text).length };
+      if (m != null && classifyRing(r.text) === "matrix" && (playMid == null || key(r.text).length > playMid.n)) playMid = { deg: m, n: key(r.text).length };
     }
     readSteps.step("ring");
     // Door het label heen: de rasterpuntjes van de labeldruk eerst wegvagen.
-    if (sp.hub_label) log("Labelkant: de binnenring wordt gelezen van de Scan Binnenring (hoge resolutie).");
-    for (const r of await readRing(sp.hub_label || sp.label, sp.hub_label2 || (sp.hub_label ? null : sp.label2), turnNote("Labelkant"), { blurMm: 0.045 })) { keepImgs(r, "labelkant"); pushRing(r, "labelkant (binnenring)"); }
+    if (sp.hub_label) log("Labelkant: de binnenring wordt gelezen van de Scan Binnenring (hoge resolutie); de andere scans van de labelkant bevestigen.");
+    const labelRing = sp.hub_label || sp.label, labelExtra = [sp.hub_label2, sp.hub_label ? sp.label : null, sp.label2].filter(Boolean);
+    const labelLines = await readRing(labelRing, labelExtra, turnNote("Labelkant"), { blurMm: 0.045 });
+    for (const r of labelLines) { keepImgs(r, "labelkant"); pushRing(r, "labelkant (binnenring)"); }
     for (const r of bestReadings(ring)) {
       // Uit welke stukken op de ring deze regel bestaat ("CDEPC-463390 + 12 + B9").
       const src = ring.find((x) => x.text === r.text && x.pieces && x.pieces.length > 1);
@@ -1106,13 +1142,24 @@ async function readScans(k) {
     // Losse brokjes van de randtekst die eerder op het label gelezen waren ("ASTRA", "OMPAC"):
     // nu de hele regel er staat, weg ermee.
     info.rows = info.rows.filter((x) => !(x.field === "other" && x.sides.includes("labelkant") && rim.some((r) => key(r.text).includes(key(x.value)) || likeness(r.text, x.value) >= 0.6)));
-    // Artwork: beide kanten rechtgezet, buiten de cd wit, bijgesneden met 3 pixels rand. Het
-    // label staat al recht; de speelkant zo gedraaid dat de matrixregel bovenaan staat.
+    // Artwork: alle scans van de cd rechtgezet (de originelen in Scans blijven zoals ze zijn).
+    // Het label rechtop; de speelkant met de matrixregel bovenaan. De andere scans van een kant
+    // draaien mee met de gemeten draaiing ten opzichte van de eerste.
     try {
-      await discArtwork(k, sp.label, "labelkant", 0);
+      const turns = (lines, base) => (p) => { const o = lines.offsets && lines.offsets[p]; return base == null || o == null ? null : base - o; };
+      const labelOff = labelLines.offsets || {};
+      // Het label is rechtop met lab.rot; de eerste labelkant-scan van de ring is (als er een
+      // binnenring-scan is) die binnenring, dan rekenen via de draaiing van labelkant.png.
+      const labelBase = sp.hub_label ? (labelOff[sp.label] == null ? null : (lab.rot || 0) + labelOff[sp.label]) : lab.rot || 0;
+      const lt = turns(labelLines, labelBase), pt = turns(playLines, playMid ? -playMid.deg : null);
+      const done = [], plain = [];
+      for (const [slot, rot] of [["label", lt(sp.label)], ["label2", lt(sp.label2)], ["hub_label", lt(sp.hub_label)], ["hub_play", pt(sp.hub_play)], ["play", pt(sp.play)], ["play2", pt(sp.play2)]]) {
+        if (!sp[slot]) continue;
+        await slotArtwork(k, slot, sp[slot], rot || 0);
+        (rot == null ? plain : done).push(ART_NAMES[slot]);
+      }
       try { info.design = await scanThumb(sp.label); } catch (_) { info.design = null; }
-      await discArtwork(k, sp.play, "speelkant", playMid ? -playMid.deg : 0);
-      log(`Artwork opgeslagen: labelkant en speelkant (${playMid ? `matrixregel bovenaan, ${Math.round(playMid.deg)}° teruggedraaid` : "speelkant niet gedraaid: geen matrixregel gevonden"}).`);
+      log(`Artwork opgeslagen en rechtgezet: ${done.join(", ") || "geen"}${plain.length ? `; niet gedraaid (draaiing niet te bepalen): ${plain.join(", ")}` : ""}.`);
     } catch (e) {
       log(`Artwork van de cd opslaan lukte niet: ${e.message || e}`);
     }

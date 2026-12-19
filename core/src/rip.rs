@@ -122,6 +122,8 @@ pub fn rip_to_raw(
     let mut raw = File::options().read(true).write(true).create(true).truncate(true).open(raw_path)?;
     let chunk = drive.max_sectors_per_read().max(1);
     let mut buf = vec![0u8; chunk as usize * SB];
+    // Sectoren die het station ook los weigerde (stilte in de rip).
+    let mut unreadable = std::collections::BTreeSet::new();
 
     // Pass 1
     let mut done = 0u32;
@@ -130,7 +132,7 @@ pub fn rip_to_raw(
         let lba = layout.first_sector + done as i32;
         let b = &mut buf[..n as usize * SB];
         opts.check_cancel()?;
-        read_clamped(drive, &layout.range, lba, n, b)?;
+        unreadable.extend(read_clamped(drive, &layout.range, lba, n, b)?);
         raw.write_all(b)?;
         done += n;
         progress("Lezen (1e keer)", u64::from(done), u64::from(layout.sectors));
@@ -147,7 +149,7 @@ pub fn rip_to_raw(
             let lba = layout.first_sector + done as i32;
             let len = n as usize * SB;
             opts.check_cancel()?;
-            read_clamped(drive, &layout.range, lba, n, &mut buf[..len])?;
+            unreadable.extend(read_clamped(drive, &layout.range, lba, n, &mut buf[..len])?);
             let pos = u64::from(done) * SB as u64;
             raw.seek(SeekFrom::Start(pos))?;
             raw.read_exact(&mut first[..len])?;
@@ -176,26 +178,51 @@ pub fn rip_to_raw(
         }
         raw.flush()?;
     }
+    // Onleesbare sectoren zijn nooit bevestigd, ook al gaven beide keren "stilte".
+    report.corrected_sectors.retain(|s| !unreadable.contains(s));
+    for s in unreadable {
+        if !report.suspicious_sectors.contains(&s) {
+            report.suspicious_sectors.push(s);
+        }
+    }
+    report.suspicious_sectors.sort_unstable();
     Ok((layout, report))
 }
 
-/// Leest sectoren; alles buiten het rip-bereik wordt stilte.
+/// Leest sectoren; alles buiten het rip-bereik wordt stilte. Weigert het station een blok
+/// (bijv. Windows' RAW_READ met "Onjuiste functie"), dan sector voor sector; een sector die
+/// ook los niet te lezen is wordt stilte en komt in de teruggegeven lijst (onleesbaar), zodat
+/// de rip doorgaat en de uitslag eerlijk "niet exact" zegt.
 fn read_clamped(
     drive: &mut dyn CdDrive,
     range: &RipRange,
     lba: i32,
     count: u32,
     buf: &mut [u8],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<i32>> {
     buf.fill(0);
     let from = lba.max(range.start_lba);
     let to = (lba + count as i32).min(range.end_lba);
+    let mut bad = Vec::new();
     if to > from {
         let off = (from - lba) as usize * SB;
         let len = (to - from) as usize * SB;
-        drive.read_audio(from, (to - from) as u32, &mut buf[off..off + len])?;
+        if drive.read_audio(from, (to - from) as u32, &mut buf[off..off + len]).is_err() {
+            if to - from == 1 {
+                bad.push(from);
+                buf[off..off + len].fill(0);
+            } else {
+                for sector in from..to {
+                    let o = (sector - lba) as usize * SB;
+                    if drive.read_audio(sector, 1, &mut buf[o..o + SB]).is_err() {
+                        buf[o..o + SB].fill(0);
+                        bad.push(sector);
+                    }
+                }
+            }
+        }
     }
-    Ok(())
+    Ok(bad)
 }
 
 /// Leest één sector opnieuw tot een lezing overeenkomt met een eerdere.
@@ -211,8 +238,10 @@ fn resolve_sector(
     let mut buf = vec![0u8; SB];
     for _ in 0..opts.max_retries {
         flush_cache(drive, range, opts, sector)?;
-        read_clamped(drive, range, sector, 1, &mut buf)?;
         reads += 1;
+        if !read_clamped(drive, range, sector, 1, &mut buf)?.is_empty() {
+            continue; // ook los niet te lezen: telt niet als lezing
+        }
         if copies.iter().any(|c| c == &buf) {
             return Ok((buf, true, reads));
         }
@@ -241,7 +270,8 @@ fn flush_cache(
     let mut lba = start;
     while lba < start + len {
         let n = chunk.min(start + len - lba);
-        drive.read_audio(lba, n as u32, &mut buf[..n as usize * SB])?;
+        // Alleen om de cache te legen: een leesfout hier maakt niet uit.
+        let _ = drive.read_audio(lba, n as u32, &mut buf[..n as usize * SB]);
         lba += n;
     }
     Ok(())
@@ -299,5 +329,25 @@ mod tests {
         let (_, rep) = rip_to_raw(&mut d, &toc(), &o, tmp.path(), &mut |_, _, _| {}).unwrap();
         assert_eq!(rep.suspicious_sectors, vec![70]);
         assert!(!rep.is_clean());
+    }
+
+    #[test]
+    fn refused_block_is_read_sector_by_sector() {
+        let mut d = SimDrive::new(toc(), 0);
+        d.refuse.push(57);
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut o = opts(0);
+        o.max_retries = 2;
+        let (_, rep) = rip_to_raw(&mut d, &toc(), &o, tmp.path(), &mut |_, _, _| {}).unwrap();
+        // De rip gaat door; alleen de geweigerde sector is verdacht, de rest van het blok is gelezen.
+        assert_eq!(rep.suspicious_sectors, vec![57]);
+        let mut good = vec![0u8; SB];
+        let mut sim = SimDrive::new(toc(), 0);
+        sim.read_audio(56, 1, &mut good).unwrap();
+        let raw = std::fs::read(tmp.path()).unwrap();
+        let l = RawLayout::new(toc().rip_range().unwrap(), 0);
+        let at = |s: i32| (s - l.first_sector) as usize * SB;
+        assert_eq!(&raw[at(56)..at(56) + SB], &good[..]);
+        assert!(raw[at(57)..at(57) + SB].iter().all(|&b| b == 0));
     }
 }

@@ -106,8 +106,7 @@ async function artSave(disc, name, png) {
   return invoke("art_write", png, { headers: { "x-disc": String(disc), "x-name": name } });
 }
 
-/** De inlay: van de scan (hele glasplaat) het kaartje rechtzetten en uitsnijden. Overschrijft
- *  de scan in de map Scans (die wordt gelezen) en zet dezelfde PNG in de map Artwork. */
+/** De inlay: van de scan het kaartje rechtzetten en uitsnijden, naar de map Artwork. */
 async function inlayArtwork(disc, path) {
   const { bytes, bmp } = await loadScan(path);
   try {
@@ -140,9 +139,9 @@ async function inlayArtwork(disc, path) {
     const tight = artTrim(c, ART_MARGIN, bg);
     const png = await artPng(tight, dpi);
     c.width = c.height = 0; tight.width = tight.height = 0;
-    const np = await invoke("scan_write", png, { headers: { "x-path": encodeURIComponent(path) } });
+    // Het origineel in de map Scans blijft zoals de scanner het gaf.
     await artSave(disc, "inlay", png);
-    return { path: np, deg: fit.deg, w: W, h: H };
+    return { path, deg: fit.deg, w: W, h: H };
   } finally {
     bmp.close();
   }
@@ -194,6 +193,40 @@ async function discArtwork(disc, path, name, rot = 0) {
   } finally {
     bmp.close();
   }
+}
+
+/** Namen in de map Artwork (en Scans) per scan. */
+const ART_NAMES = { inlay: "inlay", label: "labelkant", label2: "labelkant-2", hub_label: "binnenring-labelkant", hub_play: "binnenring-speelkant", play: "speelkant", play2: "speelkant-2" };
+
+/** De binnenring-scan (3200 dpi, 60 × 60 mm): een cirkel van 30 mm rond het midden van de
+ *  cd, gedraaid (rot graden rechtsom), buiten de cirkel wit, 3 pixels rand. */
+async function hubArtwork(disc, path, name, rot = 0) {
+  const d = await loadDisc(path);
+  try {
+    const R = Math.floor(Math.min(30 * d.pxPerMm, d.x, d.y, d.bmp.width - d.x, d.bmp.height - d.y));
+    const S = 2 * R + 2 * ART_MARGIN;
+    const c = document.createElement("canvas"); c.width = c.height = S;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, S, S);
+    ctx.save();
+    ctx.beginPath(); ctx.arc(S / 2, S / 2, R, 0, 2 * Math.PI); ctx.clip();
+    ctx.imageSmoothingQuality = "high";
+    ctx.translate(S / 2, S / 2); ctx.rotate((rot * Math.PI) / 180); ctx.translate(-d.x, -d.y);
+    ctx.drawImage(d.bmp, 0, 0);
+    ctx.restore();
+    const png = await artPng(c, d.dpi);
+    c.width = c.height = 0;
+    return await artSave(disc, name, png);
+  } finally {
+    d.bmp.close();
+  }
+}
+
+/** De Artwork-versie van één scan (slot zoals in de scanvolgorde). */
+async function slotArtwork(disc, slot, path, rot = 0) {
+  if (slot === "inlay") return (await inlayArtwork(disc, path)).path;
+  if (/^hub_/.test(slot)) return hubArtwork(disc, path, ART_NAMES[slot], rot);
+  return discArtwork(disc, path, ART_NAMES[slot], rot);
 }
 
 /** Op de prescan: waar ligt de inlay? Het gebied (mm) met 5 mm extra aan elke kant, of null. */
