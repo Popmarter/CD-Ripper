@@ -189,11 +189,13 @@ def unwrap(scan: Scan, cx: float, cy: float, r0: float, r1: float, out_ppm: floa
     return cv2.remap(src, mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
 
 
-def enhance(strip: np.ndarray) -> np.ndarray:
+def enhance(strip: np.ndarray, ppm: float = 40.0) -> np.ndarray:
     """Maakt zwak gegraveerde tekst zichtbaar: het langzaam verlopende licht (spiegelband,
     regenboog, lichtval van de scanner) eraf, dan lokaal contrast (CLAHE). Geeft uint8."""
     h = strip.shape[0]
-    bg = cv2.GaussianBlur(strip, (0, 0), sigmaX=max(3.0, h * 0.6), sigmaY=max(2.0, h * 0.35))
+    # Vaste maat in mm (niet de hoogte van de strook): fijne letters naast een felle rand
+    # (begin van het datagebied) mogen niet wegvallen in het verloop van die rand.
+    bg = cv2.GaussianBlur(strip, (0, 0), sigmaX=max(3.0, 1.8 * ppm), sigmaY=max(2.0, 1.05 * ppm))
     d = strip - bg
     lo, hi = np.percentile(d, (0.5, 99.5))
     a = np.clip((d - lo) / max(1e-3, hi - lo) * 255, 0, 255).astype(np.uint8)
@@ -206,7 +208,7 @@ def overview(scan: Scan, cx: float, cy: float, out_ppm: float = 30.0) -> np.ndar
     rows = []
     for k in range(4):
         s = unwrap(scan, cx, cy, RING_MIN, RING_MAX, out_ppm, k * 90 - 5, k * 90 + 95, r_ref=RING_MAX * 0.8)
-        rows.append(enhance(s))
+        rows.append(enhance(s, out_ppm))
         rows.append(np.full((6, rows[-1].shape[1]), 255, np.uint8))
     return np.vstack(rows[:-1])
 

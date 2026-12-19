@@ -16,13 +16,13 @@ from . import ring
 
 log = logging.getLogger("ringscan")
 
-# Banden van 3 mm, elke 1,5 mm een nieuwe: een tekstregel tot ~1,4 mm hoog staat zo altijd
-# helemaal in minstens één band.
-BAND_H = 3.0
-BAND_STEP = 1.5
+# Banden van 5 mm, elke 2 mm een nieuwe: een tekstregel tot 3 mm hoog (de grote
+# dot-matrixletters van sommige persingen zijn ~2,5 mm) staat zo altijd helemaal in een band.
+BAND_H = 5.0
+BAND_STEP = 2.0
 OUT_PPM = 40.0  # pixels per mm in de ontrolde band (letters ~0,8 mm → ~32 px hoog)
-CHUNK_MM = 32.0  # breedte van een stuk voor de detectie, in mm booglengte
-OVERLAP_MM = 8.0
+CHUNK_MM = 60.0  # breedte van een stuk voor de detectie, in mm booglengte
+OVERLAP_MM = 25.0  # een hele matrixcode (tot ~25 mm) staat zo in minstens één stuk heel
 SEAM_DEG = 20.0  # de band loopt 20° voorbij 360°, zodat niets op de naad wordt doorgeknipt
 
 # Standen: hoe de tekst gegraveerd kan zijn, gezien zoals hij op de scan ligt.
@@ -61,7 +61,8 @@ class Reader:
             "Global.log_level": "error",
             # De banden zijn laag en breed: niet opblazen tot 736 px hoog, maar op ware grootte.
             "Det.limit_type": "max",
-            "Det.limit_side_len": 1600,
+            "Det.limit_side_len": 2600,
+            "Global.max_side_len": 2600,
         })
         self.progress = progress or (lambda msg, frac: None)
 
@@ -101,7 +102,7 @@ class Reader:
         ppm = min(OUT_PPM, scan.ppm)
         rc = (b0 + b1) / 2
         raw = ring.unwrap(scan, cx, cy, b0, b1, ppm, 0.0, 360.0 + SEAM_DEG, r_ref=rc)
-        band = ring.enhance(raw)
+        band = ring.enhance(raw, ppm)
         H, W = band.shape
         deg_per_px = (360.0 + SEAM_DEG) / W
         chunk = int(CHUNK_MM * ppm)
@@ -131,7 +132,9 @@ class Reader:
                                 continue
                             if best is None or rank(text, score) > rank(best[0], best[1]):
                                 best = (text, score, oname, pname)
-                    if best is None or best[1] < min_score:
+                    # Korte lezingen (2-3 tekens) zijn vaak krassen of streepjes: strenger.
+                    short = best is not None and sum(c.isalnum() for c in best[0]) < 4
+                    if best is None or best[1] < (max(min_score, 0.8) if short else min_score):
                         continue
                     yc = (by0 + by1) / 2
                     out.append(Reading(
@@ -146,9 +149,20 @@ class Reader:
 
 
 def clean(text: str) -> str:
+    """Alleen tekens die op een ring voorkomen; minstens twee letters/cijfers (losse streepjes
+    van de streepjesring rond het midden worden anders als '1' of 'I' gelezen)."""
     text = _ALLOWED.sub("", text)
-    text = re.sub(r"\s+", " ", text).strip(" .,:;")
-    return text if any(c.isalnum() for c in text) else ""
+    text = re.sub(r"\s+", " ", text).strip(" .,:;-")
+    alnum = [c for c in text if c.isalnum()]
+    if all(c in "1Il|!iJ0O" for c in alnum):
+        return ""  # streepjes van de streepjesring
+    # Ringtekst is (bijna) altijd hoofdletters en cijfers; vooral kleine letters (mmmom, nn)
+    # zijn de streepjesring of krassen.
+    if sum(c.islower() for c in alnum) > sum(not c.islower() for c in alnum):
+        return ""
+    if len(alnum) < 2 or len(set(c.upper() for c in alnum)) < 2 and len(alnum) < 4:
+        return ""
+    return text
 
 
 def rank(text: str, score: float) -> float:
@@ -170,27 +184,72 @@ def _overlap_deg(a: Reading, b: Reading) -> float:
     return best
 
 
+_FORWARD = {"rechtop": True, "gespiegeld, op zijn kop": True, "op zijn kop": False, "gespiegeld": False}
+
+
+def _stitch(left: str, right: str, min_overlap: int = 3) -> str | None:
+    """Plakt twee lezingen van een doorgeknipte regel aan elkaar op hun gemeenschappelijke stuk
+    (spaties tellen niet mee). None als ze niet op elkaar aansluiten."""
+    L, R = left.replace(" ", ""), right.replace(" ", "")
+    for n in range(min(len(L), len(R)), min_overlap - 1, -1):
+        if L[-n:] == R[:n]:
+            # Het stuk van `right` na de overlap, met zijn eigen spaties.
+            cnt, j = 0, 0
+            while j < len(right) and cnt < n:
+                if right[j] != " ":
+                    cnt += 1
+                j += 1
+            return left + right[j:]
+    return None
+
+
+def _ends(r: Reading) -> tuple[float, float]:
+    return r.a0, r.a0 + r.span
+
+
 def merge(readings: list[Reading]) -> list[Reading]:
     """Dezelfde regel wordt in meerdere banden, stukken en polariteiten gevonden: per plek
-    (overlap langs de ring en ongeveer dezelfde straal) blijft de beste lezing over."""
+    (overlap langs de ring en ongeveer dezelfde straal) blijft de beste lezing over. Stukken van
+    een regel die over twee detectiestukken liep, worden aan elkaar geplakt."""
     readings = sorted(readings, key=lambda r: -rank(r.text, r.score))
     kept: list[Reading] = []
     for r in readings:
         dup = False
         for k in kept:
-            if abs(k.r_mm - r.r_mm) < max(k.height_mm, r.height_mm) * 0.8 and \
-                    _overlap_deg(k, r) > 0.4 * min(k.span, r.span):
-                dup = True
-                if r.orientation != k.orientation or r.text.replace(" ", "") in k.text.replace(" ", ""):
+            if abs(k.r_mm - r.r_mm) >= max(k.height_mm, r.height_mm) * 0.8:
+                continue
+            ov = _overlap_deg(k, r)
+            if ov <= 0:
+                continue
+            same_way = r.orientation == k.orientation
+            Rn, Kn = r.text.replace(" ", ""), k.text.replace(" ", "")
+            # Steekt r buiten k uit en sluit de tekst aan? Dan is het het vervolg van de regel.
+            if same_way and Rn not in Kn and ov < 0.85 * r.span:
+                ka0, _ = _ends(k)
+                # Ligt r (in leesrichting) achter k, of ervoor?
+                d = ((r.a0 - ka0 + 180) % 360) - 180
+                after = (d > 0) == _FORWARD.get(k.orientation, True)
+                joined = _stitch(k.text, r.text) if after else _stitch(r.text, k.text)
+                if joined is not None:
+                    a0 = k.a0 if d > 0 else r.a0
+                    a1 = max(k.a0 + k.span, a0 + ((r.a0 + r.span - a0) % 360)) if d > 0 else k.a0 + k.span
+                    k.text, k.score = joined, min(k.score, r.score)
+                    k.a0, k.a1 = a0 % 360, a1 % 360
+                    dup = True
                     break
-                # Zelfde tekens, maar met spaties waar de andere lezing ze miste: die nemen.
-                if r.text.replace(" ", "") == k.text.replace(" ", ""):
-                    if r.text.count(" ") > k.text.count(" ") and r.score >= k.score - 0.05:
-                        k.text = r.text
-                    break
-                if r.text not in [t for t, _ in k.alternatives]:
-                    k.alternatives.append((r.text, r.score))
+            if ov <= 0.4 * min(k.span, r.span):
+                continue
+            dup = True
+            if not same_way or Rn in Kn:
                 break
+            # Zelfde tekens, maar met spaties waar de andere lezing ze miste: die nemen.
+            if Rn == Kn:
+                if r.text.count(" ") > k.text.count(" ") and r.score >= k.score - 0.05:
+                    k.text = r.text
+                break
+            if r.text not in [t for t, _ in k.alternatives]:
+                k.alternatives.append((r.text, r.score))
+            break
         if not dup:
             kept.append(r)
     # Van buiten naar binnen, en per straal met de klok mee.

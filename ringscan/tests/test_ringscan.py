@@ -78,3 +78,13 @@ def test_profile_check(tmp_path, monkeypatch):
         "<ArrayOfScanProfile><ScanProfile><DisplayName>Ander</DisplayName></ScanProfile></ArrayOfScanProfile>",
         encoding="utf-8")
     assert not naps2.check_profile().found
+
+
+def test_stitch_and_noise_filter():
+    from ringscan import ocr
+
+    assert ocr._stitch("64651AM-01 DTM-12", "DTM-1240-2 063005") == "64651AM-01 DTM-1240-2 063005"
+    assert ocr._stitch("ABC", "XYZ") is None
+    for junk in ("1", "100", "mmmmom", "Il1|", "n"):
+        assert ocr.clean(junk) == ""
+    assert ocr.clean("DTM-1240-2") == "DTM-1240-2"
