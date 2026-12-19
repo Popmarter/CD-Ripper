@@ -242,6 +242,11 @@ def merge(readings: list[Reading]) -> list[Reading]:
             dup = True
             if not same_way or Rn in Kn:
                 break
+            # r is dezelfde regel maar langer (k was afgekapt: AUSTR → AUSTRIA): r nemen.
+            if Kn in Rn and r.score >= 0.8:
+                k.alternatives.append((k.text, k.score))
+                k.text, k.score, k.a0, k.a1 = r.text, r.score, r.a0, r.a1
+                break
             # Zelfde tekens, maar met spaties waar de andere lezing ze miste: die nemen.
             if Rn == Kn:
                 if r.text.count(" ") > k.text.count(" ") and r.score >= k.score - 0.05:
@@ -252,6 +257,49 @@ def merge(readings: list[Reading]) -> list[Reading]:
             break
         if not dup:
             kept.append(r)
+    kept = _join_line(kept)
     # Van buiten naar binnen, en per straal met de klok mee.
     kept.sort(key=lambda r: (-round(r.r_mm * 2) / 2, r.a0))
+    return kept
+
+
+JOIN_GAP_MM = 10.0  # stukken van één regel met hooguit zoveel ruimte ertussen horen bij elkaar
+
+
+def _join_line(kept: list[Reading]) -> list[Reading]:
+    """Een matrixcode staat vaak in losse groepen met ruime spaties ("CDEPC-463390   12   B9").
+    Stukken op dezelfde straal, in dezelfde stand en even hoog, met weinig ruimte ertussen,
+    worden één regel (met een spatie ertussen), in leesvolgorde."""
+    changed = True
+    while changed:
+        changed = False
+        for i, a in enumerate(kept):
+            for b in kept[i + 1:]:
+                if a.orientation != b.orientation:
+                    continue
+                h = max(a.height_mm, b.height_mm)
+                if abs(a.r_mm - b.r_mm) > 0.5 * h or h > 1.5 * min(a.height_mm, b.height_mm):
+                    continue
+                fwd = _FORWARD.get(a.orientation, True)
+                # Gat van het eind van a tot het begin van b (met de klok mee), en andersom.
+                gap_ab = (b.a0 - (a.a0 + a.span)) % 360
+                gap_ba = (a.a0 - (b.a0 + b.span)) % 360
+                deg = JOIN_GAP_MM / ((a.r_mm + b.r_mm) / 2) * 180 / math.pi
+                if gap_ab <= deg and gap_ab <= gap_ba:
+                    (first, second), start, end = ((a, b) if fwd else (b, a)), a.a0, b.a0 + b.span
+                elif gap_ba <= deg:
+                    (first, second), start, end = ((b, a) if fwd else (a, b)), b.a0, a.a0 + a.span
+                else:
+                    continue
+                a.text = f"{first.text} {second.text}"
+                a.score = min(a.score, b.score)
+                span = (end - start) % 360
+                a.a0, a.a1 = start % 360, (start + span) % 360
+                a.r_mm = (a.r_mm + b.r_mm) / 2
+                a.height_mm = h
+                kept.remove(b)
+                changed = True
+                break
+            if changed:
+                break
     return kept
