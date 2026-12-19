@@ -369,11 +369,11 @@ async function readRingScan(path, withSig, opts = {}) {
   // geen ringtekst en blijft die lezing staan (de rommelfilter gooit hem weg). Anders opnieuw
   // met alleen de ringtekens, zodat een "l" of "é" geen "1" of "E" verdringt.
   const ringRead = async (img) => {
-    const r = await Paddle.read(img);
+    const r = await Paddle.read(img, "v6", null, { gapSpaces: true });
     const t = r.text.replace(/\s/g, "");
     const bad = [...t].filter((ch) => !RING_CHARS.test(ch)).length;
     if (!t || bad === 0 || bad > t.length * 0.25) return r;
-    return Paddle.read(img, "v6", RING_CHARS);
+    return Paddle.read(img, "v6", RING_CHARS, { gapSpaces: true });
   };
   const readBest = async (plain) => {
     let best = null;
@@ -749,6 +749,9 @@ function bestReadings(list, same = 0.55) {
       // is beter: anders valt het stuk erachter (12 B9) weg.
       const kh = key(host.text), kr = key(r.text);
       if (kr.length > kh.length && kr.includes(kh) && r.conf >= 0.6) { host.text = r.text; host.conf = r.conf; }
+      // Dezelfde letters, maar de ene lezing heeft de woorden gescheiden ("AN AMERICAN" tegen
+      // "ANAMERICAN"): die met spaties, want spaties tellen bij de zekerheid niet mee.
+      else if (kr === kh && (r.text.match(/\s/g) || []).length > (host.text.match(/\s/g) || []).length) host.text = r.text;
       continue;
     }
     kept.push({ ...r, sides: [r.side] });
@@ -955,8 +958,14 @@ function ringJunk(text) {
   return k.length >= 8 && new Set(k).size / k.length < 0.35;
 }
 
+/** Een SID-code na IFPI is één aaneengesloten code ("IFPI 01M8"): een spatie die uit de
+ *  witruimte tussen de tekens kwam ("IFPI 01M 8") hoort daar niet. */
+function sidCompact(text) {
+  return String(text).replace(/\b(IFPI)\s*((?:[A-Z0-9]\s?){3,5}[A-Z0-9])(?![A-Z0-9])/gi, (m, w, c) => (c.replace(/\s/g, "").length <= 6 ? `${w} ${c.replace(/\s/g, "")}` : m));
+}
+
 function classifyRing(text) {
-  const t = clean(text);
+  const t = sidCompact(clean(text));
   // "MADE IN … BY …" is altijd de perserij, ook als de naam verlezen is (PMDC → PMDO).
   if (/\bMADE\s?IN\b.+\bBY\b/i.test(t)) return "plant";
   // SID's alleen in de vaste vorm: IFPI L + 3–4 tekens (mastering), IFPI + 4–5 tekens (mould).
@@ -1058,7 +1067,7 @@ async function readScans(k) {
     const keepImgs = (r, side) => { const imgs = r.imgs || (r.img ? [r.img] : []); if (imgs.length) info.ringImgs.push({ side, text: r.text, imgs }); };
     const turnNote = (side) => (t) => log(`${side}: extra scan ${t}.`);
     const pushRing = (r, side) => {
-      const parts = splitRing(r.text);
+      const parts = splitRing(sidCompact(r.text));
       for (const part of parts) {
         const via = r.via && r.via.length ? r.via : confirmedBy(r.check, part) ? ["v4"] : [];
         ring.push({ text: part, conf: r.conf, side, r: r.r, pieces: parts.length === 1 ? r.pieces : null, ok: via.length > 0, via, v4: r.check ? r.check.text : "", loc: r.geo && r.spots ? { kind: "ring", ...r.geo, spots: r.spots } : null });

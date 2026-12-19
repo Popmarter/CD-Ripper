@@ -91,18 +91,37 @@ const Paddle = {
   },
   /** Read one line (base64 JPEG) with v6 (or `which`). Returns { text, conf } — conf is the
    *  mean character probability. */
-  async read(b64, which = "v6", allow = null) {
+  async read(b64, which = "v6", allow = null, opts = {}) {
     const { T, C, p, keys } = await this.probs(b64, which);
     // `allow`: alleen deze tekens mag het model kiezen (bv. de ring: A-Z, 0-9, - . / + &).
     const ok = allow ? keys.map((k, i) => i === 0 || allow.test(k)) : null;
     let text = "", last = 0, sum = 0, cnt = 0;
+    const at = []; // per teken: { c, s } (s = plek in de regel)
     for (let s = 0; s < T; s++) {
       let bi = 0, bv = -1;
       for (let k = 0; k < C; k++) if (p[s * C + k] > bv && (!ok || ok[k])) { bv = p[s * C + k]; bi = k; }
-      if (bi !== 0 && bi !== last) { text += keys[bi] || ""; sum += bv; cnt++; }
+      if (bi !== 0 && bi !== last) { text += keys[bi] || ""; sum += bv; cnt++; at.push({ c: keys[bi] || "", s }); }
       last = bi;
     }
+    if (opts.gapSpaces) text = this.gapSpaces(at) ?? text;
     return { text: text.trim(), conf: cnt ? sum / cnt : 0 };
+  },
+  /** Spaties uit de witruimte: het model "raadt" een spatie als teken, en laat die bij letters
+   *  met veel tussenruimte (dot-matrix op de binnenring) soms allemaal weg. Waar het gat tussen
+   *  twee tekens minstens 1,6× de gewone letterafstand is, hoort een spatie. Spaties die het
+   *  model zelf zette blijven staan. Alleen bij minstens 6 tekens (anders geen betrouwbare maat). */
+  gapSpaces(at) {
+    const ch = at.filter((x) => x.c !== " ");
+    if (ch.length < 6) return null;
+    const d = ch.slice(1).map((x, i) => x.s - ch[i].s);
+    const med = [...d].sort((a, b) => a - b)[Math.floor(d.length / 2)];
+    if (!(med > 0)) return null;
+    const modelSpace = new Set(); // index in ch waarvoor het model een spatie zette
+    let n = 0;
+    for (const x of at) { if (x.c === " ") modelSpace.add(n); else n++; }
+    let out = ch[0].c;
+    for (let i = 1; i < ch.length; i++) out += (modelSpace.has(i) || d[i - 1] >= 1.6 * med ? " " : "") + ch[i].c;
+    return out;
   },
   /** How likely the model finds that exactly `text` is on the picture: the CTC likelihood
    *  (natural log) over all ways the model can write it, from its probabilities per position.
