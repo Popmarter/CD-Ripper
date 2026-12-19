@@ -399,6 +399,7 @@ function anRender() {
   }
   const body = $("an-body");
   body.innerHTML = h;
+  $("an-check").disabled = !(res && res.remaining && res.remaining.length);
   body.querySelectorAll("a[data-url]").forEach((x) => (x.onclick = (e) => { e.preventDefault(); invoke("open_url", { url: x.dataset.url }); }));
   const ps = $("an-pack");
   if (ps) ps.onchange = () => { a.pack = ps.value; try { localStorage.setItem(`cdr-pack:${a.info.dir}`, a.pack); } catch (_) { /* geen opslag */ } anRender(); };

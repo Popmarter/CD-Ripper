@@ -101,7 +101,7 @@
         </div>
         <div class="col" style="gap:8px">
           <figure class="scan-fig"><figcaption id="cap-b">Labelkant</figcaption><canvas id="prev-b" width="300" height="300"></canvas></figure>
-          <figure class="scan-fig hub-fig"><figcaption>Binnenring labelkant</figcaption><canvas id="prev-hub-label" width="300" height="300" title="Klik: de volledige scan openen"></canvas><div id="cap-hub-label" class="muted"></div></figure>
+          <figure class="scan-fig hub-fig"><figcaption>Binnenring labelkant</figcaption><canvas id="prev-hub-label" width="300" height="300" title="Klik: de volledige scan openen"></canvas><div id="cap-hub-label" class="muted"></div><button id="btn-hub-label" class="hidden" title="De binnenring van de labelkant op 3200 dpi scannen (cd met de labelkant naar beneden in de hoek met het pijltje)">Scan labelkant</button></figure>
         </div>
       </div>
       <p class="muted">Eén cd per keer, waar je wilt op de glasplaat; de app zoekt hem zelf. Per cd 6 scans: 2× de labelkant
@@ -143,9 +143,28 @@
       <div class="row" style="margin-bottom:6px">
         <button id="an-back">Terug naar Gelezen</button>
         <button id="an-start" class="default">Start Analyse</button>
+        <button id="an-check" disabled title="De gevonden uitgave naast je scans: waar op de cd en inlay staat wat Discogs noemt">Check with Discogs</button>
         <span id="an-progress" class="muted grow"></span>
       </div>
       <div id="an-body" class="list" style="flex:1;padding:6px"></div>
+    </fieldset>
+  </div>
+
+  <div id="page-check" class="page hidden">
+    <fieldset style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <legend>Check with Discogs <span id="ck-title"></span></legend>
+      <div class="row" style="margin-bottom:6px;align-items:center">
+        <span id="ck-which" class="grow"></span>
+        <button id="ck-prev">Vorige uitgave</button>
+        <button id="ck-next">Volgende uitgave</button>
+        <button id="ck-open">Open op discogs.com</button>
+        <button id="ck-back">Terug naar Analyse</button>
+      </div>
+      <div id="ck-main" style="flex:1;min-height:0;display:flex;gap:14px;position:relative">
+        <div id="ck-dg" class="ck-dg"></div>
+        <div id="ck-scans" class="ck-scans"></div>
+        <svg id="ck-arrows" style="position:absolute;left:0;top:0;pointer-events:none"></svg>
+      </div>
     </fieldset>
   </div>
 
@@ -300,5 +319,6 @@
   <script src="musicbrainz.js"></script>
   <script src="kandidaten.js"></script>
   <script src="analyse.js"></script>
+  <script src="checkdg.js"></script>
 </body>
 </html>

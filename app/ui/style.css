@@ -187,3 +187,22 @@ tr.kd-green td, .kd-green { background: #d7f0d0; }
 tr.kd-yellow td, .kd-yellow { background: #fbf1c2; }
 #page-scan .btn-col { width: 130px; }
 .hub-fig div { max-width: 220px; }
+.ck-dg { width: 560px; flex: none; overflow: auto; background: #fff; border: 1px solid #bbb; }
+.ck-dg .ck-url { background: #eee; border-bottom: 1px solid #ccc; padding: 4px 8px; font-size: 11px; color: #444; }
+.ck-dg .ck-hd { background: #333; color: #fff; padding: 6px 12px; font-weight: bold; }
+.ck-dg .ck-body { padding: 8px 14px; }
+.ck-dg h1 { font-size: 20px; margin: 0 0 8px; }
+.ck-dg h2 { font-size: 13px; border-bottom: 1px solid #ddd; margin: 10px 0 4px; padding-bottom: 2px; }
+.ck-dg table { border-collapse: collapse; width: 100%; }
+.ck-dg td { padding: 2px 4px; vertical-align: top; }
+.ck-dg td.ck-k { color: #555; width: 150px; }
+.ck-hit { background: #e6f4e1; }
+.ck-miss td:not(.ck-k) { color: #888; }
+.ck-m { display: inline-block; min-width: 18px; height: 18px; line-height: 18px; border-radius: 9px; color: #fff; font-size: 11px; text-align: center; font-weight: bold; margin-right: 4px; padding: 0 2px; box-sizing: border-box; }
+.ck-scans { flex: 1; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px; align-content: start; }
+.ck-panel { background: #fff; border: 1px solid #bbb; padding: 6px; }
+.ck-panel h3 { margin: 0 0 4px; font-size: 13px; }
+.ck-img { position: relative; }
+.ck-img img { width: 100%; display: block; }
+.ck-c { position: absolute; border: 3px solid; border-radius: 50%; box-sizing: border-box; }
+.ck-c .ck-m { position: absolute; top: -11px; left: -11px; }

@@ -444,7 +444,7 @@ async function readRingScan(path, withSig, opts = {}) {
       if (best) out.push({ ...best, r: l.r, deg: l.deg, span: l.span });
     }
   }
-  return { pieces: out, sig };
+  return { pieces: out, sig, geo: { cx: d.x, cy: d.y, ppm: d.pxPerMm } };
 }
 
 /** De binnenring van een kant, uit één of twee scans (de tweede met de cd gedraaid). De
@@ -452,6 +452,8 @@ async function readRingScan(path, withSig, opts = {}) {
  *  vormen stukken op dezelfde ring één regel. Geeft [{ text, conf, pieces?, imgs? }]. */
 async function readRing(path, extraPath, note, opts = {}) {
   const a = await readRingScan(path, !!extraPath, opts);
+  // Waar op de scan (voor Check with Discogs): het midden van de cd en per stuk straal en hoek.
+  const geo = { path, ...a.geo };
   let all = a.pieces.map((p) => ({ ...p, scan: 1 }));
   if (extraPath) {
     try {
@@ -487,7 +489,9 @@ async function readRing(path, extraPath, note, opts = {}) {
     const second = all.some((o) => o !== k && o.scan !== k.scan && overlap(k, o) && fold(o.text) === fold(k.text));
     k.via = [...(k.check && k.check.same ? ["v4"] : []), ...(second ? ["tweede scan"] : [])];
   }
-  return joinRing(kept);
+  const lines = joinRing(kept);
+  for (const p of lines) if (p.spots && p.spots.length) p.geo = geo;
+  return lines;
 }
 
 /** Is (een deel van) een lezing bevestigd door het tweede model (v4)? Dat las dan precies
@@ -551,7 +555,7 @@ function joinRing(pieces) {
     const ordered = [...items.slice(gapAt), ...items.slice(0, gapAt)];
     // Het midden van de regel rond de ring (graden), voor het rechtzetten van de speelkant.
     const sx = ordered.reduce((a, p) => a + Math.sin((mid(p) * Math.PI) / 180) * key(p.text).length, 0), sy = ordered.reduce((a, p) => a + Math.cos((mid(p) * Math.PI) / 180) * key(p.text).length, 0);
-    out.push({ text: ordered.map((p) => p.text).join(" "), conf: Math.min(...ordered.map((p) => p.conf)), r: g.r, mid: ((Math.atan2(sx, sy) * 180) / Math.PI + 360) % 360, pieces: ordered.map((p) => p.text), imgs: ordered.map((p) => p.img).filter(Boolean),
+    out.push({ spots: ordered.filter((p) => p.deg != null).map((p) => ({ r: p.r, deg: p.deg, span: p.span || 0 })), text: ordered.map((p) => p.text).join(" "), conf: Math.min(...ordered.map((p) => p.conf)), r: g.r, mid: ((Math.atan2(sx, sy) * 180) / Math.PI + 360) % 360, pieces: ordered.map((p) => p.text), imgs: ordered.map((p) => p.img).filter(Boolean),
       check: { text: ordered.map((p) => (p.check ? p.check.text : "")).join(" "), same: ordered.every((p) => p.check && p.check.same) },
       // Bevestigd als elk stuk bevestigd is (op welke manier dan ook).
       via: ordered.every((p) => p.via && p.via.length) ? [...new Set(ordered.flatMap((p) => p.via))] : [] });
@@ -569,6 +573,10 @@ function joinRing(pieces) {
     a.imgs = [...(a.imgs || (a.img ? [a.img] : [])), ...(b.imgs || (b.img ? [b.img] : []))];
     a.check = { text: `${a.check ? a.check.text : ""} ${b.check ? b.check.text : ""}`.trim(), same: !!(a.check && a.check.same && b.check && b.check.same) };
     a.via = (a.via || []).length && (b.via || []).length ? [...new Set([...a.via, ...b.via])] : [];
+    a.spots = [...(a.spots || (a.deg != null ? [{ r: a.r, deg: a.deg, span: a.span || 0 }] : [])), ...(b.spots || (b.deg != null ? [{ r: b.r, deg: b.deg, span: b.span || 0 }] : []))];
+  }
+  for (const p of out) {
+    if (!p.spots && p.deg != null) p.spots = [{ r: p.r, deg: p.deg, span: p.span || 0 }];
   }
   return out;
 }
@@ -608,7 +616,7 @@ async function readLabel(path) {
       im.close();
       const all = joinLogoCodes((await Paddle.readAll(c)).filter((x) => x.conf >= 0.5 && key(x.text).length >= 1).map((x) => ({ ...x, text: latin(x.text) })).filter((x) => key(x.text).length >= 1)).filter((x) => key(x.text).length >= 2);
       const score = all.reduce((a, x) => a + x.conf * key(x.text).length, 0);
-      if (!best || score > best.score) best = { score, lines: all, rot };
+      if (!best || score > best.score) best = { score, lines: all, rot, size: c.width };
     }
   } finally {
     d.bmp.close();
@@ -657,7 +665,7 @@ async function readInlay(path) {
     const side = [];
     for (const l of cand.sort((a, b) => b.conf - a.conf)) if (!side.some((m) => overlaps(m.box, l.box))) side.push(l);
     const lines = joinLogoCodes([...all, ...side].filter((x) => x.conf >= 0.5 && key(x.text).length >= 1).map((x) => ({ ...x, text: latin(x.text) }))).filter((x) => key(x.text).length >= 2);
-    return { lines, rot: best.rot, turned: side.length };
+    return { lines, rot: best.rot, turned: side.length, W, H };
   } finally {
     bmp.close();
   }
@@ -987,16 +995,18 @@ async function readScans(k) {
   // check: "ja" (v6 en v4 lazen hetzelfde), "nee" (alleen v6; v4 las iets anders), of leeg
   // (niet gescand). v4: wat het tweede model las, om te tonen.
   // via: hoe bevestigd ("v4", "tweede scan").
-  const add = (field, value, side, how, pieces, check, v4, via) => {
+  const add = (field, value, side, how, pieces, check, v4, via, loc) => {
     if (!value) return;
+    const locs = loc ? [loc] : [];
     // De inlay heeft een eigen kolom: inlayrijen worden nooit met cd-rijen samengevoegd.
     const same = info.rows.find((r) => r.field === field && key(r.value) === key(value) && (r.how === "inlay") === (how === "inlay"));
     if (same) {
       if (!same.sides.includes(side)) same.sides.push(side);
+      if (locs.length) same.locs = [...(same.locs || []), ...locs];
       if (check === "ja") { same.check = "ja"; same.via = [...new Set([...(same.via || []), ...(via || [])])]; }
       return;
     }
-    info.rows.push({ field, value: clean(value), sides: [side], how, ...(pieces ? { pieces } : {}), ...(check ? { check, v4: v4 || "", via: check === "ja" ? via || [] : [] } : {}) });
+    info.rows.push({ field, value: clean(value), sides: [side], how, ...(pieces ? { pieces } : {}), ...(check ? { check, v4: v4 || "", via: check === "ja" ? via || [] : [] } : {}), ...(locs.length ? { locs } : {}) });
   };
   // Een waarde van het label (soms uit meerdere regels samengesteld) is bevestigd als elke
   // regel waaruit hij bestaat door v4 hetzelfde gelezen is.
@@ -1010,6 +1020,14 @@ async function readScans(k) {
     }
     return [used.every((l) => confirmedBy(l.check, l.text)) ? "ja" : "nee", used.map((l) => (l.check ? l.check.text : "")).join(" "), ["v4"]];
   };
+  // Waar een waarde op een plaatje staat: de regels waaruit hij bestaat (genormaliseerd 0–1).
+  const boxesOf = (value, lines, W, H) => {
+    const k = key(value);
+    let used = lines.filter((l) => l.box && l.box.w && key(l.text).length >= 2 && k.includes(key(l.text)));
+    if (!used.length) used = lines.filter((l) => l.box && l.box.w && k.length >= 2 && key(l.text).includes(k)).slice(0, 1);
+    return used.map((l) => ({ x: l.box.x / W, y: l.box.y / H, w: l.box.w / W, h: l.box.h / H }));
+  };
+  const boxLoc = (img, value, lines, W, H, rot = 0) => { const boxes = boxesOf(value, lines, W, H); return boxes.length ? { kind: "box", img, rot, boxes } : null; };
   try {
     readSteps.step("paddle");
     await Paddle.load();
@@ -1019,7 +1037,10 @@ async function readScans(k) {
     log(`Label gelezen (${lab.lines.length} regels): ${lab.lines.map((x) => x.text).join(" | ")}`);
     // Korte losse codes met een cijfer in de opdruk zijn drukcodes.
     const printCode = (c) => (c.field === "other" && /\d/.test(c.value) && key(c.value).length >= 3 && key(c.value).length <= 12 ? "print_code" : c.field);
-    for (const c of classifyLabel(lab.lines)) add(printCode(c), c.value, "labelkant", "scanner", "", ...labelCheck(c.value, lab.lines));
+    for (const c of classifyLabel(lab.lines)) {
+      const [ck, v4, via] = labelCheck(c.value, lab.lines);
+      add(printCode(c), c.value, "labelkant", "scanner", "", ck, v4, via, boxLoc("label", c.value, lab.lines, lab.size || 1600, lab.size || 1600));
+    }
     renderRead();
     readSteps.step("save");
     try {
@@ -1040,7 +1061,7 @@ async function readScans(k) {
       const parts = splitRing(r.text);
       for (const part of parts) {
         const via = r.via && r.via.length ? r.via : confirmedBy(r.check, part) ? ["v4"] : [];
-        ring.push({ text: part, conf: r.conf, side, r: r.r, pieces: parts.length === 1 ? r.pieces : null, ok: via.length > 0, via, v4: r.check ? r.check.text : "" });
+        ring.push({ text: part, conf: r.conf, side, r: r.r, pieces: parts.length === 1 ? r.pieces : null, ok: via.length > 0, via, v4: r.check ? r.check.text : "", loc: r.geo && r.spots ? { kind: "ring", ...r.geo, spots: r.spots } : null });
       }
     };
     let playMid = null; // waar de matrixregel op de speelkant staat (graden), voor de Artwork
@@ -1063,7 +1084,9 @@ async function readScans(k) {
       if (f === "other") f = r.r != null && r.r < 16.5 ? "clamp" : "engraved";
       // Rommel (krassen, balken, kleine letters) is geen persingsgegeven.
       if (f !== "plant" && ringJunk(r.text)) continue;
-      for (const side of r.sides) if (r.ok || !/^labelkant/.test(side)) add(f, r.text, side, "scanner", src ? src.pieces.join(" + ") : "", r.ok ? "ja" : "nee", r.v4, r.via);
+      // Alle plekken waar deze regel gelezen is (speelkant en/of door het label heen).
+      const locs = ring.filter((x) => x.loc && (x.text === r.text || likeness(x.text, r.text) >= 0.55)).map((x) => x.loc);
+      for (const side of r.sides) if (r.ok || !/^labelkant/.test(side)) add(f, r.text, side, "scanner", src ? src.pieces.join(" + ") : "", r.ok ? "ja" : "nee", r.v4, r.via, locs.find((l) => l.path && (/^labelkant/.test(side) ? l.path === (sp.hub_label || sp.label) : l.path === playRing)) || null);
     }
     renderRead();
     readSteps.step("rim");
@@ -1093,14 +1116,15 @@ async function readScans(k) {
         log(`Inlay gelezen (${inl.lines.length} regels, waarvan ${inl.turned} gedraaid): ${inl.lines.map((x) => x.text).join(" | ")}`);
         for (const b of findBarcodes(inl.lines)) {
           const v4 = b.lines.every((l) => confirmedBy(l.check, l.text));
-          add("barcode", b.code, "inlay", "inlay", "", "ja", b.lines.map((l) => (l.check ? l.check.text : "")).join(" "), ["controlecijfer klopt", ...(v4 ? ["v4"] : [])]);
+          add("barcode", b.code, "inlay", "inlay", "", "ja", b.lines.map((l) => (l.check ? l.check.text : "")).join(" "), ["controlecijfer klopt", ...(v4 ? ["v4"] : [])], { kind: "box", img: "inlay", rot: inl.rot, boxes: b.lines.filter((l) => l.box).map((l) => ({ x: l.box.x / inl.W, y: l.box.y / inl.H, w: l.box.w / inl.W, h: l.box.h / inl.H })) });
         }
         // De ruggen (gedraaide tekst: artiest, titel en nummer op één regel) niet indelen in
         // velden; die komen hieronder als hele regel bij Overige tekst.
         const cls = classifyLabel(inl.lines.filter((l) => !l.turned));
         for (const c of cls) {
           if (c.field === "barcode") continue;
-          add(c.field, c.value, "inlay", "inlay", "", ...labelCheck(c.value, inl.lines));
+          const [ck, v4, via] = labelCheck(c.value, inl.lines);
+          add(c.field, c.value, "inlay", "inlay", "", ck, v4, via, boxLoc("inlay", c.value, inl.lines, inl.W, inl.H, inl.rot));
         }
         // Alle tekst van de inlay komt in de tabel: wat bij geen veld hoort onder Overige tekst.
         const usedKeys = [...cls.map((c) => key(c.value)), ...findBarcodes(inl.lines).map((b) => b.code)];
@@ -1108,7 +1132,7 @@ async function readScans(k) {
           const k = key(l.text);
           if (!l.turned && usedKeys.some((u) => u.includes(k) || (k.length >= 6 && k.includes(u) && u.length >= 6))) continue;
           if (/^\d+$/.test(k) && findBarcodes(inl.lines).some((b) => b.code.includes(k))) continue;
-          add("other", l.text, "inlay", "inlay", "", confirmedBy(l.check, l.text) ? "ja" : "nee", l.check ? l.check.text : "", ["v4"]);
+          add("other", l.text, "inlay", "inlay", "", confirmedBy(l.check, l.text) ? "ja" : "nee", l.check ? l.check.text : "", ["v4"], boxLoc("inlay", l.text, [l], inl.W, inl.H, inl.rot));
         }
       } catch (e) {
         log(`Inlay lezen lukte niet: ${e.message || e}`);

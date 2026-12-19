@@ -637,6 +637,12 @@ function drawHubPreviews(cur) {
     const c = $(`prev-hub-${side}`), cap = $(`cap-hub-${side}`);
     const path = cur && cur[`hub_${side}`];
     c.onclick = path ? () => invoke("open_folder", { path }).catch((e) => scanStatus(String(e), true)) : null;
+    if (side === "label") {
+      const b = $("btn-hub-label");
+      b.classList.toggle("hidden", !!path || !cur || !cur.play || !cur.label || hubWait.has(cur.disc));
+      b.disabled = scanBusy;
+      b.onclick = () => scanHub({ side: "label" });
+    }
     if (!path) {
       drawDataUrl(c, null);
       cap.textContent = cur && hubWait.has(cur.disc) && side === "play" ? "nu aan de beurt (scan 6)" : "nog niet gescand";
@@ -1085,7 +1091,11 @@ async function scanHub(opts = {}) {
   const dlg = window.__TAURI__.dialog;
   // Scan 6 van de vaste volgorde: speelkant, de instructie zegt al waar de cd moet liggen.
   const auto = !!opts.auto;
-  const play = auto ? opts.side !== "label" : await dlg.ask("Welke kant ligt naar beneden op de glasplaat?", { title: "Scan Binnenring", kind: "info", okLabel: "Speelkant (glimmend)", cancelLabel: "Labelkant (bedrukt)" }).catch(() => true);
+  // Losse knop: de kant die nog ontbreekt staat voorop (meestal eerst de speelkant).
+  const askSide = () => (cur.hub_play && !cur.hub_label
+    ? dlg.ask("De binnenring van de speelkant is er al. Nu de labelkant (bedrukte kant naar beneden)?", { title: "Scan Binnenring", kind: "info", okLabel: "Labelkant (bedrukt)", cancelLabel: "Speelkant (glimmend)" }).then((v) => !v).catch(() => false)
+    : dlg.ask("Welke kant ligt naar beneden op de glasplaat?", { title: "Scan Binnenring", kind: "info", okLabel: "Speelkant (glimmend)", cancelLabel: "Labelkant (bedrukt)" }).catch(() => true));
+  const play = auto || opts.side ? opts.side !== "label" : await askSide();
   const side = play ? "play" : "label";
   const have = side === "play" ? cur.hub_play : cur.hub_label;
   let extra = false;
@@ -1094,7 +1104,7 @@ async function scanHub(opts = {}) {
   }
   // Boven 1200 dpi kan de V800 alleen via TWAIN; dat doet NAPS2 (gratis). Zonder NAPS2: WIA.
   const naps2 = await invoke("naps2_status").catch(() => null);
-  if (naps2 && !auto) {
+  if (naps2 && !auto && !opts.placed) {
     const go = await dlg.ask("Leg de cd strak in de hoek van de glasplaat met het pijltje (daar begint de scanner). Bij 3200 dpi scant de scanner vanaf die hoek tot voorbij het midden van de cd: hoe dichter bij de hoek, hoe sneller.", { title: "Scan Binnenring", kind: "info", okLabel: "Ligt erin", cancelLabel: "Stoppen" }).catch(() => false);
     if (!go) return;
   }
@@ -1188,6 +1198,14 @@ async function scanHub(opts = {}) {
     return;
   }
   await loadScanProject();
+  // Na de speelkant: ook de labelkant? (Vaak is één kant genoeg.)
+  if (ok && side === "play" && !extra) {
+    const more = await dlg.ask("De binnenring van de speelkant is opgeslagen.\n\nOok de binnenring van de labelkant scannen? Soms staat daar extra tekst die door het plastic te zien is, zoals IFPI-codes of de perserij. Vaak is één kant genoeg.", { title: "Binnenring labelkant?", kind: "info", okLabel: "Ook labelkant", cancelLabel: "Nee" }).catch(() => false);
+    if (more) {
+      const go = await dlg.ask("Draai de cd om: labelkant (bedrukt) naar beneden, weer strak in de hoek met het pijltje.", { title: "Binnenring labelkant", kind: "info", okLabel: "Ligt erin", cancelLabel: "Toch niet" }).catch(() => false);
+      if (go) return scanHub({ side: "label", placed: true });
+    }
+  }
   if (ok && cur.play && cur.label) {
     const again = await dlg.ask("De binnenring is gescand. Nu opnieuw lezen met deze scan?", { title: "Scan Binnenring", kind: "info", okLabel: "Ja, lezen", cancelLabel: "Later" }).catch(() => false);
     if (again) readScans(k);
