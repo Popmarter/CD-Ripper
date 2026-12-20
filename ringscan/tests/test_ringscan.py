@@ -88,3 +88,15 @@ def test_stitch_and_noise_filter():
     for junk in ("1", "100", "mmmmom", "Il1|", "n"):
         assert ocr.clean(junk) == ""
     assert ocr.clean("DTM-1240-2") == "DTM-1240-2"
+
+
+def test_spaces_from_gaps():
+    from types import SimpleNamespace
+
+    from ringscan import ocr
+
+    # DTM-1240-2063005-10 als één woord, met een groot gat na de "2" (kolom 16 → 24).
+    w = list("DTM-1240-2063005-10")
+    cols = [1, 3, 5, 6, 8, 10, 11, 13, 15, 16, 24, 26, 27, 29, 31, 32, 34, 35, 37]
+    info = SimpleNamespace(words=[w], word_cols=[cols])
+    assert ocr.gap_spaces(info) == "DTM-1240-2 063005-10"

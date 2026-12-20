@@ -79,10 +79,15 @@ class Reader:
         pad = max(4, h // 6)
         img = cv2.copyMakeBorder(img, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
         bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-        r = self.engine(bgr, use_det=False, use_cls=False, use_rec=True)
+        r = self.engine(bgr, use_det=False, use_cls=False, use_rec=True, return_word_box=True)
         if not r.txts:
             return "", 0.0
-        return str(r.txts[0]).strip(), float(r.scores[0])
+        text = str(r.txts[0]).strip()
+        try:
+            text = gap_spaces(r.word_results[0]) or text
+        except (AttributeError, IndexError, TypeError):
+            pass
+        return text, float(r.scores[0])
 
     # -- de hele ring
     def read_ring(self, scan: ring.Scan, cx: float, cy: float, min_score: float = 0.6) -> list[Reading]:
@@ -146,6 +151,28 @@ class Reader:
                         height_mm=bh / ppm,
                     ))
         return out
+
+
+def gap_spaces(info) -> str | None:
+    """Spaties uit de witruimte. Het leesmodel laat een spatie tussen ver uit elkaar staande
+    groepen (DTM-1240-2   063005-10) soms weg. Waar het gat tussen twee tekens minstens 1,8×
+    de gewone tekenafstand is, hoort een spatie; spaties van het model zelf blijven staan."""
+    words, cols = info.words, info.word_cols
+    chars = [(c, x, wi) for wi, (w, cs) in enumerate(zip(words, cols)) for c, x in zip(w, cs)]
+    if len(chars) < 6:
+        return None
+    d = sorted(b[1] - a[1] for a, b in zip(chars, chars[1:]) if b[2] == a[2])
+    if not d:
+        return None
+    med = d[len(d) // 2]
+    if med <= 0:
+        return None
+    out = chars[0][0]
+    for a, b in zip(chars, chars[1:]):
+        if b[2] != a[2] or b[1] - a[1] >= 1.8 * med:
+            out += " "
+        out += b[0]
+    return out
 
 
 def clean(text: str) -> str:
