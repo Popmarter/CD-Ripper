@@ -1,16 +1,13 @@
-//! Rip-kern van CD-Ripper: TOC en subkanaal lezen, secure rip met
-//! read-offset-correctie, AccurateRip-controle en FLAC per track.
+//! Kern van CD-Ripper: TOC en subkanaal lezen, secure rip met
+//! read-offset-correctie, AccurateRip- en CTDB-controle, FLAC, en
+//! DR- en LUFS-meting.
 
 pub mod accuraterip;
-pub mod album;
 pub mod ctdb;
-pub mod discogs;
 pub mod drive;
 pub mod flac;
-pub mod history;
-pub mod musicbrainz;
+pub mod measure;
 pub mod offsets;
 pub mod pipeline;
 pub mod rip;
 pub mod toc;
-pub mod variants;

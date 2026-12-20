@@ -163,73 +163,8 @@ pub fn fetch(toc: &Toc) -> anyhow::Result<Vec<Entry>> {
     }
 }
 
-/// Albumgegevens die CTDB bij deze TOC kent (uit MusicBrainz, Discogs, freedb).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Meta {
-    pub source: String,
-    pub id: String,
-    pub artist: String,
-    pub album: String,
-}
-
-fn unescape(s: &str) -> String {
-    s.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-}
-
-/// Leest de `<metadata …>`-regels uit het XML-antwoord van lookup2.php.
-pub fn parse_meta(xml: &str) -> Vec<Meta> {
-    let mut out = Vec::new();
-    let mut rest = xml;
-    while let Some(p) = rest.find("<metadata ") {
-        let tail = &rest[p..];
-        let end = tail.find('>').unwrap_or(tail.len());
-        let tag = &tail[..end];
-        rest = &tail[end..];
-        let get = |n| attr(tag, n).map(unescape).unwrap_or_default();
-        out.push(Meta { source: get("source"), id: get("id"), artist: get("artist"), album: get("album") });
-    }
-    out
-}
-
-impl Meta {
-    /// Discogs-release-ID als deze gegevens van Discogs komen.
-    pub fn discogs_id(&self) -> Option<u64> {
-        if self.source.eq_ignore_ascii_case("discogs") {
-            self.id.trim().parse().ok()
-        } else {
-            None
-        }
-    }
-}
-
-/// Vraagt de albumgegevens op die CTDB bij deze TOC kent.
-pub fn fetch_meta(toc: &Toc) -> anyhow::Result<Vec<Meta>> {
-    let url = format!(
-        "http://db.cuetools.net/lookup2.php?version=3&ctdb=0&fuzzy=1&metadata=default&toc={}",
-        toc_string(toc)
-    );
-    let resp = ureq::get(&url)
-        .set("User-Agent", concat!("CD-Ripper/", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(20))
-        .call();
-    match resp {
-        Ok(r) => Ok(parse_meta(&r.into_string()?)),
-        Err(ureq::Error::Status(404, _)) => Ok(Vec::new()),
-        Err(e) => Err(anyhow::anyhow!("CTDB niet bereikbaar: {e}")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn metadata() {
-        let xml = r#"<ctdb><metadata source="musicbrainz" id="abc" artist="Joan Baez" album="Live in Europe" year="1983"><track name="x"/></metadata><metadata source="discogs" id="3955589" artist="Simon &amp; Garfunkel" album="Bookends"></metadata></ctdb>"#;
-        let m = parse_meta(xml);
-        assert_eq!(m.len(), 2);
-        assert_eq!(m[0].discogs_id(), None);
-        assert_eq!(m[1].discogs_id(), Some(3955589));
-        assert_eq!(m[1].artist, "Simon & Garfunkel");
-    }
 
     use super::*;
     use crate::toc::TocTrack;

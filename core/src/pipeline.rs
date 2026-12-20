@@ -3,6 +3,7 @@
 
 use crate::accuraterip::{self, DiscIds, TrackCrc, TrackCrcCalc, TrackVerdict};
 use crate::ctdb::{self, CtdbCalc};
+use crate::measure::{self, AlbumLevels, Meter, TrackLevels};
 use crate::drive::CdDrive;
 use crate::offsets;
 use crate::rip::{rip_to_raw, RawLayout, RipOptions, RipReport};
@@ -157,6 +158,8 @@ pub struct TrackResult {
     /// Verdachte sectoren in deze track.
     pub suspicious: usize,
     pub peak: f32,
+    /// DR, LUFS en piek van deze track.
+    pub levels: TrackLevels,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -178,6 +181,8 @@ pub struct RipResult {
     pub corrected: usize,
     /// Geen leesfouten en elke track bevestigd door AccurateRip of CTDB.
     pub accurate: bool,
+    /// DR, LUFS en LRA van de hele cd.
+    pub album: AlbumLevels,
     pub seconds: u64,
     pub log: String,
 }
@@ -190,6 +195,7 @@ struct Tee<'a, R: Read> {
     disc_crc: &'a mut crc32fast::Hasher,
     ar: Option<TrackCrcCalc>,
     ctdb: Option<&'a mut CtdbCalc>,
+    meter: Option<Meter>,
     peak: u16,
     rest: Vec<u8>,
 }
@@ -209,6 +215,9 @@ impl<R: Read> Read for Tee<'_, R> {
         }
         if let Some(c) = &mut self.ctdb {
             c.update(&joined[..whole]);
+        }
+        if let Some(m) = &mut self.meter {
+            m.update(&joined[..whole]);
         }
         for s in joined[..whole].as_chunks::<2>().0 {
             self.peak = self.peak.max(i16::from_le_bytes(*s).unsigned_abs());
@@ -294,6 +303,7 @@ fn rip_inner(
     let mut ctdb_calc = CtdbCalc::new((total_samples - htoa_samples) as u64);
     let mut crcs = Vec::new();
     let mut partial = Vec::new();
+    let mut meters = Vec::new();
     for (i, t) in info.tracks.iter().enumerate() {
         opts_cancel(&opts)?;
         progress("Tracks schrijven", i as u64, n as u64);
@@ -303,7 +313,10 @@ fn rip_inner(
         seek(&mut raw, &layout, s0)?;
         let calc = TrackCrcCalc::new((s1 - s0) as u32, i == 0, i + 1 == n);
         let mut tee = tee(&mut raw, bytes, &mut unused, Some(calc), Some(&mut ctdb_calc));
+        tee.meter = Some(Meter::default());
         let flac = crate::flac::encode(&mut tee, bytes)?;
+        let mut meter = tee.meter.take().unwrap_or_default();
+        let levels = meter.finish();
         let crc = tee.track_crc.clone().finalize();
         let ar = tee.ar.as_ref().map(TrackCrcCalc::finish).unwrap_or_default();
         let peak = f32::from(tee.peak) / 32768.0;
@@ -326,7 +339,8 @@ fn rip_inner(
         let lba_end = t.start_lba + (s1 - s0) as i32 / SAMPLES_PER_SECTOR as i32;
         let suspicious = report.suspicious_sectors.iter().filter(|&&s| s >= t.start_lba && s < lba_end).count();
         crcs.push(ar);
-        partial.push((t.number, name, crc, ar, suspicious, peak));
+        partial.push((t.number, name, crc, ar, suspicious, peak, levels));
+        meters.push(meter);
     }
     progress("Tracks schrijven", n as u64, n as u64);
 
@@ -348,7 +362,7 @@ fn rip_inner(
         .into_iter()
         .zip(verdicts)
         .zip(ctdb_tracks.iter().zip(ctdb_verdicts))
-        .map(|(((number, file, crc, ar, suspicious, peak), v), (cc, cv))| TrackResult {
+        .map(|(((number, file, crc, ar, suspicious, peak, levels), v), (cc, cv))| TrackResult {
             number,
             file,
             crc: format!("{crc:08X}"),
@@ -359,8 +373,10 @@ fn rip_inner(
             ctdb: cv,
             suspicious,
             peak,
+            levels,
         })
         .collect();
+    let album = measure::album(&tracks.iter().zip(&meters).map(|(t, m)| (t.levels, m)).collect::<Vec<_>>());
     let accurate = report.is_clean() && tracks.iter().all(|t| t.ar.accurate() || t.ctdb.accurate());
 
     std::fs::write(image_dir.join(IMAGE_CUE), image_cue(info, IMAGE_FLAC))?;
@@ -377,6 +393,7 @@ fn rip_inner(
         suspicious: report.suspicious_sectors.len(),
         corrected: report.corrected_sectors.len(),
         accurate,
+        album,
         seconds: started.elapsed().as_secs(),
         log: String::new(),
     };
@@ -403,7 +420,7 @@ fn tee<'a, R: Read>(
     ar: Option<TrackCrcCalc>,
     ctdb: Option<&'a mut CtdbCalc>,
 ) -> Tee<'a, std::io::Take<R>> {
-    Tee { inner: raw.take(bytes), track_crc: crc32fast::Hasher::new(), disc_crc, ar, ctdb, peak: 0, rest: Vec::new() }
+    Tee { inner: raw.take(bytes), track_crc: crc32fast::Hasher::new(), disc_crc, ar, ctdb, meter: None, peak: 0, rest: Vec::new() }
 }
 
 /// Cue-sheet voor de image: één bestand, posities vanaf het begin van de
@@ -445,6 +462,22 @@ fn track_meta(s: &mut String, t: &TrackInfo) {
     }
 }
 
+fn db(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:.2} dBFS")
+    } else {
+        "stilte".to_string()
+    }
+}
+
+fn lufs(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:.1} LUFS")
+    } else {
+        "stilte".to_string()
+    }
+}
+
 fn log_text(info: &DiscInfo, report: &RipReport, res: &RipResult, crcs: &[TrackCrc]) -> String {
     let mut s = String::new();
     let now = chrono::Local::now().format("%d-%m-%Y %H:%M");
@@ -481,7 +514,9 @@ fn log_text(info: &DiscInfo, report: &RipReport, res: &RipResult, crcs: &[TrackC
     s.push('\n');
     for (t, c) in res.tracks.iter().zip(crcs) {
         s.push_str(&format!("Track {:2}  {}\n", t.number, t.file));
-        s.push_str(&format!("     Piekniveau     {:.1} %\n", t.peak * 100.0));
+        s.push_str(&format!("     Piekniveau     {:.1} % ({})\n", t.peak * 100.0, db(t.levels.peak_db)));
+        s.push_str(&format!("     DR             DR{} ({:.2})\n", t.levels.dr, t.levels.dr_exact));
+        s.push_str(&format!("     Loudness       {}\n", lufs(t.levels.lufs)));
         s.push_str(&format!("     Copy CRC       {}\n", t.crc));
         let ar = if !res.ar_found {
             "niet gecontroleerd".to_string()
@@ -504,6 +539,14 @@ fn log_text(info: &DiscInfo, report: &RipReport, res: &RipResult, crcs: &[TrackC
             if t.suspicious == 0 { "geen".to_string() } else { format!("{} verdachte sector(en)", t.suspicious) }
         ));
     }
+    s.push_str(&format!(
+        "Album             : DR{} ({:.2}), {}, LRA {:.1} LU, piek {}\n",
+        res.album.dr,
+        res.album.dr_exact,
+        lufs(res.album.lufs),
+        res.album.lra,
+        db(res.album.peak_db)
+    ));
     s.push_str(&format!("CRC hele cd       : {}\n", res.disc_crc));
     s.push_str(&format!("AccurateRip       : {}\n", res.ar_status));
     s.push_str(&format!("CTDB              : {} [CRC {}]\n", res.ctdb_status, res.ctdb_crc));
