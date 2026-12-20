@@ -52,19 +52,7 @@ def test_reads_all_orientations_and_writes_txt(tmp_path):
     got = {r.text for r in res.lines}
     detail = [(r.text, round(r.score, 3), r.orientation, r.polarity, round(r.a0, 1), round(r.span, 1), r.alternatives)
               for r in res.lines]
-    if not {"CDEPC 463390 2 B9", "01 SONOPRESS", "IFPI 9452"} <= got:
-        # Alle losse lezingen rond de matrixregel, voor het uitzoeken.
-        from ringscan import ocr as _ocr
-        raw = []
-        orig = _ocr.merge
-        _ocr.merge = lambda rs: (raw.extend(rs), orig(rs))[1]
-        try:
-            pipeline.process(_save(tmp_path, a, 1200, "in2.png"), tmp_path / "dbg", name="dbg")
-        finally:
-            _ocr.merge = orig
-        near = [(r.text, round(r.score, 3), r.orientation, r.polarity, round(r.r_mm, 2), round(r.a0, 1),
-                 round(r.span, 1), round(r.height_mm, 2)) for r in raw if abs(r.r_mm - 20.6) < 1.5]
-        raise AssertionError(f"{detail}\nlosse lezingen: {near}")
+    assert {"CDEPC 463390 2 B9", "01 SONOPRESS", "IFPI 9452"} <= got, detail
     txt = res.txt.read_text(encoding="utf-8-sig")
     assert "CDEPC 463390 2 B9" in txt
     for f in ("ring-ontrold-1.png", "ring-gelezen-1.png", "scan-1.png", "binnenring-1.txt"):
@@ -269,3 +257,11 @@ def test_sessions_never_reuse_a_folder(tmp_path):
     (old / "scan-1.png").write_bytes(b"y")
     session.reopen(old)
     assert session.read(old)["naam"] == "matrix" and (old / "scan-1.png").read_bytes() == b"y"
+
+
+def test_edge_echo_is_not_glued_in_front():
+    from ringscan.ocr import Reading, merge
+
+    main = Reading("CDEPC 463390 2 B9", 0.99, 20.6, 14.5, 47.8, "rechtop", "donker op licht", 1.7)
+    echo = Reading("CDD", 0.98, 20.6, 1.2, 20.0, "rechtop", "donker op licht", 1.55)
+    assert [r.text for r in merge([main, echo])] == ["CDEPC 463390 2 B9"]

@@ -20,9 +20,10 @@ Los van de grote CD-Ripper-app in deze repo: geen rippen, geen Discogs, geen ana
 
 Elke cd is een **sessie**: een eigen map in de uitvoermap, met een duidelijk begin en einde.
 
-1. Kies de **Uitvoermap** (bijvoorbeeld `C:\Downloads\cd ripper rips\matrix`) en klik
-   **Nieuwe sessie…**. Geef de cd een naam (bijv. artiest – titel); de app maakt de map
-   `2026-12-20 1015 Artiest - Titel`. (Klik je meteen op Scan, dan vraagt de app eerst de naam.)
+1. Kies eenmalig in **Instellingen…** waar de cd's komen (bijv. `C:\Downloads\cd ripper rips\matrix`),
+   de resolutie en eventueel NAPS2. Klik **Nieuwe cd…** en geef de cd een naam (bijv. artiest –
+   titel); de app maakt de map `2026-12-20 1015 Artiest - Titel`. (Klik je meteen op Scan, dan
+   vraagt de app eerst de naam.)
 2. Leg de cd met de **speelkant naar beneden** in de **hoek van de glasplaat waar het scangebied
    begint** (bij de meeste scanners het merkteken), tegen beide randen. Deksel dicht.
 3. Kies de resolutie (standaard 4800 dpi: langzamer, maar de fijnste gravures komen het best uit)
@@ -42,7 +43,7 @@ Elke cd is een **sessie**: een eigen map in de uitvoermap, met een duidelijk beg
 uitslag komt in het nakijkscherm, zodat je fouten kunt verbeteren en opnieuw opslaan. Scans
 worden nooit verplaatst, overschreven of verwijderd.
 
-Een bestaande scan (PNG/TIFF, met dpi in het bestand) kan ook: **Bestaande scan lezen…**.
+Een bestaande scan lezen kan via de opdrachtregel (zie onderaan).
 
 ### Nakijken
 

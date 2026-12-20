@@ -443,6 +443,12 @@ def merge(readings: list[Reading]) -> list[Reading]:
                 # Ligt r (in leesrichting) achter k, of ervoor?
                 d = ((r.a0 - ka0 + 180) % 360) - 180
                 after = (d > 0) == _FORWARD.get(k.orientation, True)
+                # Een kort stukje aan de rand dat het begin (of eind) van k herhaalt ('CDD' vóór
+                # 'CDEPC …'), is een afgeknipte lezing van k zelf: weglaten, niet ervoor plakken.
+                if len(Rn) <= 4 and len(Kn) > len(Rn) and (
+                        (not after and Rn[:2] == Kn[:2]) or (after and Rn[-2:] == Kn[-2:])):
+                    dup = True
+                    break
                 joined = _stitch(k.text, r.text) if after else _stitch(r.text, k.text)
                 if joined is not None:
                     a0 = k.a0 if d > 0 else r.a0
