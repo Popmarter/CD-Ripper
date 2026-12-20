@@ -348,9 +348,12 @@ class App:
         out_dir = Path(self.out_dir.get())
         tmp = self.session / "_scan.png"
         n = 2 if second else 1
-        self._progress(f"Scan {n}: scannen op {dpi} dpi (dit kan een paar minuten duren)…", 0.0)
+        self.q.put(("waiting", f"Scan {n}: de scanner werkt op {dpi} dpi (dit kan een paar minuten duren)"))
         t0 = time.monotonic()
-        naps2.scan(exe, tmp, dpi, profile=prof)
+        try:
+            naps2.scan(exe, tmp, dpi, profile=prof)
+        finally:
+            self.q.put(("waiting", None))
         secs = time.monotonic() - t0
         real = pipeline.dpi_from_size(tmp, naps2.SCAN_MM)
         src = f"NAPS2, profiel '{prof}', gevraagd {dpi} dpi, scannen {secs:.0f} s"
@@ -385,11 +388,33 @@ class App:
                                    progress=self._progress, reader=self._get_reader())
         self.q.put(("result", res))
 
+    def set_waiting(self, msg):
+        """Tijdens het wachten op de scanner: een bewegende balk en de verstreken tijd, zodat
+        te zien is dat er iets gebeurt."""
+        if msg:
+            self.wait_msg, self.wait_t0 = msg, time.monotonic()
+            self.pb.config(mode="indeterminate")
+            self.pb.start(20)
+            self._tick()
+        else:
+            self.wait_msg = None
+            self.pb.stop()
+            self.pb.config(mode="determinate")
+            self.pb["value"] = 0
+
+    def _tick(self):
+        if getattr(self, "wait_msg", None):
+            s = int(time.monotonic() - self.wait_t0)
+            self.status.set(f"{self.wait_msg}… {s // 60}:{s % 60:02d}")
+            self.root.after(1000, self._tick)
+
     def poll(self):
         try:
             while True:
                 kind, val = self.q.get_nowait()
-                if kind == "progress":
+                if kind == "waiting":
+                    self.set_waiting(val)
+                elif kind == "progress":
                     self.status.set(val[0])
                     self.pb["value"] = val[1]
                 elif kind == "result":
