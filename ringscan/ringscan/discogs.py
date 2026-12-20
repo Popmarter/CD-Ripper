@@ -142,8 +142,13 @@ def index_status(dump: Path) -> tuple[str, IndexInfo | None]:
     if not idx.exists():
         return "geen", None
     try:
-        with sqlite3.connect(f"file:{idx}?mode=ro", uri=True) as db:
+        # Expliciet sluiten: 'with' op een sqlite3-verbinding sluit hem niet, en op Windows kan een
+        # open bestand niet worden vervangen (nieuwe index maken).
+        db = sqlite3.connect(f"file:{idx}?mode=ro", uri=True)
+        try:
             meta = dict(db.execute("SELECT k, v FROM meta"))
+        finally:
+            db.close()
     except sqlite3.Error:
         return "geen", None
     info = IndexInfo(int(meta.get("releases", 0)), int(meta.get("keys", 0)), meta.get("built", ""),
