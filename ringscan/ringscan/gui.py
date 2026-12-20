@@ -13,7 +13,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, naps2, pipeline
+from . import __version__, discogs, match, naps2, pipeline
 
 DPI_CHOICES = ["1200", "2400", "3200", "4800"]
 
@@ -25,7 +25,8 @@ def _settings_file() -> Path:
 
 def load_settings() -> dict:
     s = {"dpi": "4800", "out_dir": str(Path.home() / "Documents" / "CD-binnenring"),
-         "naps2": "", "profile": naps2.PROFILE}
+         "naps2": "", "profile": naps2.PROFILE,
+         "dump": "D:\\discogs" if Path("D:/discogs").is_dir() else ""}
     try:
         s.update(json.loads(_settings_file().read_text(encoding="utf-8")))
     except (OSError, ValueError):
@@ -64,6 +65,10 @@ PROFILE_HELP = (
 )
 
 
+VERDICT = {"gevonden": "gevonden", "waarschijnlijk": "waarschijnlijk gevonden (mould-code wijkt af)", "gelijk": "gevonden, meerdere uitgaven met dezelfde ring",
+           "kandidaten": "mogelijke kandidaten", "geen": "geen match", "leeg": "niets om te zoeken"}
+
+
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -92,6 +97,14 @@ class App:
         self.out_dir = tk.StringVar(value=self.s["out_dir"])
         ttk.Entry(top, textvariable=self.out_dir).grid(row=2, column=1, columnspan=2, sticky="we", pady=(6, 0))
         ttk.Button(top, text="Kiezen…", command=self.pick_out).grid(row=2, column=3, sticky="w", pady=(6, 0))
+        ttk.Label(top, text="Discogs-dump:").grid(row=3, column=0, sticky="w", pady=(6, 0))
+        self.dump = tk.StringVar(value=self.s.get("dump", ""))
+        ttk.Entry(top, textvariable=self.dump).grid(row=3, column=1, columnspan=2, sticky="we", pady=(6, 0))
+        ttk.Button(top, text="Kiezen…", command=self.pick_dump).grid(row=3, column=3, sticky="w", pady=(6, 0))
+        self.dump_note = tk.StringVar()
+        ttk.Label(top, textvariable=self.dump_note, foreground="#555").grid(row=4, column=1, columnspan=2, sticky="w")
+        self.btn_index = ttk.Button(top, text="Index maken", command=self.do_index)
+        self.btn_index.grid(row=4, column=3, sticky="w", pady=(2, 0))
         top.columnconfigure(1, weight=1)
 
         bar = ttk.Frame(root, padding=(10, 0))
@@ -105,6 +118,11 @@ class App:
         self.btn_scan2.pack(side="left")
         self.btn_open2 = ttk.Button(bar, text="Tweede bestaande scan…", command=self.do_open2, state="disabled")
         self.btn_open2.pack(side="left", padx=6)
+        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
+        self.btn_zoek = ttk.Button(bar, text="Zoek op Discogs", command=self.do_zoek, state="disabled")
+        self.btn_zoek.pack(side="left")
+        self.btn_zoek_txt = ttk.Button(bar, text="binnenring.txt zoeken…", command=self.do_zoek_txt)
+        self.btn_zoek_txt.pack(side="left", padx=6)
         self.btn_folder = ttk.Button(bar, text="Map openen", command=lambda: self.last and open_path(self.last.folder), state="disabled")
         self.btn_folder.pack(side="right")
         self.btn_img = ttk.Button(bar, text="Gelezen ring bekijken", command=lambda: self.last and open_path(self.last.folder / "ring-gelezen.png"), state="disabled")
@@ -121,6 +139,8 @@ class App:
         self.text.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
         self.check_naps2()
+        self.check_dump()
+        self.dump.trace_add("write", lambda *_: self.check_dump())
         root.after(100, self.poll)
 
     # ---------------------------------------------------------------- hulp
@@ -133,6 +153,35 @@ class App:
         if d:
             self.out_dir.set(d)
 
+    def pick_dump(self):
+        d = filedialog.askdirectory(initialdir=self.dump.get() or str(Path.home()),
+                                    title="Map met de Discogs-dump (cd_releases.jsonl of discogs_…_releases.xml.gz)")
+        if d:
+            self.dump.set(d)
+            self.remember()
+
+    def dump_state(self) -> str:
+        d = self.dump.get().strip()
+        if not d or not Path(d).is_dir():
+            return "geen-dump"
+        return discogs.index_status(Path(d))[0]
+
+    def check_dump(self) -> str:
+        st = self.dump_state()
+        info = discogs.index_status(Path(self.dump.get().strip()))[1] if st in ("ok", "verouderd") else None
+        self.dump_note.set({
+            "geen-dump": "Geen Discogs-dump in deze map: zoeken op Discogs kan niet.",
+            "geen": "Nog geen zoekindex. Klik 'Index maken' (eenmalig per dump, ± een uur).",
+            "verouderd": "De zoekindex hoort bij een oudere dump. Klik 'Index maken'.",
+            "ok": (f"Zoekindex klaar ({info.releases:_} cd-uitgaven, {info.built}). ".replace("_", ".") +
+                   "Na elke scan wordt automatisch gezocht." if info else ""),
+        }[st])
+        if not self.busy:
+            self.btn_index.config(state="disabled" if st == "geen-dump" else "normal")
+            self.btn_zoek.config(state="normal" if st == "ok" and self.last is not None else "disabled")
+            self.btn_zoek_txt.config(state="normal" if st == "ok" else "disabled")
+        return st
+
     def check_naps2(self) -> bool:
         exe = naps2.find_console(self.s.get("naps2", ""))
         if exe is None:
@@ -144,7 +193,7 @@ class App:
         return True
 
     def remember(self):
-        self.s.update(dpi=self.dpi.get(), out_dir=self.out_dir.get())
+        self.s.update(dpi=self.dpi.get(), out_dir=self.out_dir.get(), dump=self.dump.get())
         try:
             save_settings(self.s)
         except OSError:
@@ -157,6 +206,11 @@ class App:
         second = "disabled" if b or self.last is None else "normal"
         for w in (self.btn_scan2, self.btn_open2):
             w.config(state=second)
+        if b:
+            for w in (self.btn_index, self.btn_zoek, self.btn_zoek_txt):
+                w.config(state="disabled")
+        else:
+            self.check_dump()
 
     # ---------------------------------------------------------------- acties
     def _naps2_ready(self):
@@ -211,6 +265,38 @@ class App:
         self.remember()
         self.start(self._file_job, Path(f))
 
+    def do_index(self):
+        d = Path(self.dump.get().strip())
+        if not messagebox.askokcancel(
+                "Discogs-index maken",
+                f"De zoekindex wordt gemaakt in {d}.\n\nDat duurt ongeveer een uur en kost ± 1 GB "
+                "schijfruimte. Daarna is zoeken een kwestie van seconden. Doorgaan?"):
+            return
+        self.remember()
+        self.start(self._index_job, d)
+
+    def _index_job(self, d: Path):
+        info = discogs.build_index(d, self._progress)
+        self.q.put(("info", f"Discogs-index klaar: {info.releases:_} cd-uitgaven.".replace("_", ".")))
+
+    def do_zoek(self):
+        if self.last is not None:
+            self.start(self._zoek_job, self.last.txt, False)
+
+    def do_zoek_txt(self):
+        f = filedialog.askopenfilename(filetypes=[("binnenring.txt", "*.txt"), ("Alle bestanden", "*.*")])
+        if f:
+            self.start(self._zoek_job, Path(f), True)
+
+    def _zoek_job(self, txt: Path, alone: bool):
+        s, out = match.search_file(Path(self.dump.get().strip()), txt, self._progress)
+        self.q.put(("discogs", (s, out, alone)))
+
+    def _after_read(self, res):
+        """Na het lezen meteen op Discogs zoeken, als de index er is."""
+        if self.dump_state() == "ok" and res.lines:
+            self._zoek_job(res.txt, False)
+
     def start(self, fn, *args):
         self.set_busy(True)
         self.show("")
@@ -250,6 +336,7 @@ class App:
                                    progress=self._progress, reader=self._get_reader())
         tmp.unlink(missing_ok=True)
         self.q.put(("result", res))
+        self._after_read(res)
 
     def _file_job(self, path: Path, second=False):
         dpi = None
@@ -272,6 +359,7 @@ class App:
             res = pipeline.process(path, Path(self.out_dir.get()), dpi=dpi, name=self.name.get() or path.stem,
                                    progress=self._progress, reader=self._get_reader())
         self.q.put(("result", res))
+        self._after_read(res)
 
     def poll(self):
         try:
@@ -288,6 +376,19 @@ class App:
                     if len(val.scans) > 1:
                         self.status.set(f"Klaar (2 scans samengevoegd): {val.txt}")
                     self.btn_img.config(state="normal")
+                elif kind == "discogs":
+                    srch, out, alone = val
+                    rep = out.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+                    if alone:
+                        self.show(rep)
+                    else:
+                        self.text.insert("end", "\n" + rep)
+                        self.text.see("end")
+                    self.status.set(f"Discogs: {VERDICT.get(srch.verdict, srch.verdict)} ({out})")
+                    self.pb["value"] = 1.0
+                elif kind == "info":
+                    self.status.set(val)
+                    self.pb["value"] = 1.0
                 elif kind == "error":
                     self.status.set("Mislukt.")
                     messagebox.showerror("Mislukt", val)

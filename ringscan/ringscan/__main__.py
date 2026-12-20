@@ -4,6 +4,10 @@
     ringscan scan [--dpi 4800] [--naam X] [--map DIR]
     ringscan lees SCAN.png [SCAN2.png] [--dpi 4800] [--naam X] [--map DIR]
     (met twee bestanden: twee scans van dezelfde cd, samen gelezen)
+    ringscan index [--dump D:\\discogs]       zoekindex op de Discogs-dump maken (eenmalig per dump)
+    ringscan zoek PAD... [--dump D:\\discogs] binnenring.txt (of een map met scans) zoeken op Discogs;
+                                            schrijft discogs.txt naast elke binnenring.txt
+    ringscan zoek --tekst "REGEL / REGEL"   losse ringtekst zoeken
 """
 
 from __future__ import annotations
@@ -29,11 +33,19 @@ def cli(argv: list[str]) -> int:
             s.add_argument("--naps2", default="")
             s.add_argument("--profiel", default=naps2.PROFILE)
             s.add_argument("--tweede", action="store_true", help="daarna een tweede scan van dezelfde cd")
+    s = sub.add_parser("index")
+    s.add_argument("--dump", type=Path, default=DEFAULT_DUMP)
+    s = sub.add_parser("zoek")
+    s.add_argument("pad", type=Path, nargs="*")
+    s.add_argument("--tekst", default="")
+    s.add_argument("--dump", type=Path, default=DEFAULT_DUMP)
     a = p.parse_args(argv)
 
     def prog(msg, frac):
         print(f"[{frac * 100:3.0f}%] {msg}", file=sys.stderr)
 
+    if a.cmd in ("index", "zoek"):
+        return discogs_cli(a, prog)
     if a.cmd == "scan":
         exe = naps2.find_console(a.naps2)
         if exe is None:
@@ -66,6 +78,38 @@ def cli(argv: list[str]) -> int:
             res = pipeline.add_scan(res, a.bestand[1], dpi=a.dpi, progress=prog)
     sys.stdout.write(res.text.replace("\r\n", "\n"))
     print(f"\nOpgeslagen: {res.txt}", file=sys.stderr)
+    return 0
+
+
+DEFAULT_DUMP = Path("D:/discogs")
+
+
+def discogs_cli(a, prog) -> int:
+    from . import discogs, match
+
+    if a.cmd == "index":
+        info = discogs.build_index(a.dump, prog)
+        print(f"Index klaar: {info.releases} cd-uitgaven, {info.keys} sleutels.", file=sys.stderr)
+        return 0
+    idx = discogs.Index(a.dump)
+    try:
+        if a.tekst:
+            s = match.search(idx, match.parse_ring(a.tekst))
+            sys.stdout.write(match.report(s, source="(tekst)").replace("\r\n", "\n"))
+            return 0
+        files: list[Path] = []
+        for p in a.pad:
+            files += sorted(p.rglob("binnenring.txt")) if p.is_dir() else [p]
+        if not files:
+            print("Geen binnenring.txt gevonden.", file=sys.stderr)
+            return 2
+        for f in files:
+            s, out = match.search_file(a.dump, f, idx=idx)
+            print(f"{f}: {s.verdict} -> {out}", file=sys.stderr)
+            if len(files) == 1:
+                sys.stdout.write(out.read_text(encoding="utf-8-sig").replace("\r\n", "\n"))
+    finally:
+        idx.close()
     return 0
 
 
