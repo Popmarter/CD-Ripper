@@ -101,7 +101,7 @@ class App:
 
         bar = ttk.Frame(root, padding=(10, 10, 10, 0))
         bar.pack(fill="x")
-        self.btn_scan = ttk.Button(bar, text="Scan binnenring", command=self.do_scan)
+        self.btn_scan = ttk.Button(bar, text="Scan binnenring", command=self.do_scan, style="Accent.TButton")
         self.btn_scan.pack(side="left")
         self.btn_scan2 = ttk.Button(bar, text="Tweede scan (zelfde cd)", command=self.do_scan2, state="disabled")
         self.btn_scan2.pack(side="left", padx=6)
@@ -242,7 +242,7 @@ class App:
         bb = ttk.Frame(f)
         bb.grid(row=8, column=0, columnspan=2, sticky="e", pady=(16, 0))
         ttk.Button(bb, text="Annuleren", command=w.destroy).pack(side="right")
-        ttk.Button(bb, text="OK", command=ok).pack(side="right", padx=6)
+        ttk.Button(bb, text="OK", command=ok, style="Accent.TButton").pack(side="right", padx=6)
         return w
 
     # ---------------------------------------------------------------- hulp
@@ -427,9 +427,14 @@ class App:
 
 def main():
     root = tk.Tk()
+    # Windows 11-uiterlijk (Fluent): het Sun Valley-thema; zonder dat pakket het gewone thema.
     try:
-        ttk.Style().theme_use("vista")
-    except tk.TclError:
-        pass
+        import sv_ttk
+        sv_ttk.set_theme("light")
+    except Exception:  # noqa: BLE001
+        try:
+            ttk.Style().theme_use("vista")
+        except tk.TclError:
+            pass
     App(root)
     root.mainloop()

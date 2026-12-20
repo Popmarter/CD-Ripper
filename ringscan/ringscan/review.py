@@ -240,7 +240,7 @@ class Review(tk.Toplevel):
         for col, txt in ((GREEN, "zeker"), (ORANGE, "twijfel"), (WHITE, "zelf toegevoegd")):
             tk.Label(leg, text="  ", background=col, relief="solid", borderwidth=1).pack(side="left")
             ttk.Label(leg, text=txt).pack(side="left", padx=(3, 10))
-        ttk.Button(head, text="Opslaan", command=self.do_save).pack(side="right")
+        ttk.Button(head, text="Opslaan", command=self.do_save, style="Accent.TButton").pack(side="right")
         ttk.Button(head, text="Veld toevoegen", command=self.add_field).pack(side="right", padx=6)
         self.status = tk.StringVar()
         ttk.Label(bottom, textvariable=self.status, foreground="#060").pack(anchor="w", pady=(2, 4))
