@@ -251,3 +251,47 @@ def annotate(scan: Scan, cx: float, cy: float, readings, size_px: int = 1600) ->
         tx, ty = c + (rad + 18) * math.sin(mid), c - (rad + 18) * math.cos(mid)
         cv2.putText(img, str(i + 1), (int(tx) - 10, int(ty) + 10), cv2.FONT_HERSHEY_SIMPLEX, 1.0, col, 2, cv2.LINE_AA)
     return img
+
+
+def thumbnail(scan: Scan, cx: float, cy: float, out_ppm: float = 30.0) -> tuple[Scan, float, float]:
+    """Een kleine kopie van het midden (±27 mm) op `out_ppm` px/mm, om te bewaren voor de
+    vergelijking met een tweede scan en voor de plaatjes; de volle scan kan dan weg."""
+    half = RING_MAX + 2.5
+    n = int(round(2 * half * out_ppm))
+    k = out_ppm / scan.ppm
+    M = np.float32([[k, 0, -(cx - half * scan.ppm) * k], [0, k, -(cy - half * scan.ppm) * k]])
+    src = scan.gray
+    if k < 0.7:
+        src = cv2.GaussianBlur(src, (0, 0), 0.4 / k)
+    g = cv2.warpAffine(src, M, (n, n), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return Scan(g, out_ppm * 25.4), n / 2, n / 2
+
+
+def rotation_between(a: tuple[Scan, float, float], b: tuple[Scan, float, float]) -> tuple[float, float]:
+    """Hoeveel graden de cd op scan b verdraaid ligt ten opzichte van scan a. Geeft (hoek, maat
+    van zekerheid): een hoek h betekent dat iets op hoek x in scan b op hoek x + h in scan a ligt.
+    Gemeten door de ontrolde ringen (alleen de randen, dus los van de belichting) langs de ronde
+    tegen elkaar te schuiven."""
+    W = 1440  # 0,25° per kolom
+
+    def prof(t):
+        s, cx, cy = t
+        r_ref = W / (2 * math.pi * 8.0)
+        u = unwrap(s, cx, cy, RING_MIN, RING_MAX, 8.0, 0.0, 360.0, r_ref=r_ref)
+        u = cv2.GaussianBlur(u, (0, 0), 1.0)
+        e = np.abs(np.diff(u, axis=1, append=u[:, :1])) + np.abs(np.diff(u, axis=0, append=u[-1:, :]))
+        e = e - e.mean(axis=1, keepdims=True)
+        e /= e.std(axis=1, keepdims=True) + 1e-6
+        return e
+
+    pa, pb = prof(a), prof(b)
+    corr = np.fft.ifft(np.fft.fft(pa, axis=1) * np.conj(np.fft.fft(pb, axis=1)), axis=1).real.sum(axis=0)
+    i = int(np.argmax(corr))
+    # Fijner dan één kolom met een parabool door de top.
+    y0, y1, y2 = corr[i - 1], corr[i], corr[(i + 1) % W]
+    den = y0 - 2 * y1 + y2
+    frac = 0.5 * (y0 - y2) / den if den else 0.0
+    shift = ((i + frac) / W * 360.0) % 360.0
+    others = np.delete(corr, [(i + d) % W for d in range(-20, 21)])
+    quality = float((y1 - np.median(others)) / (others.std() + 1e-6))
+    return shift, quality

@@ -48,7 +48,7 @@ def test_reads_all_orientations_and_writes_txt(tmp_path):
     ]
     a = make_scan(texts, dpi=1200)
     res = pipeline.process(_save(tmp_path, a, 1200, "in.png"), tmp_path / "uit", name="test")
-    got = {r.text for r in res.readings}
+    got = {r.text for r in res.lines}
     assert {"CDEPC 463390 2 B9", "01 SONOPRESS", "IFPI 9452"} <= got
     txt = res.txt.read_text(encoding="utf-8-sig")
     assert "CDEPC 463390 2 B9" in txt
@@ -100,3 +100,43 @@ def test_spaces_from_gaps():
     cols = [1, 3, 5, 6, 8, 10, 11, 13, 15, 16, 24, 26, 27, 29, 31, 32, 34, 35, 37]
     info = SimpleNamespace(words=[w], word_cols=[cols])
     assert ocr.gap_spaces(info) == "DTM-1240-2 063005-10"
+
+
+def _fake(n, readings):
+    from ringscan.pipeline import Analysis
+
+    return Analysis(n, Path(f"s{n}.png"), "", 2400, (0, 0), None, readings, [])
+
+
+def _rd(text, score, a0, span=30, r=20.0):
+    from ringscan.ocr import Reading
+
+    return Reading(text, score, r, a0, (a0 + span) % 360, "rechtop", "licht op donker", 1.0)
+
+
+def test_combine_two_scans():
+    from ringscan import pipeline
+
+    # Scan 2 ligt 90° met de klok mee gedraaid: alles staat daar 90° verder.
+    s1 = _fake(1, [_rd("CDEPC-463390 12 B9", 0.99, 10), _rd("IFPI L04I", 0.62, 200, 10),
+                   _rd("MASTERED BY DADC", 0.95, 100)])
+    s2 = _fake(2, [_rd("CDEPC-463390", 0.97, 100, 18), _rd("12 B9", 0.95, 120, 10),
+                   _rd("IFPI L041", 0.96, 290, 10), _rd("IFPI 9452", 0.9, 320, 10, r=12.0)])
+    lines = {ln.text: ln for ln in pipeline.combine(s1, s2, -90.0)}
+    assert lines["CDEPC-463390 12 B9"].status == "bevestigd"
+    assert lines["CDEPC-463390 12 B9"].score > 0.99
+    assert lines["IFPI L041"].status == "verbeterd door scan 2"
+    assert lines["MASTERED BY DADC"].status == "alleen op scan 1"
+    assert lines["IFPI 9452"].status == "alleen op scan 2"
+
+
+def test_rotation_between_scans_of_a_real_like_disc():
+    from dataclasses import replace
+
+    t2 = [replace(t, start_deg=(t.start_deg + 37) % 360) for t in DEFAULT_TEXTS]
+    a = ring.Scan(make_scan(DEFAULT_TEXTS, dpi=600, seed=1).astype(np.float32), 600)
+    b = ring.Scan(make_scan(t2, dpi=600, seed=2, center_off_mm=(-0.5, 0.9)).astype(np.float32), 600)
+    ta = ring.thumbnail(a, *ring.find_center(a))
+    tb = ring.thumbnail(b, *ring.find_center(b))
+    shift, _ = ring.rotation_between(ta, tb)
+    assert abs(((shift + 37 + 180) % 360) - 180) < 1.0

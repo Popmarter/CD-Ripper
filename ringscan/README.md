@@ -21,7 +21,7 @@ Los van de grote CD-Ripper-app in deze repo: geen rippen, geen Discogs, geen ana
 1. Leg de cd met de **speelkant naar beneden** in de **hoek van de glasplaat waar het scangebied
    begint** (bij de meeste scanners het merkteken), tegen beide randen. Deksel dicht.
 2. Start `CD-binnenring.exe`, vul eventueel een naam in (wordt de mapnaam), kies de resolutie
-   (2400 dpi is een goede standaard) en klik **Scan binnenring**.
+   (standaard 4800 dpi: langzamer, maar de fijnste gravures komen het best uit) en klik **Scan binnenring**.
 3. Na de scan (een paar minuten op hoge resolutie) en het lezen (± een halve minuut) staat in de
    gekozen map een map met:
    - `binnenring.txt` – de gelezen tekst, van buiten naar binnen, met per regel straal, hoek,
@@ -31,6 +31,24 @@ Los van de grote CD-Ripper-app in deze repo: geen rippen, geen Discogs, geen ana
    - `scan.png` – de originele scan (verliesvrij).
 
 Een bestaande scan (PNG/TIFF, met dpi in het bestand) kan ook: **Bestaande scan lezen…**.
+
+### Tweede scan voor meer zekerheid
+
+Na de eerste scan kun je **Tweede scan (zelfde cd)** kiezen (of **Tweede bestaande scan…**).
+Draai de cd een kwartslag, met dezelfde kant naar beneden, en leg hem weer in de hoek: het licht
+valt dan anders op de gravures. De app
+
+- bepaalt hoeveel graden de cd verdraaid ligt (door de ontrolde ringen tegen elkaar te schuiven);
+- legt per regel de lezingen van beide scans naast elkaar, ook als de ene scan een regel in stukken
+  las en de andere in één keer;
+- schrijft per regel in `binnenring.txt` of hij **bevestigd** is (beide scans gelijk, zekerheid
+  omhoog), **verbeterd door scan N** (op de ene scan duidelijk, op de andere niet),
+  **verschilt** (beide zeker maar ongelijk: altijd bij "Onzeker", met beide lezingen) of
+  **alleen op scan N** staat.
+
+Scan 2 komt in dezelfde map (`scan-2.png`, `ring-ontrold-2.png`, `ring-gelezen-2.png`);
+`ring-gelezen.png` en `binnenring.txt` laten daarna het samengevoegde resultaat zien.
+Zonder tweede scan blijft alles bij die ene scan.
 
 ## Hoe het werkt
 
@@ -52,8 +70,8 @@ Een bestaande scan (PNG/TIFF, met dpi in het bestand) kan ook: **Bestaande scan 
 ```
 pip install -r requirements.txt
 python -m ringscan                      # venster
-python -m ringscan lees scan.png --dpi 2400 --naam "Album"
-python -m ringscan scan --dpi 2400 --naam "Album"
+python -m ringscan lees scan.png [scan2.png] --dpi 4800 --naam "Album"
+python -m ringscan scan --dpi 4800 --naam "Album" [--tweede]
 python -m pytest tests                  # met nagebootste scans (tests/synth.py)
 ```
 

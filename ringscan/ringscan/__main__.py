@@ -1,8 +1,9 @@
 """Starten: zonder argumenten het venster; met argumenten vanaf de opdrachtregel.
 
     ringscan                         venster
-    ringscan scan [--dpi 2400] [--naam X] [--map DIR]
-    ringscan lees SCAN.png [--dpi 2400] [--naam X] [--map DIR]
+    ringscan scan [--dpi 4800] [--naam X] [--map DIR]
+    ringscan lees SCAN.png [SCAN2.png] [--dpi 4800] [--naam X] [--map DIR]
+    (met twee bestanden: twee scans van dezelfde cd, samen gelezen)
 """
 
 from __future__ import annotations
@@ -20,13 +21,14 @@ def cli(argv: list[str]) -> int:
     for name in ("scan", "lees"):
         s = sub.add_parser(name)
         if name == "lees":
-            s.add_argument("bestand", type=Path)
+            s.add_argument("bestand", type=Path, nargs="+")
         s.add_argument("--dpi", type=float, default=None)
         s.add_argument("--naam", default="")
         s.add_argument("--map", type=Path, default=Path.home() / "Documents" / "CD-binnenring")
         if name == "scan":
             s.add_argument("--naps2", default="")
             s.add_argument("--profiel", default=naps2.PROFILE)
+            s.add_argument("--tweede", action="store_true", help="daarna een tweede scan van dezelfde cd")
     a = p.parse_args(argv)
 
     def prog(msg, frac):
@@ -41,15 +43,27 @@ def cli(argv: list[str]) -> int:
         print(pc.note, file=sys.stderr)
         if pc.max_quality is False:
             return 2
-        dpi = int(a.dpi or 2400)
+        dpi = int(a.dpi or 4800)
         tmp = a.map / "_scan.png"
         prog(f"Scannen op {dpi} dpi", 0)
         naps2.scan(exe, tmp, dpi, profile=a.profiel)
+        src = f"NAPS2, profiel '{a.profiel}', gevraagd {dpi} dpi"
         res = pipeline.process(tmp, a.map, dpi=pipeline.dpi_from_size(tmp, naps2.SCAN_MM), name=a.naam,
-                               source=f"NAPS2, profiel '{a.profiel}', gevraagd {dpi} dpi", progress=prog)
+                               source=src, progress=prog)
+        if a.tweede:
+            input("Draai de cd een kwartslag (zelfde kant naar beneden), leg hem in de hoek en druk op Enter… ")
+            naps2.scan(exe, tmp, dpi, profile=a.profiel)
+            res = pipeline.add_scan(res, tmp, dpi=pipeline.dpi_from_size(tmp, naps2.SCAN_MM), source=src,
+                                    progress=prog)
         tmp.unlink(missing_ok=True)
     else:
-        res = pipeline.process(a.bestand, a.map, dpi=a.dpi, name=a.naam or a.bestand.stem, progress=prog)
+        if len(a.bestand) > 2:
+            print("Hooguit twee scans tegelijk.", file=sys.stderr)
+            return 2
+        first = a.bestand[0]
+        res = pipeline.process(first, a.map, dpi=a.dpi, name=a.naam or first.stem, progress=prog)
+        if len(a.bestand) == 2:
+            res = pipeline.add_scan(res, a.bestand[1], dpi=a.dpi, progress=prog)
     sys.stdout.write(res.text.replace("\r\n", "\n"))
     print(f"\nOpgeslagen: {res.txt}", file=sys.stderr)
     return 0

@@ -24,12 +24,16 @@ def _settings_file() -> Path:
 
 
 def load_settings() -> dict:
-    s = {"dpi": "2400", "out_dir": str(Path.home() / "Documents" / "CD-binnenring"),
+    s = {"dpi": "4800", "out_dir": str(Path.home() / "Documents" / "CD-binnenring"),
          "naps2": "", "profile": naps2.PROFILE}
     try:
         s.update(json.loads(_settings_file().read_text(encoding="utf-8")))
     except (OSError, ValueError):
         pass
+    # Vanaf 0.1.4 is 4800 dpi de standaard (perfectie gaat voor snelheid); een oude, bewaarde
+    # standaard van 2400 gaat één keer mee omhoog.
+    if not s.get("dpi_4800"):
+        s["dpi"], s["dpi_4800"] = "4800", True
     return s
 
 
@@ -69,7 +73,7 @@ class App:
         self.reader = None
         self.last = None
         root.title(f"CD-binnenring lezen {__version__}")
-        root.geometry("820x640")
+        root.geometry("980x660")
         root.minsize(640, 480)
 
         top = ttk.Frame(root, padding=10)
@@ -96,6 +100,11 @@ class App:
         self.btn_scan.pack(side="left")
         self.btn_open = ttk.Button(bar, text="Bestaande scan lezen…", command=self.do_open)
         self.btn_open.pack(side="left", padx=6)
+        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
+        self.btn_scan2 = ttk.Button(bar, text="Tweede scan (zelfde cd)", command=self.do_scan2, state="disabled")
+        self.btn_scan2.pack(side="left")
+        self.btn_open2 = ttk.Button(bar, text="Tweede bestaande scan…", command=self.do_open2, state="disabled")
+        self.btn_open2.pack(side="left", padx=6)
         self.btn_folder = ttk.Button(bar, text="Map openen", command=lambda: self.last and open_path(self.last.folder), state="disabled")
         self.btn_folder.pack(side="right")
         self.btn_img = ttk.Button(bar, text="Gelezen ring bekijken", command=lambda: self.last and open_path(self.last.folder / "ring-gelezen.png"), state="disabled")
@@ -145,9 +154,13 @@ class App:
         self.busy = b
         for w in (self.btn_scan, self.btn_open):
             w.config(state="disabled" if b else "normal")
+        second = "disabled" if b or self.last is None else "normal"
+        for w in (self.btn_scan2, self.btn_open2):
+            w.config(state=second)
 
     # ---------------------------------------------------------------- acties
-    def do_scan(self):
+    def _naps2_ready(self):
+        """(exe, profiel) als scannen kan, anders None (en de gebruiker weet waarom)."""
         exe = naps2.find_console(self.s.get("naps2", ""))
         if exe is None:
             if messagebox.askyesno("NAPS2 niet gevonden",
@@ -157,15 +170,39 @@ class App:
                     self.s["naps2"] = f
                     self.remember()
                     self.check_naps2()
-            return
+            return None
         prof = self.s.get("profile", naps2.PROFILE)
         pc = naps2.check_profile(prof)
         if not pc.found or pc.max_quality is False:
             messagebox.showwarning("NAPS2-profiel", pc.note + "\n\n" + PROFILE_HELP)
+            return None
+        return exe, prof
+
+    def do_scan2(self):
+        ready = self._naps2_ready()
+        if not ready or self.last is None:
+            return
+        if not messagebox.askokcancel(
+                "Tweede scan",
+                "Draai de cd een kwartslag, met dezelfde kant naar beneden, en leg hem weer in de hoek "
+                "van de glasplaat. Zo valt het licht anders op de gravures.\n\nKlaar om te scannen?"):
             return
         self.remember()
-        dpi = int(self.dpi.get())
-        self.start(self._scan_job, exe, prof, dpi)
+        self.start(self._scan_job, *ready, int(self.dpi.get()), True)
+
+    def do_open2(self):
+        if self.last is None:
+            return
+        f = filedialog.askopenfilename(filetypes=[("Scans", "*.png *.tif *.tiff *.bmp *.jpg *.jpeg"), ("Alle bestanden", "*.*")])
+        if f:
+            self.start(self._file_job, Path(f), True)
+
+    def do_scan(self):
+        ready = self._naps2_ready()
+        if not ready:
+            return
+        self.remember()
+        self.start(self._scan_job, *ready, int(self.dpi.get()))
 
     def do_open(self):
         f = filedialog.askopenfilename(filetypes=[("Scans", "*.png *.tif *.tiff *.bmp *.jpg *.jpeg"), ("Alle bestanden", "*.*")])
@@ -197,19 +234,24 @@ class App:
             self.reader = Reader()
         return self.reader
 
-    def _scan_job(self, exe, prof, dpi):
+    def _scan_job(self, exe, prof, dpi, second=False):
         out_dir = Path(self.out_dir.get())
         tmp = out_dir / "_scan.png"
-        self._progress(f"Scannen op {dpi} dpi (dit kan een paar minuten duren)…", 0.0)
+        n = 2 if second else 1
+        self._progress(f"Scan {n}: scannen op {dpi} dpi (dit kan een paar minuten duren)…", 0.0)
         naps2.scan(exe, tmp, dpi, profile=prof)
         real = pipeline.dpi_from_size(tmp, naps2.SCAN_MM)
         src = f"NAPS2, profiel '{prof}', gevraagd {dpi} dpi"
-        res = pipeline.process(tmp, out_dir, dpi=real, name=self.name.get(), source=src,
-                               progress=self._progress, reader=self._get_reader())
+        if second:
+            res = pipeline.add_scan(self.last, tmp, dpi=real, source=src,
+                                    progress=self._progress, reader=self._get_reader())
+        else:
+            res = pipeline.process(tmp, out_dir, dpi=real, name=self.name.get(), source=src,
+                                   progress=self._progress, reader=self._get_reader())
         tmp.unlink(missing_ok=True)
         self.q.put(("result", res))
 
-    def _file_job(self, path: Path):
+    def _file_job(self, path: Path, second=False):
         dpi = None
         try:
             from PIL import Image
@@ -224,8 +266,11 @@ class App:
             dpi = ans.get()
             if not dpi:
                 raise RuntimeError("Geen resolutie opgegeven.")
-        res = pipeline.process(path, Path(self.out_dir.get()), dpi=dpi, name=self.name.get() or path.stem,
-                               progress=self._progress, reader=self._get_reader())
+        if second:
+            res = pipeline.add_scan(self.last, path, dpi=dpi, progress=self._progress, reader=self._get_reader())
+        else:
+            res = pipeline.process(path, Path(self.out_dir.get()), dpi=dpi, name=self.name.get() or path.stem,
+                                   progress=self._progress, reader=self._get_reader())
         self.q.put(("result", res))
 
     def poll(self):
@@ -240,6 +285,8 @@ class App:
                     self.show(val.text.replace("\r\n", "\n"))
                     self.status.set(f"Klaar: {val.txt}")
                     self.btn_folder.config(state="normal")
+                    if len(val.scans) > 1:
+                        self.status.set(f"Klaar (2 scans samengevoegd): {val.txt}")
                     self.btn_img.config(state="normal")
                 elif kind == "error":
                     self.status.set("Mislukt.")
@@ -247,7 +294,7 @@ class App:
                 elif kind == "ask_dpi":
                     from tkinter import simpledialog
                     v = simpledialog.askinteger("Resolutie", "Met hoeveel dpi is deze scan gemaakt?",
-                                                initialvalue=2400, minvalue=300, maxvalue=12800)
+                                                initialvalue=4800, minvalue=300, maxvalue=12800)
                     val.put(v)
                 elif kind == "done":
                     self.set_busy(False)
