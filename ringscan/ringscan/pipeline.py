@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import datetime as _dt
+import os
+import time
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,7 +24,7 @@ SURE = 0.80  # vanaf deze zekerheid telt een lezing als zeker
 class Analysis:
     """Wat er van één scan gelezen is, plus een kleine kopie van het midden (voor de plaatjes
     en om een tweede scan ertegen uit te lijnen)."""
-    n: int
+    n: int  # 1 = eerste scan, 2 = tweede scan van dezelfde cd
     image: Path
     source: str
     dpi: float
@@ -29,6 +32,8 @@ class Analysis:
     thumb: tuple[ring.Scan, float, float]
     readings: list[Reading]
     warnings: list[str]
+    num: int = 1  # doorlopend nummer van de scan in de map (scan-<num>.png)
+    seconds: float = 0.0  # hoe lang het lezen duurde
 
 
 @dataclass
@@ -56,6 +61,7 @@ class Result:
     warnings: list[str]
     scans: list[Analysis]
     rotation: float | None = None
+    image: Path | None = None  # ring-gelezen-<nummer>.png
 
 
 def dpi_from_size(path: Path, size_mm: float) -> float | None:
@@ -72,14 +78,28 @@ def make_folder(out_dir: Path, name: str) -> Path:
     return folder
 
 
-def _suffix(n: int) -> str:
-    return "" if n == 1 else f"-{n}"
+_NUM = re.compile(r"^scan(?:-(\d+))?\.[A-Za-z0-9]+$")
+
+
+def next_number(folder: Path) -> int:
+    """Het volgende vrije scannummer in de map: scans worden nooit overschreven, de nummering
+    loopt door (scan-1, scan-2, …; een oud 'scan.png' telt als 1)."""
+    used = [0]
+    for f in folder.iterdir() if folder.is_dir() else []:
+        m = _NUM.match(f.name)
+        if m:
+            used.append(int(m.group(1) or 1))
+    return max(used) + 1
 
 
 def analyse(image: Path, folder: Path, n: int = 1, *, dpi: float | None = None, source: str = "",
-            copy_scan: bool = True, progress=None, reader: Reader | None = None) -> Analysis:
-    """Leest één scan en bewaart scan[-n], ring-ontrold[-n].png en ring-gelezen[-n].png."""
+            copy_scan: bool = True, move_scan: bool = False, progress=None,
+            reader: Reader | None = None) -> Analysis:
+    """Leest één scan en bewaart scan-<nr>, ring-ontrold-<nr>.png en ring-gelezen-<nr>.png, met
+    het eerstvolgende vrije nummer in de map."""
     progress = progress or (lambda msg, frac: None)
+    num = next_number(folder)
+    t0 = time.monotonic()
     warnings: list[str] = []
     progress(f"Scan {n}: laden en het midden van de cd zoeken", 0.0)
     scan, (ox, oy) = ring.load_hub(image, dpi)
@@ -99,8 +119,12 @@ def analyse(image: Path, folder: Path, n: int = 1, *, dpi: float | None = None, 
 
     shown = image
     if copy_scan:
-        shown = folder / (f"scan{_suffix(n)}" + image.suffix.lower())
-        if image.resolve() != shown.resolve():
+        shown = folder / (f"scan-{num}" + image.suffix.lower())
+        if move_scan and image.resolve() != shown.resolve():
+            # Verplaatsen in plaats van kopiëren: een scan van 4800 dpi opnieuw wegschrijven
+            # kost seconden. De resolutie staat in binnenring-<nr>.txt.
+            os.replace(image, shown)
+        elif image.resolve() != shown.resolve():
             with Image.open(image) as im:
                 has_dpi = bool(im.info.get("dpi"))
                 if not has_dpi and shown.suffix in (".png", ".tif", ".tiff"):
@@ -110,14 +134,15 @@ def analyse(image: Path, folder: Path, n: int = 1, *, dpi: float | None = None, 
                 shutil.copy2(image, shown)
 
     progress(f"Scan {n}: ring ontrollen", 0.05)
-    cv2.imwrite(str(folder / f"ring-ontrold{_suffix(n)}.png"), ring.overview(scan, cx, cy))
+    cv2.imwrite(str(folder / f"ring-ontrold-{num}.png"), ring.overview(scan, cx, cy))
 
     reader = reader or Reader()
     reader.progress = lambda msg, frac: progress(f"Scan {n}: {msg[0].lower()}{msg[1:]}", 0.08 + 0.9 * frac)
     readings = reader.read_ring(scan, cx, cy, min_score=0.5)
     thumb = ring.thumbnail(scan, cx, cy)
-    cv2.imwrite(str(folder / f"ring-gelezen{_suffix(n)}.png"), ring.annotate(*thumb, readings))
-    return Analysis(n, shown, source, scan.dpi, (ox + cx, oy + cy), thumb, readings, warnings)
+    cv2.imwrite(str(folder / f"ring-gelezen-{num}.png"), ring.annotate(*thumb, readings))
+    return Analysis(n, shown, source, scan.dpi, (ox + cx, oy + cy), thumb, readings, warnings, num,
+                    time.monotonic() - t0)
 
 
 def _as_line(r: Reading, n: int, shift: float = 0.0, status: str = "") -> Line:
@@ -234,7 +259,8 @@ def combine(first: Analysis, second: Analysis, shift: float) -> list[Line]:
 
 
 def finish(folder: Path, scans: list[Analysis], progress=None) -> Result:
-    """Voegt de scans samen (één of twee) en schrijft binnenring.txt."""
+    """Voegt de scans samen (één of twee) en schrijft binnenring-<nr>.txt (bij twee scans
+    binnenring-<nr1>+<nr2>.txt, met ring-gelezen-<nr1>+<nr2>.png)."""
     progress = progress or (lambda msg, frac: None)
     warnings = [w for a in scans for w in a.warnings]
     shift = None
@@ -248,32 +274,39 @@ def finish(folder: Path, scans: list[Analysis], progress=None) -> Result:
         if quality < 3.5 and not matched:
             warnings.append("Scan 1 en 2 lijken niet op elkaar en hebben geen regel gemeen. Is het wel "
                             "dezelfde cd, met dezelfde kant naar beneden?")
-        cv2.imwrite(str(folder / "ring-gelezen.png"), ring.annotate(*scans[0].thumb, lines))
-    text = report(lines, scans=scans, shift=shift, when=_dt.datetime.now(), warnings=warnings)
-    txt = folder / "binnenring.txt"
+    tag = "+".join(str(a.num) for a in scans)
+    img = folder / f"ring-gelezen-{tag}.png"
+    if len(scans) > 1:
+        cv2.imwrite(str(img), ring.annotate(*scans[0].thumb, lines))
+    text = report(lines, scans=scans, shift=shift, when=_dt.datetime.now(), warnings=warnings,
+                  image_name=img.name)
+    txt = folder / f"binnenring-{tag}.txt"
     txt.write_text(text, encoding="utf-8-sig")  # met BOM: Kladblok toont é en – goed
     progress("Klaar", 1.0)
-    return Result(folder, txt, lines, text, warnings, scans, shift)
+    return Result(folder, txt, lines, text, warnings, scans, shift, img)
 
 
 def process(image: Path, out_dir: Path, *, dpi: float | None = None, name: str = "",
-            source: str = "", copy_scan: bool = True, progress=None, reader: Reader | None = None) -> Result:
+            source: str = "", copy_scan: bool = True, move_scan: bool = False, progress=None,
+            reader: Reader | None = None) -> Result:
     """Eén scan van begin tot eind (map maken, lezen, binnenring.txt)."""
     folder = make_folder(out_dir, name)
-    a = analyse(image, folder, 1, dpi=dpi, source=source, copy_scan=copy_scan, progress=progress, reader=reader)
+    a = analyse(image, folder, 1, dpi=dpi, source=source, copy_scan=copy_scan, move_scan=move_scan,
+                progress=progress, reader=reader)
     return finish(folder, [a], progress)
 
 
 def add_scan(first: Result, image: Path, *, dpi: float | None = None, source: str = "",
-             progress=None, reader: Reader | None = None) -> Result:
+             move_scan: bool = False, progress=None, reader: Reader | None = None) -> Result:
     """Een tweede scan van dezelfde cd erbij: lezen, uitlijnen op scan 1, samenvoegen en
     binnenring.txt opnieuw schrijven (in dezelfde map)."""
-    a = analyse(image, first.folder, 2, dpi=dpi, source=source, progress=progress, reader=reader)
+    a = analyse(image, first.folder, 2, dpi=dpi, source=source, move_scan=move_scan, progress=progress,
+                reader=reader)
     return finish(first.folder, [first.scans[0], a], progress)
 
 
 def report(lines: list[Line], *, scans: list[Analysis], shift: float | None, when: _dt.datetime,
-           warnings: list[str]) -> str:
+           warnings: list[str], image_name: str = "ring-gelezen.png") -> str:
     sure = [r for r in lines if r.score >= SURE]
     unsure = [r for r in lines if r.score < SURE]
     two = len(scans) > 1
@@ -284,7 +317,7 @@ def report(lines: list[Line], *, scans: list[Analysis], shift: float | None, whe
     for a in scans:
         lab = f"Scan {a.n}:" if two else "Scan:  "
         L.append(f"{lab} {a.image.name} ({a.dpi:.0f} dpi{', ' + a.source if a.source else ''}), "
-                 f"midden x {a.center[0]:.0f}, y {a.center[1]:.0f} px")
+                 f"midden x {a.center[0]:.0f}, y {a.center[1]:.0f} px, lezen {a.seconds:.0f} s")
     if two and shift is not None:
         d = ((shift + 180) % 360) - 180
         L.append(f"De cd lag op scan 2 {abs(d):.1f}° {'tegen de klok in' if d > 0 else 'met de klok mee'} "
@@ -292,7 +325,7 @@ def report(lines: list[Line], *, scans: list[Analysis], shift: float | None, whe
     L.append("")
     if not lines:
         L.append("Er is geen tekst gevonden op de binnenring.")
-        L.append("Kijk in ring-ontrold.png of de tekst zichtbaar is.")
+        L.append(f"Kijk in ring-ontrold-{scans[0].num}.png of de tekst zichtbaar is.")
     else:
         L.append("Tekst op de ring (van buiten naar binnen):")
         L.append("")
@@ -305,7 +338,7 @@ def report(lines: list[Line], *, scans: list[Analysis], shift: float | None, whe
             for r in unsure:
                 L.append(f"  {r.text}" + (f"   [{r.status}]" if two and r.status else ""))
         L.append("")
-        L.append("Details (nummer = nummer in ring-gelezen.png; hoek met de klok mee vanaf 12 uur):")
+        L.append(f"Details (nummer = nummer in {image_name}; hoek met de klok mee vanaf 12 uur):")
         L.append("")
         for i, r in enumerate(lines, 1):
             L.append(f"  {i}. {r.text}")

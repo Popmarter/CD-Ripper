@@ -137,6 +137,23 @@ class Reader:
                                 continue
                             if best is None or rank(text, score) > rank(best[0], best[1]):
                                 best = (text, score, oname, pname)
+                    # Zwakke tekens naast de gevonden regel (de dot-matrix 'IFPI' voor '0404')
+                    # vallen soms buiten het kader: de regel nog eens lezen met 3 letterhoogtes
+                    # extra aan beide kanten, in dezelfde stand. Langer en met de oude lezing
+                    # erin, en niet veel minder zeker: dan geldt de langere.
+                    ex0, ex1 = bx0, bx1
+                    if best is not None:
+                        ext = 3 * bh
+                        gx0, gx1 = max(0, x0 + bx0 - ext), min(W, x0 + bx1 + ext)
+                        wide = band[by0:by1, gx0:gx1]
+                        f = ORIENTATIONS[best[2]]
+                        c = wide if best[3] == "licht op donker" else 255 - wide
+                        t2, s2 = self.recognize(np.ascontiguousarray(f(c)))
+                        t2 = clean(t2)
+                        n1, n2 = best[0].replace(" ", ""), t2.replace(" ", "")
+                        if len(n2) > len(n1) and n1 in n2 and s2 >= max(0.7, best[1] - 0.15):
+                            best = (t2, s2, best[2], best[3])
+                            ex0, ex1 = gx0 - x0, gx1 - x0
                     # Korte lezingen (2-3 tekens) zijn vaak krassen of streepjes: strenger.
                     short = best is not None and sum(c.isalnum() for c in best[0]) < 4
                     if best is None or best[1] < (max(min_score, 0.8) if short else min_score):
@@ -145,8 +162,8 @@ class Reader:
                     out.append(Reading(
                         text=best[0], score=best[1],
                         r_mm=b1 - yc / ppm,
-                        a0=((x0 + bx0) * deg_per_px) % 360,
-                        a1=((x0 + bx1) * deg_per_px) % 360,
+                        a0=((x0 + ex0) * deg_per_px) % 360,
+                        a1=((x0 + ex1) * deg_per_px) % 360,
                         orientation=best[2], polarity=best[3],
                         height_mm=bh / ppm,
                     ))
@@ -180,6 +197,9 @@ def clean(text: str) -> str:
     van de streepjesring rond het midden worden anders als '1' of 'I' gelezen)."""
     text = _ALLOWED.sub("", text)
     text = re.sub(r"\s+", " ", text).strip(" .,:;-")
+    # SID-codes staan als "IFPI L134" / "IFPI 0172" (zo ook op Discogs); de spatie na IFPI
+    # valt bij het lezen vaak weg.
+    text = re.sub(r"\bIFPI(?=[A-Z0-9])", "IFPI ", text)
     alnum = [c for c in text if c.isalnum()]
     if all(c in "1Il|!iJ0O" for c in alnum):
         return ""  # streepjes van de streepjesring
@@ -293,40 +313,75 @@ def merge(readings: list[Reading]) -> list[Reading]:
 JOIN_GAP_MM = 10.0  # stukken van één regel met hooguit zoveel ruimte ertussen horen bij elkaar
 
 
+def _joinable(a: Reading, b: Reading) -> bool:
+    """Horen twee stukken bij één regel? Zelfde stand, ongeveer dezelfde straal en letterhoogte,
+    en ze overlappen een beetje of er zit hooguit een gewone spatie tussen (tot JOIN_GAP_MM,
+    en niet meer dan 5× de letterhoogte). Een groter gat scheidt aparte velden, ook als het
+    lettertype gelijk is (GRACD208 … en MADE IN U.K. BY PDO aan de overkant)."""
+    if a.orientation != b.orientation:
+        return False
+    h = max(a.height_mm, b.height_mm)
+    if abs(a.r_mm - b.r_mm) > 0.5 * h or h > 1.5 * min(a.height_mm, b.height_mm):
+        return False
+    r = (a.r_mm + b.r_mm) / 2
+    deg = min(JOIN_GAP_MM, 5 * h) / r * 180 / math.pi
+    max_ov = 0.4 * min(a.span, b.span)
+    return any(-max_ov <= g <= deg for g in (_gap(a, b), _gap(b, a)))
+
+
+def _gap(a: Reading, b: Reading) -> float:
+    """Graden van het eind van a tot het begin van b, met de klok mee; negatief als b al
+    begint voordat a ophoudt (overlap)."""
+    g = (b.a0 - (a.a0 + a.span)) % 360
+    return g - 360 if g > 360 - 0.6 * min(a.span, b.span) else g
+
+
 def _join_line(kept: list[Reading]) -> list[Reading]:
-    """Een matrixcode staat vaak in losse groepen met ruime spaties ("CDEPC-463390   12   B9").
-    Stukken op dezelfde straal, in dezelfde stand en even hoog, met weinig ruimte ertussen,
-    worden één regel (met een spatie ertussen), in leesvolgorde."""
-    changed = True
-    while changed:
-        changed = False
-        for i, a in enumerate(kept):
-            for b in kept[i + 1:]:
-                if a.orientation != b.orientation:
-                    continue
-                h = max(a.height_mm, b.height_mm)
-                if abs(a.r_mm - b.r_mm) > 0.5 * h or h > 1.5 * min(a.height_mm, b.height_mm):
-                    continue
-                fwd = _FORWARD.get(a.orientation, True)
-                # Gat van het eind van a tot het begin van b (met de klok mee), en andersom.
-                gap_ab = (b.a0 - (a.a0 + a.span)) % 360
-                gap_ba = (a.a0 - (b.a0 + b.span)) % 360
-                deg = JOIN_GAP_MM / ((a.r_mm + b.r_mm) / 2) * 180 / math.pi
-                if gap_ab <= deg and gap_ab <= gap_ba:
-                    (first, second), start, end = ((a, b) if fwd else (b, a)), a.a0, b.a0 + b.span
-                elif gap_ba <= deg:
-                    (first, second), start, end = ((b, a) if fwd else (a, b)), b.a0, a.a0 + a.span
-                else:
-                    continue
-                a.text = f"{first.text} {second.text}"
-                a.score = min(a.score, b.score)
-                span = (end - start) % 360
-                a.a0, a.a1 = start % 360, (start + span) % 360
-                a.r_mm = (a.r_mm + b.r_mm) / 2
-                a.height_mm = h
-                kept.remove(b)
-                changed = True
-                break
-            if changed:
-                break
-    return kept
+    """Een matrixcode staat vaak in losse groepen met ruime spaties ("CDEPC-463390   12   B9"),
+    of een tekst loopt de hele ring rond en is in stukken gelezen. Stukken op dezelfde straal, in
+    dezelfde stand en in hetzelfde letterformaat zijn één regel. De stukken komen in leesvolgorde
+    achter elkaar, beginnend na het grootste gat; waar twee stukken overlappen, staat het dubbel
+    gelezen deel er maar één keer in ("... - AN" + "AN AMERICAN ...")."""
+    n = len(kept)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _joinable(kept[i], kept[j]):
+                parent[find(i)] = find(j)
+    groups: dict[int, list[Reading]] = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(kept[i])
+    out = []
+    for g in groups.values():
+        if len(g) == 1:
+            out.append(g[0])
+            continue
+        g.sort(key=lambda r: r.a0)
+        # Grootste gat (van het eind van een stuk tot het begin van het volgende, met de klok mee).
+        gaps = [(_gap(g[k], g[(k + 1) % len(g)]), k) for k in range(len(g))]
+        _, k = max(gaps)
+        cw = g[k + 1:] + g[:k + 1]  # met de klok mee, beginnend na het grootste gat
+        order = cw if _FORWARD.get(g[0].orientation, True) else cw[::-1]
+        text = order[0].text
+        for prev, cur in zip(order, order[1:]):
+            # Overlappen ze (langs de ring)? Dan het gemeenschappelijke stuk één keer.
+            first_cw, second_cw = (prev, cur) if _FORWARD.get(prev.orientation, True) else (cur, prev)
+            gap = _gap(first_cw, second_cw)
+            joined = _stitch(text, cur.text, min_overlap=1) if gap < 0 else None
+            text = joined if joined is not None else f"{text} {cur.text}"
+        a = cw[0]
+        start = a.a0
+        end = cw[-1].a0 + cw[-1].span
+        span = (end - start) % 360 or 360.0
+        out.append(Reading(text, min(r.score for r in g), sum(r.r_mm for r in g) / len(g), start % 360,
+                           (start + span) % 360, a.orientation, a.polarity,
+                           max(r.height_mm for r in g),
+                           [t for r in g for t in r.alternatives]))
+    return out

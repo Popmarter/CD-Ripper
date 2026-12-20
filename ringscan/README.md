@@ -23,12 +23,13 @@ Los van de grote CD-Ripper-app in deze repo: geen rippen, geen Discogs, geen ana
 2. Start `CD-binnenring.exe`, vul eventueel een naam in (wordt de mapnaam), kies de resolutie
    (standaard 4800 dpi: langzamer, maar de fijnste gravures komen het best uit) en klik **Scan binnenring**.
 3. Na de scan (een paar minuten op hoge resolutie) en het lezen (± een halve minuut) staat in de
-   gekozen map een map met:
-   - `binnenring.txt` – de gelezen tekst, van buiten naar binnen, met per regel straal, hoek,
+   gekozen map een map met (het nummer loopt door: een nieuwe scan in dezelfde map overschrijft
+   niets, maar wordt scan-2, binnenring-2.txt, …):
+   - `binnenring-1.txt` – de gelezen tekst, van buiten naar binnen, met per regel straal, hoek,
      zekerheid en hoe de tekst stond (rechtop, op zijn kop, gespiegeld);
-   - `ring-gelezen.png` – het midden van de cd met een genummerde boog langs elke gelezen regel;
-   - `ring-ontrold.png` – de hele ring ontrold in vier kwarten, om zelf na te lezen;
-   - `scan.png` – de originele scan (verliesvrij).
+   - `ring-gelezen-1.png` – het midden van de cd met een genummerde boog langs elke gelezen regel;
+   - `ring-ontrold-1.png` – de hele ring ontrold in vier kwarten, om zelf na te lezen;
+   - `scan-1.png` – de originele scan (verliesvrij).
 
 Een bestaande scan (PNG/TIFF, met dpi in het bestand) kan ook: **Bestaande scan lezen…**.
 
@@ -46,8 +47,8 @@ valt dan anders op de gravures. De app
   **verschilt** (beide zeker maar ongelijk: altijd bij "Onzeker", met beide lezingen) of
   **alleen op scan N** staat.
 
-Scan 2 komt in dezelfde map (`scan-2.png`, `ring-ontrold-2.png`, `ring-gelezen-2.png`);
-`ring-gelezen.png` en `binnenring.txt` laten daarna het samengevoegde resultaat zien.
+Scan 2 komt in dezelfde map met het volgende nummer; het samengevoegde resultaat staat in
+`binnenring-1+2.txt` en `ring-gelezen-1+2.png`.
 Zonder tweede scan blijft alles bij die ene scan.
 
 ## Hoe het werkt

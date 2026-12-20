@@ -52,8 +52,14 @@ def test_reads_all_orientations_and_writes_txt(tmp_path):
     assert {"CDEPC 463390 2 B9", "01 SONOPRESS", "IFPI 9452"} <= got
     txt = res.txt.read_text(encoding="utf-8-sig")
     assert "CDEPC 463390 2 B9" in txt
-    for f in ("ring-ontrold.png", "ring-gelezen.png", "scan.png"):
+    for f in ("ring-ontrold-1.png", "ring-gelezen-1.png", "scan-1.png", "binnenring-1.txt"):
         assert (res.folder / f).is_file()
+    # Nog een keer in dezelfde map: nummer 2, niets overschreven.
+    res2 = pipeline.process(_save(tmp_path, a, 1200, "in.png"), tmp_path / "uit", name="test")
+    assert res2.txt.name == "binnenring-2.txt" and (res.folder / "scan-2.png").is_file()
+    res3 = pipeline.add_scan(res2, _save(tmp_path, a, 1200, "in.png"))
+    assert res3.txt.name == "binnenring-2+3.txt" and res3.image.name == "ring-gelezen-2+3.png"
+    assert res.txt.read_text(encoding="utf-8-sig") == txt
 
 
 def test_jpeg_scan_is_noticed(tmp_path):
@@ -140,3 +146,22 @@ def test_rotation_between_scans_of_a_real_like_disc():
     tb = ring.thumbnail(b, *ring.find_center(b))
     shift, _ = ring.rotation_between(ta, tb)
     assert abs(((shift + 37 + 180) % 360) - 180) < 1.0
+
+
+def test_same_font_pieces_become_one_line():
+    from ringscan import ocr
+    from ringscan.ocr import Reading
+
+    # Gespiegeld (leesrichting tegen de klok in), om de ring heen, met overlap op "AN".
+    a = Reading("MADE BY DISCOVERY SYSTEMS - AN", 0.98, 21.2, 0, 141, "gespiegeld", "donker op licht", 2.3)
+    b = Reading("AN AMERICAN COMPANY 27X0200B", 0.96, 21.2, 225, 12, "gespiegeld", "licht op donker", 2.4)
+    out = ocr.merge([a, b])
+    assert [r.text for r in out] == ["MADE BY DISCOVERY SYSTEMS - AN AMERICAN COMPANY 27X0200B"]
+    # Gewone spatie (5 mm) tussen even grote letters: één regel. Ver weg (aparte velden) of
+    # kleinere letters: niet.
+    c = Reading("CDEPC-463390", 0.99, 20.0, 10, 40, "rechtop", "licht op donker", 1.5)
+    d = Reading("12 B9", 0.99, 20.0, 54, 62, "rechtop", "licht op donker", 1.5)
+    e = Reading("IFPI L041", 0.99, 20.0, 66, 78, "rechtop", "licht op donker", 0.8)
+    f = Reading("MADE IN U.K. BY PDO", 0.99, 20.0, 200, 260, "rechtop", "licht op donker", 1.5)
+    texts = sorted(r.text for r in ocr.merge([c, d, e, f]))
+    assert texts == ["CDEPC-463390 12 B9", "IFPI L041", "MADE IN U.K. BY PDO"]

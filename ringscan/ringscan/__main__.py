@@ -49,12 +49,12 @@ def cli(argv: list[str]) -> int:
         naps2.scan(exe, tmp, dpi, profile=a.profiel)
         src = f"NAPS2, profiel '{a.profiel}', gevraagd {dpi} dpi"
         res = pipeline.process(tmp, a.map, dpi=pipeline.dpi_from_size(tmp, naps2.SCAN_MM), name=a.naam,
-                               source=src, progress=prog)
+                               source=src, move_scan=True, progress=prog)
         if a.tweede:
             input("Draai de cd een kwartslag (zelfde kant naar beneden), leg hem in de hoek en druk op Enter… ")
             naps2.scan(exe, tmp, dpi, profile=a.profiel)
             res = pipeline.add_scan(res, tmp, dpi=pipeline.dpi_from_size(tmp, naps2.SCAN_MM), source=src,
-                                    progress=prog)
+                                    move_scan=True, progress=prog)
         tmp.unlink(missing_ok=True)
     else:
         if len(a.bestand) > 2:
