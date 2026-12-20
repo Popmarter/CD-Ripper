@@ -202,3 +202,56 @@ def test_overview_rects_follow_the_quarters():
     # Een regel van 80° tot 100° valt in kwart 0 (−5..95) en kwart 1 (85..185).
     r = ring.overview_rects(2000, 20.0, 1.0, 80.0, 20.0)
     assert len(r) == 2 and r[0][3] < r[1][1]
+
+
+def test_sid_codes_are_completed():
+    from ringscan.review import normalize
+
+    assert normalize("Mould SID Code", "0164") == "IFPI 0164"
+    assert normalize("Mould SID Code", "ipfi 944a") == "IFPI 944A"
+    assert normalize("Mould SID Code", "IFPI0164") == "IFPI 0164"
+    assert normalize("Mastering SID Code", "L134") == "IFPI L134"
+    assert normalize("Mastering SID Code", "ifpi l134") == "IFPI L134"
+    assert normalize("Mastering SID Code", "134") == "IFPI L134"
+    assert normalize("Matrix / Runout", "827  709-2 01") == "827 709-2 01"
+
+
+def test_strip_is_the_whole_ring_side_by_side():
+    from PIL import Image
+
+    from ringscan import review
+
+    W, H = 1000, 200
+    ov = Image.new("L", (W, 4 * H + 3 * ring.OV_GAP), 0)
+    for k in range(4):  # elk kwart een eigen grijswaarde
+        ov.paste(40 * (k + 1), (0, k * (H + ring.OV_GAP), W, k * (H + ring.OV_GAP) + H))
+    strip, h = review.strip_from_overview(ov)
+    w90 = round(W * 0.95) - round(W * 0.05)
+    assert h == H and strip.width == 4 * w90 + round(w90 * review.STRIP_WRAP / 90)
+    assert [strip.getpixel((k * w90 + 5, 10)) for k in range(4)] == [40, 80, 120, 160]
+    assert strip.getpixel((strip.width - 2, 10)) == 40  # na 360° weer het begin
+    # Een regel over 12 uur (350°–10°) staat aan het eind heel in beeld.
+    r = review.strip_rects(strip.width, H, W, 20.0, 1.0, 350.0, 20.0)
+    assert any(x1 - x0 > 0.9 * 20 / 380 * strip.width for x0, _, x1, _ in r)
+
+
+def test_sessions_never_reuse_a_folder(tmp_path):
+    from ringscan import session
+
+    a = session.new(tmp_path, "Joan Baez / Diamonds")
+    b = session.new(tmp_path, "Joan Baez / Diamonds")
+    assert a != b and a.is_dir() and b.is_dir() and "/" not in a.name[16:]
+    assert session.read(a)["status"] == "open"
+    session.close(a)
+    d = session.read(a)
+    assert d["status"] == "afgesloten" and d["einde"]
+    (a / "scan-1.png").write_bytes(b"x")
+    session.reopen(a)
+    d = session.read(a)
+    assert d["status"] == "open" and d["einde"] is None and len(d["heropend"]) == 1
+    assert (a / "scan-1.png").read_bytes() == b"x"
+    old = tmp_path / "matrix"  # een map van voor de sessies
+    old.mkdir()
+    (old / "scan-1.png").write_bytes(b"y")
+    session.reopen(old)
+    assert session.read(old)["naam"] == "matrix" and (old / "scan-1.png").read_bytes() == b"y"
