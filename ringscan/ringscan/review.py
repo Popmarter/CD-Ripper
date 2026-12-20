@@ -40,15 +40,17 @@ from . import ring
 KINDS = ["Matrix / Runout", "Mastering SID Code", "Mould SID Code", "Other"]
 # Wat er in de keuzelijst staat: de soort met een voorbeeld, en een korte uitleg onder het veld.
 KIND_LABELS = {
-    "Matrix / Runout": "Matrix / Runout   – bijv. 827 709-2 01",
-    "Mastering SID Code": "Mastering SID Code – bijv. IFPI L134",
-    "Mould SID Code": "Mould SID Code   – bijv. IFPI 0164",
-    "Other": "Other   – overige tekst",
+    "Matrix / Runout": "Matrix / Runout – nummer in de spiegelende rand, bijv. 827 709-2 01",
+    "Mastering SID Code": "Mastering SID Code – IFPI L…, in de spiegelende rand bij de matrix",
+    "Mould SID Code": "Mould SID Code – IFPI zonder L, in het doorzichtige plastic",
+    "Other": "Other – overige tekst",
 }
 KIND_HELP = {
-    "Matrix / Runout": "Het catalogus-/matrixnummer en andere tekst op de ring, zoals 'MADE IN GERMANY BY PMDC'.",
-    "Mastering SID Code": "IFPI gevolgd door een L en 3-4 tekens. Alleen de code tikken mag: 'L134' wordt 'IFPI L134'.",
-    "Mould SID Code": "IFPI gevolgd door 4-5 tekens, vaak vaag in het plastic geperst. Alleen de code tikken mag: '0164' wordt 'IFPI 0164'.",
+    "Matrix / Runout": "Het matrixnummer en andere tekst in de spiegelende rand, zoals 'MADE IN GERMANY BY PMDC'.",
+    "Mastering SID Code": "IFPI, een L en 3-4 tekens (bijv. IFPI L134). Staat meestal in de spiegelende rand, "
+                          "vlak bij het matrixnummer. Alleen 'L134' tikken mag.",
+    "Mould SID Code": "IFPI en 4-5 tekens zonder L (bijv. IFPI 0164). Staat in het doorzichtige plastic rond "
+                      "het gat, vaak heel vaag. Alleen '0164' tikken mag.",
     "Other": "Tekst die nergens anders bij hoort.",
 }
 LABEL_KIND = {v: k for k, v in KIND_LABELS.items()}
@@ -384,7 +386,7 @@ class Review(tk.Toplevel):
             top.pack(fill="x")
             tk.Label(top, text=f"{i + 1}.", background=fr["background"], font=("Segoe UI", 10, "bold")).pack(side="left")
             kind = tk.StringVar(value=KIND_LABELS.get(f["soort"], f["soort"]))
-            cb = ttk.Combobox(top, textvariable=kind, values=[KIND_LABELS[k] for k in KINDS], width=38,
+            cb = ttk.Combobox(top, textvariable=kind, values=[KIND_LABELS[k] for k in KINDS], width=58,
                               state="readonly")
             cb.pack(side="left", padx=4)
             hint = tk.Label(top, text=KIND_HELP.get(f["soort"], ""), background=fr["background"],
@@ -409,7 +411,16 @@ class Review(tk.Toplevel):
                 hint.configure(text=KIND_HELP.get(f["soort"], ""))
                 self.status.set("Niet opgeslagen.")
 
-            def tidy(*_, f=f, text=text):
+            def tidy(*_, f=f, text=text, kind=kind):
+                # Tik je zelf IFPI met of zonder L, dan volgt de soort daaruit (een veelgemaakte
+                # vergissing: een code zonder L bij Mastering).
+                raw = text.get().upper().replace(" ", "")
+                m = re.match(r"^(?:IFPI|IPFI|IFIP)(.+)$", raw)
+                if m:
+                    g = "Mastering SID Code" if m.group(1).startswith("L") else "Mould SID Code"
+                    if g != f["soort"]:
+                        kind.set(KIND_LABELS[g])
+                        self.status.set(f"Soort aangepast naar {g} ({'met' if g.startswith('Mastering') else 'zonder'} L).")
                 # IFPI aanvullen/rechtzetten zodra je het veld verlaat of de soort kiest.
                 t = normalize(f["soort"], text.get())
                 if t != text.get():

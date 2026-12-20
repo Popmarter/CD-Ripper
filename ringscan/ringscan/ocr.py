@@ -207,7 +207,10 @@ class Reader:
                         print("DBG", polarity, round(b0, 1), x0 + bx0, best, "wide:", (t2, round(s2, 3)), flush=True)
                     # Korte lezingen (2-3 tekens) zijn vaak krassen of streepjes: strenger.
                     short = best is not None and sum(c.isalnum() for c in best[0]) < 4
-                    if best is None or best[1] < (max(min_score, 0.8) if short else min_score):
+                    # De blokjes van de streepjesring lezen als rijtjes rechte letters
+                    # (DLIL, TLIE): zulke lezingen tellen alleen als ze heel zeker zijn.
+                    bars = best is not None and all(ch in "TLIDJEN1 " for ch in best[0])
+                    if best is None or best[1] < (max(min_score, 0.8) if short or bars else min_score):
                         continue
                     yc = (by0 + by1) / 2
                     out.append(Reading(
