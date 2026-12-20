@@ -878,15 +878,27 @@ class App:
         res, info = val
         if self.step != 4:
             return
-        n = len(res.candidates)
+        # Alleen uitgaven waarop álle codes staan (gelijk of op verwisselbare tekens na gelijk).
+        # Een regel zonder code (alleen woorden) moet dan in de woorden van de uitgave voorkomen.
+        def all_match(c):
+            return all(r.outcome in ("gelijk", "bijna") or (r.outcome == "woorden" and not match.line_keys(r.line))
+                       for r in c.results)
+        cands = [c for c in res.candidates if all_match(c)]
+        n = len(cands)
         extra = f" ({info.releases:_} cd's in de dump)".replace("_", ".") if info else ""
-        self.status.set(self.VERDICT.get(res.verdict, res.verdict) + (f"  {n} cd's in de lijst{extra}." if n else extra))
+        if n == 1:
+            msg = "Gevonden: één uitgave heeft alle codes."
+        elif n:
+            msg = f"Gevonden: {n} uitgaven hebben alle codes. Kijk naar hoes, boekje of barcode."
+        else:
+            msg = "Geen uitgave in de dump heeft al deze codes."
+        self.status.set(msg + extra)
         try:
             self.pb["value"] = 1.0
         except tk.TclError:
             pass
-        winners = {id(c) for c in res.winners}
-        for i, cand in enumerate(res.candidates[:25], 1):
+        winners = {id(c) for c in cands}
+        for i, cand in enumerate(cands[:25], 1):
             rel = cand.rel
             pct = 100 * cand.score / res.total if res.total else 0
             fr = tk.Frame(self.res_frame, background=CARD, highlightthickness=2,
