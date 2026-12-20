@@ -99,13 +99,17 @@ class Reader:
         n1 = text.replace(" ", "")
         found = None
         for dx, dy in ghost_offsets(img):
+            # Een schaduw van dubbel slaan staat ook iets hoger of lager. Een zuiver zijwaartse
+            # verschuiving is meestal de tekenafstand: die zou letters aan de rand verdubbelen.
+            if abs(dy) < 3:
+                continue
             t, sc = self.recognize(deghost(img, dx, dy))
             t = clean(t)
             if _DEBUG:
                 print("  ghost", dx, dy, t, round(sc, 3), flush=True)
             n2 = t.replace(" ", "")
             new_ifpi = "IFPI" in n2 and "IFPI" not in n1
-            if len(n2) > len(n1) and n1 in n2 and sc >= (0.6 if new_ifpi else 0.7):
+            if len(n2) > len(n1) and n1 in n2 and not echoes(n1, n2) and sc >= (0.6 if new_ifpi else 0.7):
                 key = (new_ifpi, len(n2), sc)
                 if found is None or key > found[2]:
                     found = (t, sc, key)
@@ -191,7 +195,8 @@ class Reader:
                         # 'IFPI' is een vast woord: komt het er bij het ruimer lezen bij, dan
                         # mag de lezing wat minder zeker zijn (zwakke reliëf- of puntletters).
                         new_ifpi = "IFPI" in n2 and "IFPI" not in n1
-                        if len(n2) > len(n1) and n1 in n2 and s2 >= (0.55 if new_ifpi else max(0.7, best[1] - 0.15)):
+                        if (len(n2) > len(n1) and n1 in n2 and not echoes(n1, n2)
+                                and s2 >= (0.55 if new_ifpi else max(0.7, best[1] - 0.15))):
                             best = (t2, s2, best[2], best[3])
                             ex0, ex1 = gx0 - x0, gx1 - x0
                         # Dubbel geslagen tekst (een schaduwkopie, iets verschoven): de
@@ -223,6 +228,18 @@ class Reader:
                         height_mm=bh / ppm, by_orient=per,
                     ))
         return out
+
+
+def echoes(n1: str, n2: str) -> bool:
+    """Is wat er bij n2 bijkomt (voor of na n1) een herhaling van het begin of eind van n1
+    ('CDD' + 'CDEPC…')? Dan is het een spookbeeld van de regel zelf, geen nieuwe tekst."""
+    i = n2.find(n1)
+    before, after = n2[:i], n2[i + len(n1):]
+    if len(n1) >= 2 and before and (before.endswith(n1[:2]) or n1[:2] in before[-3:]):
+        return True
+    if len(n1) >= 2 and after and (after.startswith(n1[-2:]) or n1[-2:] in after[:3]):
+        return True
+    return False
 
 
 def relief(raw: np.ndarray, ppm: float) -> np.ndarray:
