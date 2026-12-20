@@ -405,14 +405,20 @@ def _judge_text(line: RingLine, text: str, w: float, fields: list[Field], words:
                           f"VERSCHILT: ring {_q(code)}, Discogs {f.label} {_q(f.value)}{hint}{soft}{alt}",
                           soft=kind == "Mould SID Code")
 
-    # 4. Catalogusnummer in de ring (zwak: alle persingen delen het).
+    # 4. Catalogusnummer in de ring (zwak: alle persingen delen het). Alleen vanaf het begin van een
+    # woord: "EA 70920" telt niet in "827 709-20 01".
+    starts, pos = set(), 0
+    for tok in re.findall(r"[A-Za-z0-9]+", code):
+        starts.add(pos)
+        pos += len(norm(tok))
     # Hoe meer van de regel het cat.nr. dekt, hoe meer het telt; korte stukjes ("294-2") niet.
     best_cat: tuple[int, Field] | None = None
     for f in fields:
         if f.kind != "catno":
             continue
         digits = "".join(re.findall(r"\d+", f.n))
-        hit = f.n if f.n in c else digits if digits in c else ""
+        # Alleen de cijfers (zonder letters ervoor) tellen alleen aan het begin van de code.
+        hit = f.n if _at_start(f.n, c, starts) else digits if _at_start(digits, c, {0}) else ""
         if len(hit) >= 5 and (best_cat is None or len(hit) > best_cat[0]):
             best_cat = (len(hit), f)
     if best_cat is not None:
@@ -426,6 +432,17 @@ def _judge_text(line: RingLine, text: str, w: float, fields: list[Field], words:
 
 
 # ------------------------------------------------------------------------------------- zoeken
+
+def _at_start(needle: str, hay: str, starts: set[int]) -> bool:
+    if not needle:
+        return False
+    i = hay.find(needle)
+    while i >= 0:
+        if i in starts:
+            return True
+        i = hay.find(needle, i + 1)
+    return False
+
 
 def _w_df(df: int) -> float:
     if df <= 0:
@@ -463,6 +480,16 @@ def line_keys(line: RingLine) -> set[str]:
     for t in [line.text] + line.alts:
         keys |= keys_for(code_part(t))
     return keys
+
+
+def prefix_keys(line: RingLine) -> set[str]:
+    """Begin van de code (vaak het cat.nr.): vindt de uitgave ook als er achteraan een teken
+    te veel of anders staat, bijv. '827 709-20 01' -> cat.nr. '827 709-2'."""
+    from .discogs import _CONFUSE
+    w = norm(code_part(line.text))
+    if norm(line.text).startswith("IFPI") or len(w) < 8:
+        return set()
+    return {w[:k].translate(_CONFUSE) for k in range(6, len(w)) if any(ch.isdigit() for ch in w[:k])}
 
 
 def _is_sid(line: RingLine) -> bool:
@@ -510,6 +537,14 @@ def search(idx: Index, lines: list[RingLine], progress=None) -> Search:
                 found = True
                 wk = _w_df(d)
                 for off in idx.postings(k, MAX_POSTINGS):
+                    sc = pre.setdefault(off, [0.0] * len(lines))
+                    sc[li] = max(sc[li], wk)
+        # Ook op het begin van de code zoeken (cat.nr.), zwakker.
+        for k in prefix_keys(lines[li]) - ks:
+            d = idx.df(k)
+            if 0 < d <= 2000:
+                wk = _w_df(d) * 0.5
+                for off in idx.postings(k, 2000):
                     sc = pre.setdefault(off, [0.0] * len(lines))
                     sc[li] = max(sc[li], wk)
         if not found:

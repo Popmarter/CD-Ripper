@@ -174,3 +174,19 @@ def test_soort_bepaalt_tegenspraak(dump):
         idx.close()
     c6 = next(c for c in s.candidates if c.rel["id"] == 6)
     assert c6.results[1].outcome != "verschilt" or "Mould" in c6.results[1].note
+
+
+def test_catnr_alleen_vanaf_begin_van_een_woord_en_met_tikfout_achteraan(tmp_path):
+    rels = [rel(1, "Goed", catno="827 709-2"), rel(2, "Fout", catno="EA 70920")] + \
+        [rel(100 + i, f"Vulling {i}", catno=f"VUL {i}") for i in range(5)]
+    with open(tmp_path / discogs.RELEASES, "w", encoding="utf-8", newline="\n") as f:
+        for r in rels:
+            f.write(json.dumps(r) + "\n")
+    discogs.build_index(tmp_path)
+    idx = discogs.Index(tmp_path)
+    try:
+        s = match.search(idx, [match.RingLine("827 709-20 01", True, [], "Matrix / Runout", True)])
+    finally:
+        idx.close()
+    titles = [c.rel["title"] for c in s.candidates if any(r.points > 0 for r in c.results)]
+    assert titles == ["Goed"]
