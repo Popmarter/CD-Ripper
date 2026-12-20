@@ -121,7 +121,7 @@ def save(json_path: Path, data: dict, fields: list[dict]) -> tuple[Path, Path]:
     return jp, tp
 
 
-def strip_from_overview(img: Image.Image) -> tuple[Image.Image, int]:
+def strip_from_overview(img: Image.Image, wrap_deg: float = STRIP_WRAP) -> tuple[Image.Image, int]:
     """De vier kwarten van ring-ontrold-N.png (elk 100°: 5° overlap aan beide kanten) naast
     elkaar als één strook van 0° tot 360° + STRIP_WRAP°. Geeft de strook en de hoogte van een
     kwart (= de hoogte van de strook)."""
@@ -130,11 +130,12 @@ def strip_from_overview(img: Image.Image) -> tuple[Image.Image, int]:
     x0, x1 = round(Wq * 5 / 100), round(Wq * 95 / 100)
     parts = [img.crop((x0, k * (H + ring.OV_GAP), x1, k * (H + ring.OV_GAP) + H)) for k in range(4)]
     w90 = x1 - x0
-    wrap = round(w90 * STRIP_WRAP / 90)
+    wrap = round(w90 * wrap_deg / 90)
     out = Image.new(img.mode, (4 * w90 + wrap, H))
     for k, p in enumerate(parts):
         out.paste(p, (k * w90, 0))
-    out.paste(parts[0].crop((0, 0, wrap, H)), (4 * w90, 0))
+    if wrap:
+        out.paste(parts[0].crop((0, 0, wrap, H)), (4 * w90, 0))
     return out, H
 
 

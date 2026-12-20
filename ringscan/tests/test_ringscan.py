@@ -265,3 +265,15 @@ def test_edge_echo_is_not_glued_in_front():
     main = Reading("CDEPC 463390 2 B9", 0.99, 20.6, 14.5, 47.8, "rechtop", "donker op licht", 1.7)
     echo = Reading("CDD", 0.98, 20.6, 1.2, 20.0, "rechtop", "donker op licht", 1.55)
     assert [r.text for r in merge([main, echo])] == ["CDEPC 463390 2 B9"]
+
+
+def test_strip_without_wrap_is_exactly_360():
+    from PIL import Image
+
+    from ringscan import review, ring
+
+    H, W = 50, 1000
+    img = Image.new("L", (W, 4 * H + 3 * ring.OV_GAP))
+    strip, h = review.strip_from_overview(img, wrap_deg=0)
+    w90 = round(W * 95 / 100) - round(W * 5 / 100)
+    assert strip.size == (4 * w90, H) and h == H

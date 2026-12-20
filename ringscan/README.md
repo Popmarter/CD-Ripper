@@ -34,6 +34,7 @@ Elke cd is een **sessie**: een eigen map in de uitvoermap, met een duidelijk beg
      zekerheid en hoe de tekst stond (rechtop, op zijn kop, gespiegeld);
    - `ring-gelezen-1.png` – het midden van de cd met een genummerde boog langs elke gelezen regel;
    - `ring-ontrold-1.png` – de hele ring ontrold, om zelf na te lezen;
+   - `ring-strook-1.png` – dezelfde ring als één strook: de vier kwarten naast elkaar, van 0° tot 360° vanaf 12 uur;
    - `scan-1.png` – de originele scan (verliesvrij);
    - `sessie.json` – naam, begin en einde van de sessie.
 4. Kijk de tekst na (zie hieronder) en klik **Sessie afsluiten**. De volgende cd begint met een
