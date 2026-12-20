@@ -40,6 +40,15 @@ ADD_FG, ADD_BG = "#616161", "#FAFAFA"
 SEL_BG = "#EFF6FC"
 
 
+# Soort per code: korte knop-tekst en één vaste regel uitleg (geen keuzelijst, geen wisselende hoogte).
+KIND_SHORT = {
+    "Matrix / Runout": ("Matrix", "Nummer in de spiegelende rand, bijv. 827 709-2 01 of MADE IN GERMANY BY PMDC"),
+    "Mastering SID Code": ("Mastering", "IFPI L… in de spiegelende rand bij de matrix, bijv. IFPI L002"),
+    "Mould SID Code": ("Mould", "IFPI zonder L, in het doorzichtige plastic rond het gat, bijv. IFPI 0164"),
+    "Other": ("Overig", "Overige tekst op de binnenring"),
+}
+
+
 def _settings_file() -> Path:
     base = Path(os.environ.get("APPDATA") or Path.home() / ".config")
     return base / "ringscan" / "settings.json"
@@ -593,9 +602,11 @@ class App:
         self.render()
 
     def jump(self, i):
+        if self.selected == i:
+            return
         self.selected = i
         for k, row in enumerate(self.rows):
-            row["frame"].config(highlightbackground=ACCENT if k == i else LINE, highlightthickness=2 if k == i else 1)
+            row["frame"].config(highlightbackground=ACCENT if k == i else LINE)
         f = self.fields[i]
         if f.get("straal_mm") is None:
             self.draw_rects()
@@ -638,41 +649,55 @@ class App:
         for w in self.list_frame.winfo_children():
             w.destroy()
         self.rows = []
+        self.selected = None
         if not self.fields:
             tk.Label(self.list_frame, text="De app vond hier geen tekst. Kijk in de ring hierboven en voeg de codes zelf "
                                            "toe met + Code toevoegen.", background=BG, foreground=TEXT2,
                      font=(self.ui, 10)).pack(anchor="w", pady=10)
         for i, f in enumerate(self.fields):
             color = ADD_FG if f["toegevoegd"] else (OK_FG if self.sure(f) else CHK_FG)
-            fr = tk.Frame(self.list_frame, background=CARD, highlightthickness=1, highlightbackground=LINE)
+            fr = tk.Frame(self.list_frame, background=CARD, highlightthickness=2, highlightbackground=LINE)
             fr.pack(fill="x", pady=4)
             tk.Frame(fr, background=color, width=4).pack(side="left", fill="y")
             g = tk.Frame(fr, background=CARD, padx=12, pady=8)
             g.pack(side="left", fill="x", expand=True)
             g.columnconfigure(2, weight=1)
-            tk.Label(g, text=f"{i + 1}", font=(self.ui, 10, "bold"), background=CARD, foreground=TEXT2).grid(row=0, column=0, padx=(0, 8))
-            kind = tk.StringVar(value=review.KIND_LABELS.get(f["soort"], f["soort"]))
-            cb = ttk.Combobox(g, textvariable=kind, values=[review.KIND_LABELS[k] for k in review.KINDS],
-                              width=34, state="readonly")
-            cb.grid(row=0, column=1, sticky="w")
+            tk.Label(g, text=f"{i + 1}", width=2, font=(self.ui, 10, "bold"), background=CARD, foreground=TEXT2).grid(row=0, column=0, padx=(0, 8))
+            kind = tk.StringVar(value=f["soort"] if f["soort"] in review.KINDS else "Other")
+            seg = tk.Frame(g, background=CARD)
+            seg.grid(row=0, column=1, sticky="w")
+            seg.configure(highlightthickness=1, highlightbackground=LINE)
+            chips = {}
+            for k in review.KINDS:
+                lb = tk.Label(seg, text=KIND_SHORT[k][0], width=10, pady=5, font=(self.ui, 10), cursor="hand2")
+                lb.pack(side="left")
+                lb.bind("<Button-1>", lambda ev, k=k, kind=kind: kind.set(k))
+                chips[k] = lb
+
+            def paint(*_, kind=kind, chips=chips):
+                for k, lb in chips.items():
+                    on = k == kind.get()
+                    lb.config(background=ACCENT if on else CARD, foreground="#FFFFFF" if on else TEXT)
+            paint()
+            kind.trace_add("write", paint)
             text = tk.StringVar(value=f["tekst"])
             e = ttk.Entry(g, textvariable=text, font=(self.mono, 13))
             e.grid(row=0, column=2, sticky="we", padx=12)
             ttk.Button(g, text="✕", width=3, command=lambda i=i: self.remove(i)).grid(row=0, column=3)
-            hint = tk.Label(g, text=review.KIND_HELP.get(f["soort"], ""), font=(self.ui, 9), background=CARD,
-                            foreground=TEXT2, anchor="w", justify="left", wraplength=300)
-            hint.grid(row=1, column=1, sticky="nw", pady=(4, 0))
+            hint = tk.Label(g, text=KIND_SHORT.get(kind.get(), ("", ""))[1], font=(self.ui, 9), background=CARD,
+                            foreground=TEXT2, anchor="w")
+            hint.grid(row=1, column=1, columnspan=3, sticky="w", pady=(6, 0))
             if f["toegevoegd"]:
                 info = "Zelf toegevoegd"
             else:
                 state = "zeker" if self.sure(f) else "controleren"
                 info = f"OCR las: {f['ocr_tekst']} · {state} ({f['ocr_zekerheid'] * 100:.0f}%)"
             tk.Label(g, text=info, font=(self.ui, 9), background=CARD, foreground=TEXT2,
-                     anchor="w").grid(row=1, column=2, sticky="w", padx=12, pady=(4, 0))
+                     anchor="w").grid(row=2, column=1, columnspan=3, sticky="w", pady=(2, 0))
 
             def sync(*_, f=f, kind=kind, text=text, hint=hint):
-                f["soort"], f["tekst"] = review.LABEL_KIND.get(kind.get(), kind.get()), text.get()
-                hint.config(text=review.KIND_HELP.get(f["soort"], ""))
+                f["soort"], f["tekst"] = kind.get(), text.get()
+                hint.config(text=KIND_SHORT.get(f["soort"], ("", ""))[1])
                 self.dirty = True
                 self.saved.set("Niet opgeslagen")
 
@@ -683,19 +708,21 @@ class App:
                 if m:
                     g2 = "Mastering SID Code" if m.group(1).startswith("L") else "Mould SID Code"
                     if g2 != f["soort"]:
-                        kind.set(review.KIND_LABELS[g2])
+                        kind.set(g2)
                 t = review.normalize(f["soort"], text.get())
                 if t != text.get():
                     text.set(t)
 
             kind.trace_add("write", sync)
             text.trace_add("write", sync)
-            cb.bind("<<ComboboxSelected>>", tidy, add="+")
+            kind.trace_add("write", lambda *_, t=tidy: t())
             e.bind("<FocusOut>", tidy, add="+")
             e.bind("<Return>", tidy, add="+")
-            for w in (fr, g, e, cb):
-                w.bind("<FocusIn>", lambda ev, i=i: self.jump(i), add="+")
+            e.bind("<FocusIn>", lambda ev, i=i: self.jump(i), add="+")
+            for w in (fr, g, seg, hint):
                 w.bind("<Button-1>", lambda ev, i=i: self.jump(i), add="+")
+            for rb in seg.winfo_children():
+                rb.bind("<Button-1>", lambda ev, i=i: self.jump(i), add="+")
             self.rows.append({"frame": fr, "entry": e})
         self.counts()
         if hasattr(self, "photo"):
