@@ -24,14 +24,37 @@ opzoeken in je eigen Discogs-dump (zie "Zoeken op Discogs").
 2. Start `CD-binnenring.exe`, vul eventueel een naam in (wordt de mapnaam), kies de resolutie
    (standaard 4800 dpi: langzamer, maar de fijnste gravures komen het best uit) en klik **Scan binnenring**.
 3. Na de scan (een paar minuten op hoge resolutie) en het lezen (± een halve minuut) staat in de
-   gekozen map een map met:
-   - `binnenring.txt` – de gelezen tekst, van buiten naar binnen, met per regel straal, hoek,
+   gekozen map een map met (het nummer loopt door: een nieuwe scan in dezelfde map overschrijft
+   niets, maar wordt scan-2, binnenring-2.txt, …):
+   - `binnenring-1.txt` – de gelezen tekst, van buiten naar binnen, met per regel straal, hoek,
      zekerheid en hoe de tekst stond (rechtop, op zijn kop, gespiegeld);
-   - `ring-gelezen.png` – het midden van de cd met een genummerde boog langs elke gelezen regel;
-   - `ring-ontrold.png` – de hele ring ontrold in vier kwarten, om zelf na te lezen;
-   - `scan.png` – de originele scan (verliesvrij).
+   - `ring-gelezen-1.png` – het midden van de cd met een genummerde boog langs elke gelezen regel;
+   - `ring-ontrold-1.png` – de hele ring ontrold in vier kwarten, om zelf na te lezen;
+   - `scan-1.png` – de originele scan (verliesvrij).
 
 Een bestaande scan (PNG/TIFF, met dpi in het bestand) kan ook: **Bestaande scan lezen…**.
+
+### Nakijken
+
+Na het lezen gaat het venster **Nakijken** vanzelf open (later ook via **Nakijken…**, ook voor
+een eerdere uitslag `binnenring-N.json`):
+
+- links de ontrolde ring (vier kwarten onder elkaar), met zoomen, **Contrast omdraaien**,
+  **Spiegelen** en **Op zijn kop**;
+- rechts per gevonden regel een veld met wat de OCR las, groen (zeker) of oranje (twijfel), en
+  een **soort**: `Matrix / Runout`, `Mastering SID Code`, `Mould SID Code` of `Other` (de namen
+  van Discogs; IFPI L… en IFPI … worden vooraf herkend);
+- klik op een veld: het beeld springt naar die plek, zoomt in en zet gespiegelde of omgekeerde
+  tekst meteen leesbaar neer;
+- verbeter de tekst, haal een veld weg (✕) of voeg er een toe voor tekst die de OCR miste;
+- **Opslaan** schrijft `binnenring-N-gecontroleerd.txt` (per regel `Soort: tekst`) en
+  `binnenring-N-gecontroleerd.json`. Daarin staat per veld zowel de tekst na controle als wat de
+  OCR las (`ocr_tekst`, `ocr_zekerheid`, `gewijzigd`, `toegevoegd`) en de plek op de ring. Het
+  formaat staat beschreven bovenin `ringscan/review.py`. Opnieuw openen gaat verder met de
+  gecontroleerde versie.
+
+Naast `binnenring-N.txt` schrijft de app ook `binnenring-N.json`: de OCR-uitslag met per regel
+tekst, zekerheid, status, straal, hoek en stand.
 
 ### Tweede scan voor meer zekerheid
 
@@ -47,8 +70,8 @@ valt dan anders op de gravures. De app
   **verschilt** (beide zeker maar ongelijk: altijd bij "Onzeker", met beide lezingen) of
   **alleen op scan N** staat.
 
-Scan 2 komt in dezelfde map (`scan-2.png`, `ring-ontrold-2.png`, `ring-gelezen-2.png`);
-`ring-gelezen.png` en `binnenring.txt` laten daarna het samengevoegde resultaat zien.
+Scan 2 komt in dezelfde map met het volgende nummer; het samengevoegde resultaat staat in
+`binnenring-1+2.txt` en `ring-gelezen-1+2.png`.
 Zonder tweede scan blijft alles bij die ene scan.
 
 ## Zoeken op Discogs

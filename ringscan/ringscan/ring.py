@@ -203,14 +203,43 @@ def enhance(strip: np.ndarray, ppm: float = 40.0) -> np.ndarray:
     return clahe.apply(a)
 
 
-def overview(scan: Scan, cx: float, cy: float, out_ppm: float = 30.0) -> np.ndarray:
+# Indeling van ring-ontrold-N.png: vier kwarten onder elkaar, elk van 90k−5° tot 90k+95°
+# (5° overlap aan beide kanten), buitenrand boven, breedte = booglengte op OV_REF mm.
+OV_PPM = 60.0
+OV_REF = RING_MAX * 0.8
+OV_GAP = 6
+
+
+def overview(scan: Scan, cx: float, cy: float, out_ppm: float = OV_PPM) -> np.ndarray:
     """De hele ring ontrold in vier kwarten onder elkaar (voor het nakijken met het oog)."""
+    out_ppm = min(out_ppm, scan.ppm)
     rows = []
     for k in range(4):
-        s = unwrap(scan, cx, cy, RING_MIN, RING_MAX, out_ppm, k * 90 - 5, k * 90 + 95, r_ref=RING_MAX * 0.8)
+        s = unwrap(scan, cx, cy, RING_MIN, RING_MAX, out_ppm, k * 90 - 5, k * 90 + 95, r_ref=OV_REF)
         rows.append(enhance(s, out_ppm))
-        rows.append(np.full((6, rows[-1].shape[1]), 255, np.uint8))
+        rows.append(np.full((OV_GAP, rows[-1].shape[1]), 255, np.uint8))
     return np.vstack(rows[:-1])
+
+
+def overview_rects(width: int, r_mm: float, height_mm: float, a0: float, span: float):
+    """Waar een regel (straal, hoogte, hoek, lengte) in ring-ontrold-N.png staat: rechthoeken
+    (x0, y0, x1, y1) in pixels, één per kwart waar hij in valt. De schaal volgt uit de breedte
+    van het plaatje, dus het werkt ook voor oudere plaatjes op 30 px/mm."""
+    ppm = width / (math.radians(100) * OV_REF)
+    H = round((RING_MAX - RING_MIN) * ppm)
+    y0 = max(0.0, (RING_MAX - r_mm - height_mm * 0.6) * ppm)
+    y1 = min(float(H), (RING_MAX - r_mm + height_mm * 0.6) * ppm)
+    out = []
+    for k in range(4):
+        q0 = k * 90 - 5
+        for sh in (-360, 0, 360):
+            s0, s1 = a0 + sh, a0 + sh + span
+            lo, hi = max(s0, q0), min(s1, q0 + 100)
+            if hi > lo:
+                x0, x1 = (lo - q0) / 100 * width, (hi - q0) / 100 * width
+                off = k * (H + OV_GAP)
+                out.append((x0, y0 + off, x1, y1 + off))
+    return out
 
 
 def jpeg_blockiness(gray: np.ndarray) -> float:

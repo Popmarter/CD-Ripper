@@ -9,6 +9,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -78,7 +79,7 @@ class App:
         self.reader = None
         self.last = None
         root.title(f"CD-binnenring lezen {__version__}")
-        root.geometry("980x660")
+        root.geometry("1060x660")
         root.minsize(640, 480)
 
         top = ttk.Frame(root, padding=10)
@@ -125,7 +126,9 @@ class App:
         self.btn_zoek_txt.pack(side="left", padx=6)
         self.btn_folder = ttk.Button(bar, text="Map openen", command=lambda: self.last and open_path(self.last.folder), state="disabled")
         self.btn_folder.pack(side="right")
-        self.btn_img = ttk.Button(bar, text="Gelezen ring bekijken", command=lambda: self.last and open_path(self.last.folder / "ring-gelezen.png"), state="disabled")
+        self.btn_review = ttk.Button(bar, text="Nakijken…", command=self.do_review)
+        self.btn_review.pack(side="right", padx=(6, 0))
+        self.btn_img = ttk.Button(bar, text="Gelezen ring bekijken", command=lambda: self.last and self.last.image and open_path(self.last.image), state="disabled")
         self.btn_img.pack(side="right", padx=6)
 
         st = ttk.Frame(root, padding=(10, 8))
@@ -258,6 +261,23 @@ class App:
         self.remember()
         self.start(self._scan_job, *ready, int(self.dpi.get()))
 
+    def do_review(self, json_path: Path | None = None):
+        """Het nakijkscherm: de laatste uitslag, of een eerdere die je kiest."""
+        from . import review
+
+        if json_path is None and self.last is not None:
+            json_path = self.last.txt.with_suffix(".json")
+        if json_path is None:
+            f = filedialog.askopenfilename(title="Welke uitslag nakijken?", initialdir=self.out_dir.get(),
+                                           filetypes=[("Uitslag", "binnenring-*.json")])
+            if not f:
+                return
+            json_path = Path(f)
+        try:
+            review.open_review(self.root, json_path)
+        except (OSError, ValueError, KeyError) as e:
+            messagebox.showerror("Nakijken", f"Kan deze uitslag niet openen: {e}")
+
     def do_open(self):
         f = filedialog.askopenfilename(filetypes=[("Scans", "*.png *.tif *.tiff *.bmp *.jpg *.jpeg"), ("Alle bestanden", "*.*")])
         if not f:
@@ -325,15 +345,17 @@ class App:
         tmp = out_dir / "_scan.png"
         n = 2 if second else 1
         self._progress(f"Scan {n}: scannen op {dpi} dpi (dit kan een paar minuten duren)…", 0.0)
+        t0 = time.monotonic()
         naps2.scan(exe, tmp, dpi, profile=prof)
+        secs = time.monotonic() - t0
         real = pipeline.dpi_from_size(tmp, naps2.SCAN_MM)
-        src = f"NAPS2, profiel '{prof}', gevraagd {dpi} dpi"
+        src = f"NAPS2, profiel '{prof}', gevraagd {dpi} dpi, scannen {secs:.0f} s"
         if second:
-            res = pipeline.add_scan(self.last, tmp, dpi=real, source=src,
+            res = pipeline.add_scan(self.last, tmp, dpi=real, source=src, move_scan=True,
                                     progress=self._progress, reader=self._get_reader())
         else:
             res = pipeline.process(tmp, out_dir, dpi=real, name=self.name.get(), source=src,
-                                   progress=self._progress, reader=self._get_reader())
+                                   move_scan=True, progress=self._progress, reader=self._get_reader())
         tmp.unlink(missing_ok=True)
         self.q.put(("result", res))
         self._after_read(res)
@@ -375,6 +397,8 @@ class App:
                     self.btn_folder.config(state="normal")
                     if len(val.scans) > 1:
                         self.status.set(f"Klaar (2 scans samengevoegd): {val.txt}")
+                    # Meteen nakijken: scan links, gelezen tekst rechts.
+                    self.do_review(val.txt.with_suffix(".json"))
                     self.btn_img.config(state="normal")
                 elif kind == "discogs":
                     srch, out, alone = val
