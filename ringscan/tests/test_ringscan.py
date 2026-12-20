@@ -50,7 +50,9 @@ def test_reads_all_orientations_and_writes_txt(tmp_path):
     a = make_scan(texts, dpi=1200)
     res = pipeline.process(_save(tmp_path, a, 1200, "in.png"), tmp_path / "uit", name="test")
     got = {r.text for r in res.lines}
-    assert {"CDEPC 463390 2 B9", "01 SONOPRESS", "IFPI 9452"} <= got
+    detail = [(r.text, round(r.score, 3), r.orientation, r.polarity, round(r.a0, 1), round(r.span, 1), r.alternatives)
+              for r in res.lines]
+    assert {"CDEPC 463390 2 B9", "01 SONOPRESS", "IFPI 9452"} <= got, detail
     txt = res.txt.read_text(encoding="utf-8-sig")
     assert "CDEPC 463390 2 B9" in txt
     for f in ("ring-ontrold-1.png", "ring-gelezen-1.png", "scan-1.png", "binnenring-1.txt"):
