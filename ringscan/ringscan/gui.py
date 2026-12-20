@@ -74,7 +74,7 @@ class App:
         self.reader = None
         self.last = None
         root.title(f"CD-binnenring lezen {__version__}")
-        root.geometry("980x660")
+        root.geometry("1060x660")
         root.minsize(640, 480)
 
         top = ttk.Frame(root, padding=10)
@@ -108,6 +108,8 @@ class App:
         self.btn_open2.pack(side="left", padx=6)
         self.btn_folder = ttk.Button(bar, text="Map openen", command=lambda: self.last and open_path(self.last.folder), state="disabled")
         self.btn_folder.pack(side="right")
+        self.btn_review = ttk.Button(bar, text="Nakijken…", command=self.do_review)
+        self.btn_review.pack(side="right", padx=(6, 0))
         self.btn_img = ttk.Button(bar, text="Gelezen ring bekijken", command=lambda: self.last and self.last.image and open_path(self.last.image), state="disabled")
         self.btn_img.pack(side="right", padx=6)
 
@@ -205,6 +207,23 @@ class App:
         self.remember()
         self.start(self._scan_job, *ready, int(self.dpi.get()))
 
+    def do_review(self, json_path: Path | None = None):
+        """Het nakijkscherm: de laatste uitslag, of een eerdere die je kiest."""
+        from . import review
+
+        if json_path is None and self.last is not None:
+            json_path = self.last.txt.with_suffix(".json")
+        if json_path is None:
+            f = filedialog.askopenfilename(title="Welke uitslag nakijken?", initialdir=self.out_dir.get(),
+                                           filetypes=[("Uitslag", "binnenring-*.json")])
+            if not f:
+                return
+            json_path = Path(f)
+        try:
+            review.open_review(self.root, json_path)
+        except (OSError, ValueError, KeyError) as e:
+            messagebox.showerror("Nakijken", f"Kan deze uitslag niet openen: {e}")
+
     def do_open(self):
         f = filedialog.askopenfilename(filetypes=[("Scans", "*.png *.tif *.tiff *.bmp *.jpg *.jpeg"), ("Alle bestanden", "*.*")])
         if not f:
@@ -290,6 +309,8 @@ class App:
                     self.btn_folder.config(state="normal")
                     if len(val.scans) > 1:
                         self.status.set(f"Klaar (2 scans samengevoegd): {val.txt}")
+                    # Meteen nakijken: scan links, gelezen tekst rechts.
+                    self.do_review(val.txt.with_suffix(".json"))
                     self.btn_img.config(state="normal")
                 elif kind == "error":
                     self.status.set("Mislukt.")

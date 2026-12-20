@@ -1,3 +1,4 @@
+import re
 import sys
 from pathlib import Path
 
@@ -167,3 +168,37 @@ def test_same_font_pieces_become_one_line():
     f = Reading("MADE IN U.K. BY PDO", 0.99, 20.0, 200, 260, "rechtop", "licht op donker", 1.5)
     texts = sorted(r.text for r in ocr.merge([c, d, e, f]))
     assert texts == ["CDEPC-463390 12 B9", "IFPI L041", "MADE IN U.K. BY PDO"]
+
+
+def test_review_save_format(tmp_path):
+    import json
+
+    from ringscan import review
+
+    data = {"scans": [{"bestand": "scan-1.png", "dpi": 4800, "nummer": 1}], "ring_ontrold": "ring-ontrold-1.png",
+            "regels": [{"tekst": "827 705-2 01", "zekerheid": 0.89, "status": "", "straal_mm": 19.4,
+                        "hoek_begin": 47.0, "hoek_lengte": 60.0, "regelhoogte_mm": 3.5, "stand": "rechtop"},
+                       {"tekst": "IFPI 0164", "zekerheid": 0.7, "status": "", "straal_mm": 15.3,
+                        "hoek_begin": 204.0, "hoek_lengte": 26.0, "regelhoogte_mm": 1.9, "stand": "rechtop"}]}
+    src = tmp_path / "binnenring-1.json"
+    src.write_text(json.dumps(data), encoding="utf-8")
+    fields = review.load_fields(data)
+    assert [f["soort"] for f in fields] == ["Matrix / Runout", "Mould SID Code"]
+    assert review.guess_kind("IFPI L134") == "Mastering SID Code"
+    fields[0]["tekst"] = "827 709-2 01 >"
+    fields.append({"soort": "Matrix / Runout", "tekst": "MADE IN GERMANY BY PMDC", "ocr_tekst": "",
+                   "ocr_zekerheid": 0.0, "straal_mm": None, "hoek_begin": None, "hoek_lengte": None,
+                   "toegevoegd": True})
+    jp, tp = review.save(src, data, fields)
+    doc = json.loads(jp.read_text(encoding="utf-8"))
+    assert jp.name == "binnenring-1-gecontroleerd.json" and doc["bron"] == "binnenring-1.json"
+    v = doc["velden"]
+    assert v[0]["tekst"] == "827 709-2 01 >" and v[0]["ocr_tekst"] == "827 705-2 01" and v[0]["gewijzigd"]
+    assert v[2]["toegevoegd"] and not v[1]["gewijzigd"]
+    assert re.search(r"^Mould SID Code: +IFPI 0164$", tp.read_text(encoding="utf-8-sig"), re.M)
+
+
+def test_overview_rects_follow_the_quarters():
+    # Een regel van 80° tot 100° valt in kwart 0 (−5..95) en kwart 1 (85..185).
+    r = ring.overview_rects(2000, 20.0, 1.0, 80.0, 20.0)
+    assert len(r) == 2 and r[0][3] < r[1][1]

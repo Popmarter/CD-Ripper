@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import os
 import time
 import re
@@ -286,8 +287,31 @@ def finish(folder: Path, scans: list[Analysis], progress=None) -> Result:
                   image_name=img.name)
     txt = folder / f"binnenring-{tag}.txt"
     txt.write_text(text, encoding="utf-8-sig")  # met BOM: Kladblok toont é en – goed
+    write_json(folder / f"binnenring-{tag}.json", lines, scans, shift, warnings)
     progress("Klaar", 1.0)
     return Result(folder, txt, lines, text, warnings, scans, shift, img)
+
+
+def write_json(path: Path, lines: list[Line], scans: list[Analysis], shift: float | None,
+               warnings: list[str]) -> None:
+    """Wat de OCR las, voor het nakijkscherm (en later om in te zoeken). Hoeken zijn die van de
+    eerste scan; ring-ontrold is het plaatje waarin de regels liggen."""
+    data = {
+        "versie": 1,
+        "datum": _dt.datetime.now().isoformat(timespec="seconds"),
+        "scans": [{"bestand": a.image.name, "dpi": round(float(a.dpi)), "nummer": a.num} for a in scans],
+        "ring_ontrold": f"ring-ontrold-{scans[0].num}.png",
+        "draaiing_scan_2": None if shift is None else round(float(shift), 2),
+        "waarschuwingen": warnings,
+        "regels": [{
+            "tekst": ln.text, "zekerheid": round(float(ln.score), 3), "status": ln.status,
+            "straal_mm": round(float(ln.r_mm), 2), "hoek_begin": round(float(ln.a0), 1), "hoek_lengte": round(float(ln.span), 1),
+            "regelhoogte_mm": round(float(ln.height_mm), 2), "stand": ln.orientation,
+            "per_scan": [{"scan": n, "tekst": t, "zekerheid": round(float(sc), 3)} for n, t, sc in ln.sources],
+            "andere_lezingen": [t for t, _ in ln.alternatives][:5],
+        } for ln in lines],
+    }
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def process(image: Path, out_dir: Path, *, dpi: float | None = None, name: str = "",

@@ -33,6 +33,28 @@ Los van de grote CD-Ripper-app in deze repo: geen rippen, geen Discogs, geen ana
 
 Een bestaande scan (PNG/TIFF, met dpi in het bestand) kan ook: **Bestaande scan lezen…**.
 
+### Nakijken
+
+Na het lezen gaat het venster **Nakijken** vanzelf open (later ook via **Nakijken…**, ook voor
+een eerdere uitslag `binnenring-N.json`):
+
+- links de ontrolde ring (vier kwarten onder elkaar), met zoomen, **Contrast omdraaien**,
+  **Spiegelen** en **Op zijn kop**;
+- rechts per gevonden regel een veld met wat de OCR las, groen (zeker) of oranje (twijfel), en
+  een **soort**: `Matrix / Runout`, `Mastering SID Code`, `Mould SID Code` of `Other` (de namen
+  van Discogs; IFPI L… en IFPI … worden vooraf herkend);
+- klik op een veld: het beeld springt naar die plek, zoomt in en zet gespiegelde of omgekeerde
+  tekst meteen leesbaar neer;
+- verbeter de tekst, haal een veld weg (✕) of voeg er een toe voor tekst die de OCR miste;
+- **Opslaan** schrijft `binnenring-N-gecontroleerd.txt` (per regel `Soort: tekst`) en
+  `binnenring-N-gecontroleerd.json`. Daarin staat per veld zowel de tekst na controle als wat de
+  OCR las (`ocr_tekst`, `ocr_zekerheid`, `gewijzigd`, `toegevoegd`) en de plek op de ring. Het
+  formaat staat beschreven bovenin `ringscan/review.py`. Opnieuw openen gaat verder met de
+  gecontroleerde versie.
+
+Naast `binnenring-N.txt` schrijft de app ook `binnenring-N.json`: de OCR-uitslag met per regel
+tekst, zekerheid, status, straal, hoek en stand.
+
 ### Tweede scan voor meer zekerheid
 
 Na de eerste scan kun je **Tweede scan (zelfde cd)** kiezen (of **Tweede bestaande scan…**).
