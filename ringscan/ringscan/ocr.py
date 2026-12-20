@@ -172,8 +172,9 @@ class Reader:
 
 def gap_spaces(info) -> str | None:
     """Spaties uit de witruimte. Het leesmodel laat een spatie tussen ver uit elkaar staande
-    groepen (DTM-1240-2   063005-10) soms weg. Waar het gat tussen twee tekens minstens 1,8×
-    de gewone tekenafstand is, hoort een spatie; spaties van het model zelf blijven staan."""
+    groepen (DTM-1240-2   063005-10) soms weg. Waar het gat tussen twee tekens minstens 2,3×
+    de gewone tekenafstand is, hoort een spatie (niet lager: brede letters als M in een
+    dot-matrixregel gaven 'GERM ANY'); spaties van het model zelf blijven staan."""
     words, cols = info.words, info.word_cols
     chars = [(c, x, wi) for wi, (w, cs) in enumerate(zip(words, cols)) for c, x in zip(w, cs)]
     if len(chars) < 6:
@@ -186,7 +187,7 @@ def gap_spaces(info) -> str | None:
         return None
     out = chars[0][0]
     for a, b in zip(chars, chars[1:]):
-        if b[2] != a[2] or b[1] - a[1] >= 1.8 * med:
+        if b[2] != a[2] or b[1] - a[1] >= 2.3 * med:
             out += " "
         out += b[0]
     return out
@@ -316,7 +317,7 @@ JOIN_GAP_MM = 10.0  # stukken van één regel met hooguit zoveel ruimte ertussen
 def _joinable(a: Reading, b: Reading) -> bool:
     """Horen twee stukken bij één regel? Zelfde stand, ongeveer dezelfde straal en letterhoogte,
     en ze overlappen een beetje of er zit hooguit een gewone spatie tussen (tot JOIN_GAP_MM,
-    en niet meer dan 5× de letterhoogte). Een groter gat scheidt aparte velden, ook als het
+    en niet meer dan 2,5× de letterhoogte). Een groter gat scheidt aparte velden, ook als het
     lettertype gelijk is (GRACD208 … en MADE IN U.K. BY PDO aan de overkant)."""
     if a.orientation != b.orientation:
         return False
@@ -324,7 +325,7 @@ def _joinable(a: Reading, b: Reading) -> bool:
     if abs(a.r_mm - b.r_mm) > 0.5 * h or h > 1.5 * min(a.height_mm, b.height_mm):
         return False
     r = (a.r_mm + b.r_mm) / 2
-    deg = min(JOIN_GAP_MM, 5 * h) / r * 180 / math.pi
+    deg = min(JOIN_GAP_MM, 2.5 * h) / r * 180 / math.pi
     max_ov = 0.4 * min(a.span, b.span)
     return any(-max_ov <= g <= deg for g in (_gap(a, b), _gap(b, a)))
 

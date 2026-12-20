@@ -125,12 +125,16 @@ def analyse(image: Path, folder: Path, n: int = 1, *, dpi: float | None = None, 
             # kost seconden. De resolutie staat in binnenring-<nr>.txt.
             os.replace(image, shown)
         elif image.resolve() != shown.resolve():
+            # Altijd deze scan wegschrijven (tot 0.1.4 bleef een oude scan.png staan als die er
+            # al was; met de doorlopende nummering bestaat scan-<nr> nooit vooraf).
+            saved = False
             with Image.open(image) as im:
                 has_dpi = bool(im.info.get("dpi"))
                 if not has_dpi and shown.suffix in (".png", ".tif", ".tiff"):
                     # Resolutie erin zetten, zodat de scan later opnieuw te lezen is.
-                    im.save(shown, dpi=(scan.dpi, scan.dpi))
-            if not shown.exists():
+                    im.save(shown, dpi=(scan.dpi, scan.dpi), compress_level=1)
+                    saved = True
+            if not saved:
                 shutil.copy2(image, shown)
 
     progress(f"Scan {n}: ring ontrollen", 0.05)
