@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 import tkinter as tk
 import tkinter.font as tkfont
 from pathlib import Path
@@ -23,7 +24,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageOps, ImageTk
 
-from . import __version__, naps2, pipeline, review, session
+from . import __version__, discogs, match, naps2, pipeline, review, session
 
 DPI_CHOICES = ["1200", "2400", "3200", "4800"]
 
@@ -56,7 +57,7 @@ def _settings_file() -> Path:
 
 def load_settings() -> dict:
     s = {"dpi": "4800", "out_dir": str(Path.home() / "Documents" / "CD-binnenring"),
-         "naps2": "", "profile": naps2.PROFILE}
+         "naps2": "", "profile": naps2.PROFILE, "dump": r"D:\discogs"}
     try:
         s.update(json.loads(_settings_file().read_text(encoding="utf-8")))
     except (OSError, ValueError):
@@ -152,7 +153,7 @@ class App:
         steps = ttk.Frame(root, padding=(20, 4, 20, 12))
         steps.pack(fill="x")
         self.step_tiles = []
-        for i, name in enumerate(("Cd en naam", "Scannen", "Controleren en opslaan")):
+        for i, name in enumerate(("Cd en naam", "Scannen", "Controleren en opslaan", "Zoeken op Discogs")):
             t = tk.Frame(steps, background=CARD, highlightthickness=1, highlightbackground=LINE)
             t.pack(side="left", fill="x", expand=True, padx=(0 if i == 0 else 8, 0))
             dot = tk.Label(t, text=str(i + 1), width=2, font=(self.ui, 10, "bold"), background=LINE, foreground=TEXT2)
@@ -429,6 +430,8 @@ class App:
                     res, secs = val
                     self.last = res
                     self.show_step3(res.txt.with_suffix(".json"), scan_note=f"{self.s['dpi']} dpi, {int(secs) // 60}:{int(secs) % 60:02d}")
+                elif kind == "discogs":
+                    self.show_discogs(val)
                 elif kind == "error":
                     messagebox.showerror("Mislukt", val)
                     try:
@@ -531,10 +534,9 @@ class App:
                                     state="normal" if self.last is not None and len(self.last.scans) < 2 else "disabled")
         self.btn_scan2.pack(side="left")
         ttk.Button(fb, text="Map openen", command=lambda: self.session and open_path(self.session)).pack(side="left", padx=8)
+        ttk.Button(fb, text="Zoeken op Discogs →", command=self.show_step4).pack(side="right", padx=(8, 0))
         ttk.Button(fb, text="Opslaan en afsluiten", style="Big.Accent.TButton", command=lambda: self.save(close=True)).pack(side="right")
         ttk.Button(fb, text="Opslaan", command=lambda: self.save(close=False)).pack(side="right", padx=8)
-        tk.Label(fb, text="Klaar? Opslaan en afsluiten bewaart alles en sluit de cd af.", font=(self.ui, 9),
-                 background="#FAFAFA", foreground=TEXT2).pack(side="right", padx=8)
 
         self.build_rows()
 
@@ -793,6 +795,131 @@ class App:
             self.build_rows()
             self.update_head()
 
+    # ================================================================ stap 4: zoeken op Discogs
+    def show_step4(self):
+        if self.json_path is None or self.busy:
+            return
+        if self.dirty:
+            self.save(close=False)
+            if self.dirty:
+                return
+        lines = [match.RingLine(f["tekst"].strip(), self.sure(f), [], f["soort"], bool(f.get("gecontroleerd")))
+                 for f in self.fields if f["tekst"].strip()]
+        self.clear()
+        self.set_step(4)
+        c = self.card(self.body)
+        top = tk.Frame(c, background=CARD, padx=16, pady=12)
+        top.pack(fill="x")
+        tk.Label(top, text="Zoeken op Discogs", font=(self.ui, 12, "bold"), background=CARD, foreground=TEXT).pack(anchor="w")
+        codes = " · ".join(ln.text for ln in lines) or "geen codes"
+        tk.Label(top, text=f"Gezocht met: {codes}", font=(self.mono, 10), background=CARD, foreground=TEXT2,
+                 anchor="w", justify="left", wraplength=1050).pack(anchor="w", pady=(4, 0))
+        self.status = tk.StringVar(value="Zoeken in de Discogs-dump…")
+        tk.Label(top, textvariable=self.status, font=(self.ui, 10), background=CARD, foreground=TEXT,
+                 anchor="w", justify="left", wraplength=1050).pack(anchor="w", pady=(8, 4))
+        self.pb = ttk.Progressbar(top, maximum=1.0)
+        self.pb.pack(fill="x")
+
+        wrap = ttk.Frame(self.body)
+        wrap.pack(fill="both", expand=True, pady=(12, 8))
+        self.res_canvas = tk.Canvas(wrap, background=BG, highlightthickness=0)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=self.res_canvas.yview)
+        self.res_canvas.configure(yscrollcommand=sb.set)
+        self.res_canvas.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.res_frame = tk.Frame(self.res_canvas, background=BG)
+        win = self.res_canvas.create_window((0, 0), window=self.res_frame, anchor="nw")
+        self.res_frame.bind("<Configure>", lambda e: self.res_canvas.configure(scrollregion=self.res_canvas.bbox("all")))
+        self.res_canvas.bind("<Configure>", lambda e: self.res_canvas.itemconfigure(win, width=e.width))
+        self.res_canvas.bind_all("<MouseWheel>", lambda e: self.step == 4 and self.res_canvas.yview_scroll(
+            -1 if e.delta > 0 else 1, "units"), add="+")
+
+        fb = tk.Frame(self.foot, background="#FAFAFA", padx=20, pady=10)
+        fb.pack(fill="x")
+        ttk.Button(fb, text="← Terug naar controleren", style="Accent.TButton",
+                   command=lambda: not self.busy and self.show_step3(self.json_path)).pack(side="left")
+        ttk.Button(fb, text="Map openen", command=lambda: self.session and open_path(self.session)).pack(side="left", padx=8)
+        tk.Label(fb, text="Alleen bekijken: er wordt nog niets met de gevonden cd's gedaan.", font=(self.ui, 9),
+                 background="#FAFAFA", foreground=TEXT2).pack(side="right")
+
+        if not lines:
+            self.status.set("Er zijn geen codes om mee te zoeken. Ga terug en vul ze in.")
+            return
+        self.busy = True
+        self.btn_new.config(state="disabled")
+        threading.Thread(target=self._wrap, args=(self._discogs_job, Path(self.s.get("dump") or ""), lines),
+                         daemon=True).start()
+
+    def _discogs_job(self, dump: Path, lines):
+        if not str(dump) or not (dump / discogs.RELEASES).exists():
+            raise RuntimeError(f"Geen Discogs-dump gevonden in '{dump}'. Kies de juiste map bij ⋯ → Instellingen.")
+        self._progress("Discogs-index openen", 0.02)
+        idx = discogs.Index(dump)
+        try:
+            res = match.search(idx, lines, self._progress)
+            info = idx.info
+        finally:
+            idx.close()
+        self.q.put(("discogs", (res, info)))
+
+    VERDICT = {
+        "gevonden": "Gevonden: precies één cd past, zonder tegenspraak.",
+        "gelijk": "Gevonden, maar meerdere cd's hebben precies dezelfde ringgegevens. Kijk naar hoes, boekje of barcode.",
+        "waarschijnlijk": "Waarschijnlijk gevonden: de matrix klopt, maar een mould-code staat er niet bij.",
+        "kandidaten": "Mogelijke cd's, geen eenduidige match. Kijk per cd wat klopt en wat niet.",
+        "geen": "Geen cd in de dump met deze codes. Misschien staat deze persing (nog) niet op Discogs.",
+        "leeg": "Niets om mee te zoeken.",
+    }
+    OUTCOME = {"gelijk": ("✓", OK_FG, "staat erbij"), "bijna": ("≈", OK_FG, "bijna gelijk"),
+               "deels": ("~", CHK_FG, "deels"), "woorden": ("+", TEXT2, "woorden komen voor"),
+               "verschilt": ("✗", "#C50F1F", "tegenspraak"), "ontbreekt": ("·", TEXT2, "niet op Discogs")}
+
+    def show_discogs(self, val):
+        res, info = val
+        if self.step != 4:
+            return
+        n = len(res.candidates)
+        extra = f" ({info.releases:_} cd's in de dump)".replace("_", ".") if info else ""
+        self.status.set(self.VERDICT.get(res.verdict, res.verdict) + (f"  {n} cd's in de lijst{extra}." if n else extra))
+        try:
+            self.pb["value"] = 1.0
+        except tk.TclError:
+            pass
+        winners = {id(c) for c in res.winners}
+        for i, cand in enumerate(res.candidates[:25], 1):
+            rel = cand.rel
+            pct = 100 * cand.score / res.total if res.total else 0
+            fr = tk.Frame(self.res_frame, background=CARD, highlightthickness=2,
+                          highlightbackground=OK_FG if id(cand) in winners else LINE)
+            fr.pack(fill="x", pady=4)
+            g = tk.Frame(fr, background=CARD, padx=14, pady=10)
+            g.pack(fill="x")
+            g.columnconfigure(1, weight=1)
+            tk.Label(g, text=f"{i}", width=2, font=(self.ui, 11, "bold"), background=CARD, foreground=TEXT2).grid(row=0, column=0, sticky="n")
+            tk.Label(g, text=match.describe(rel), font=(self.ui, 11, "bold"), background=CARD, foreground=TEXT,
+                     anchor="w", justify="left", wraplength=880).grid(row=0, column=1, sticky="w")
+            tk.Label(g, text=f"{pct:.0f}%", font=(self.ui, 11, "bold"), background=CARD,
+                     foreground=OK_FG if id(cand) in winners else TEXT2).grid(row=0, column=2, sticky="e", padx=(8, 0))
+            link = tk.Label(g, text=match.url(rel), font=(self.ui, 9, "underline"), background=CARD, foreground=ACCENT,
+                            cursor="hand2", anchor="w")
+            link.grid(row=1, column=1, sticky="w", pady=(0, 6))
+            link.bind("<Button-1>", lambda e, u=match.url(rel): webbrowser.open(u))
+            for k, r in enumerate(cand.results):
+                mark, col, _ = self.OUTCOME.get(r.outcome, ("?", TEXT2, r.outcome))
+                row = tk.Frame(g, background=CARD)
+                row.grid(row=2 + k, column=1, columnspan=2, sticky="w")
+                tk.Label(row, text=mark, width=2, font=(self.ui, 10, "bold"), background=CARD, foreground=col).pack(side="left")
+                tk.Label(row, text=r.line.text, font=(self.mono, 10), background=CARD, foreground=TEXT,
+                         width=26, anchor="w").pack(side="left")
+                note = r.note[2:] if r.note.startswith("= ") else r.note
+                txt = f"staat op Discogs als {note}" if r.outcome == "gelijk" else (
+                    f"bijna gelijk aan {note}" if r.outcome == "bijna" else note[:1].upper() + note[1:])
+                tk.Label(row, text=txt, font=(self.ui, 9), background=CARD, foreground=col if r.outcome == "verschilt" else TEXT2,
+                         anchor="w", justify="left", wraplength=760).pack(side="left", padx=(8, 0))
+        if n > 25:
+            tk.Label(self.res_frame, text=f"En nog {n - 25} cd's met een lagere score.", background=BG,
+                     foreground=TEXT2, font=(self.ui, 9)).pack(anchor="w", pady=6)
+
     # ================================================================ instellingen
     def do_settings(self):
         w = tk.Toplevel(self.root)
@@ -805,6 +932,7 @@ class App:
         dpi = tk.StringVar(value=self.s["dpi"])
         exe = tk.StringVar(value=self.s.get("naps2", ""))
         prof = tk.StringVar(value=self.s.get("profile", naps2.PROFILE))
+        dump = tk.StringVar(value=self.s.get("dump", ""))
 
         def pick(var, folder=True):
             d = (filedialog.askdirectory(initialdir=var.get() or str(Path.home()), parent=w) if folder else
@@ -828,10 +956,14 @@ class App:
         found = naps2.find_console(exe.get())
         ttk.Label(f, text=(f"NAPS2: {found}" if found else "NAPS2 niet gevonden") + f"\n{pc.note}",
                   style="Cap.TLabel", wraplength=520, justify="left").grid(row=8, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        ttk.Label(f, text="Discogs-map (met cd_releases.jsonl en de binnenring-index)").grid(row=9, column=0, sticky="w", pady=(14, 0))
+        ttk.Entry(f, textvariable=dump, width=60).grid(row=10, column=0, sticky="we")
+        ttk.Button(f, text="Kiezen…", command=lambda: pick(dump)).grid(row=10, column=1, padx=(6, 0))
 
         def ok():
             self.s.update(out_dir=out.get().strip() or self.s["out_dir"], dpi=dpi.get(),
-                          naps2=exe.get().strip(), profile=prof.get().strip() or naps2.PROFILE)
+                          naps2=exe.get().strip(), profile=prof.get().strip() or naps2.PROFILE,
+                          dump=dump.get().strip())
             self.remember()
             w.destroy()
             if self.step == 1:
@@ -840,7 +972,7 @@ class App:
                 self.show_step2()
 
         bb = ttk.Frame(f)
-        bb.grid(row=9, column=0, columnspan=2, sticky="e", pady=(18, 0))
+        bb.grid(row=11, column=0, columnspan=2, sticky="e", pady=(18, 0))
         ttk.Button(bb, text="Annuleren", command=w.destroy).pack(side="right")
         ttk.Button(bb, text="OK", command=ok, style="Accent.TButton").pack(side="right", padx=6)
         return w

@@ -88,6 +88,14 @@ Scan 2 komt in dezelfde map met het volgende nummer; het samengevoegde resultaat
 `binnenring-1+2.txt` en `ring-gelezen-1+2.png`.
 Zonder tweede scan blijft alles bij die ene scan.
 
+### Stap 4: Zoeken op Discogs
+
+Met **Zoeken op Discogs →** (onderaan stap 3) worden de codes eerst opgeslagen en daarna opgezocht
+in de lokale Discogs-dump (map bij ⋯ → Instellingen, standaard `D:\discogs`, met `cd_releases.jsonl`
+en `binnenring-index.sqlite`). Je ziet een lijst met cd's, per cd een link naar Discogs en per code
+waar hij op Discogs staat (✓ gelijk, ≈ bijna, ✗ tegenspraak, · niet ingevuld). Er wordt nog niets
+met de uitkomst gedaan. **← Terug naar controleren** brengt je terug naar stap 3.
+
 ## Hoe het werkt
 
 1. **Scan** – `NAPS2.Console.exe -p "CD binnenring" --dpi … --pagesize 95x95mm --bitdepth gray`:
