@@ -33,6 +33,7 @@ ORIENTATIONS = {
     "gespiegeld, op zijn kop": lambda a: a[::-1, :],
 }
 
+_DEBUG = bool(__import__("os").environ.get("RINGSCAN_DEBUG"))
 _ALLOWED = re.compile(r"[^A-Za-z0-9 .,:;/\\\-+&#()'*@=_]")
 
 
@@ -47,6 +48,9 @@ class Reading:
     polarity: str
     height_mm: float
     alternatives: list[tuple[str, float]] = field(default_factory=list)
+    # Beste lezing per stand (tekst, zekerheid, polariteit): om achteraf een andere stand te
+    # kunnen kiezen als de rest van de ring daar duidelijk voor pleit.
+    by_orient: dict = field(default_factory=dict)
 
     @property
     def span(self) -> float:
@@ -89,6 +93,26 @@ class Reader:
             pass
         return text, float(r.scores[0])
 
+    def deghost_read(self, img: np.ndarray, text: str) -> tuple[str, float] | None:
+        """Leest `img` (tekst licht) opnieuw met de schaduw van dubbel geslagen tekst weggerekend.
+        Geeft de langste lezing die de oude bevat en zeker genoeg is, of None."""
+        n1 = text.replace(" ", "")
+        found = None
+        for dx, dy in ghost_offsets(img):
+            t, sc = self.recognize(deghost(img, dx, dy))
+            t = clean(t)
+            if _DEBUG:
+                print("  ghost", dx, dy, t, round(sc, 3), flush=True)
+            n2 = t.replace(" ", "")
+            new_ifpi = "IFPI" in n2 and "IFPI" not in n1
+            if len(n2) > len(n1) and n1 in n2 and sc >= (0.6 if new_ifpi else 0.7):
+                key = (new_ifpi, len(n2), sc)
+                if found is None or key > found[2]:
+                    found = (t, sc, key)
+        if found is not None:
+            found = found[:2]
+        return found
+
     # -- de hele ring
     def read_ring(self, scan: ring.Scan, cx: float, cy: float, min_score: float = 0.6) -> list[Reading]:
         bands = []
@@ -101,7 +125,7 @@ class Reader:
             self.progress(f"Band {i + 1} van {len(bands)} ({b0:.1f}–{b1:.1f} mm) lezen", i / len(bands))
             found += self._read_band(scan, cx, cy, b0, b1, min_score)
         self.progress("Lezingen samenvoegen", 1.0)
-        return merge(found)
+        return merge(prefer_common_orientation(found))
 
     def _read_band(self, scan, cx, cy, b0, b1, min_score) -> list[Reading]:
         ppm = min(OUT_PPM, scan.ppm)
@@ -113,7 +137,13 @@ class Reader:
         chunk = int(CHUNK_MM * ppm)
         step = int((CHUNK_MM - OVERLAP_MM) * ppm)
         out = []
-        for polarity, img in (("licht op donker", band), ("donker op licht", 255 - band)):
+        # Reliëftekst (in het doorzichtige plastic geperst, zoals veel mould-SID-codes) geeft
+        # nauwelijks contrast: alleen een dun randje licht. Een tophat ter breedte van een
+        # lettersteel haalt die randjes eruit; dat beeld wordt apart gezocht en gelezen.
+        rel = relief(raw, ppm)
+        sources = [("licht op donker", band, band), ("donker op licht", 255 - band, band),
+                   ("reliëf", rel, rel)]
+        for polarity, img, src in sources:
             for x0 in range(0, max(1, W - int(OVERLAP_MM * ppm)), step):
                 piece = img[:, x0:x0 + chunk]
                 for box, dscore in self.detect(piece):
@@ -127,14 +157,20 @@ class Reader:
                     # beter in beeld.
                     if (by0 <= 1 or by1 >= H - 1) and bh < H * 0.8:
                         continue
-                    crop = band[by0:by1, x0 + bx0:x0 + bx1]
+                    cy0, cy1 = by0, by1
+                    crop = src[cy0:cy1, x0 + bx0:x0 + bx1]
+                    pols = {"licht op donker": suppress_blocks(crop),
+                            "donker op licht": suppress_blocks(255 - crop)}
                     best = None
+                    per: dict = {}
                     for oname, f in ORIENTATIONS.items():
-                        for pname, c in (("licht op donker", crop), ("donker op licht", 255 - crop)):
+                        for pname, c in pols.items():
                             text, score = self.recognize(np.ascontiguousarray(f(c)))
                             text = clean(text)
                             if not text:
                                 continue
+                            if oname not in per or rank(text, score) > rank(*per[oname][:2]):
+                                per[oname] = (text, score, pname)
                             if best is None or rank(text, score) > rank(best[0], best[1]):
                                 best = (text, score, oname, pname)
                     # Zwakke tekens naast de gevonden regel (de dot-matrix 'IFPI' voor '0404')
@@ -145,15 +181,30 @@ class Reader:
                     if best is not None:
                         ext = 3 * bh
                         gx0, gx1 = max(0, x0 + bx0 - ext), min(W, x0 + bx1 + ext)
-                        wide = band[by0:by1, gx0:gx1]
+                        wide = src[cy0:cy1, gx0:gx1]
                         f = ORIENTATIONS[best[2]]
                         c = wide if best[3] == "licht op donker" else 255 - wide
-                        t2, s2 = self.recognize(np.ascontiguousarray(f(c)))
+                        wimg = np.ascontiguousarray(f(suppress_blocks(c)))
+                        t2, s2 = self.recognize(wimg)
                         t2 = clean(t2)
                         n1, n2 = best[0].replace(" ", ""), t2.replace(" ", "")
-                        if len(n2) > len(n1) and n1 in n2 and s2 >= max(0.7, best[1] - 0.15):
+                        # 'IFPI' is een vast woord: komt het er bij het ruimer lezen bij, dan
+                        # mag de lezing wat minder zeker zijn (zwakke reliëf- of puntletters).
+                        new_ifpi = "IFPI" in n2 and "IFPI" not in n1
+                        if len(n2) > len(n1) and n1 in n2 and s2 >= (0.55 if new_ifpi else max(0.7, best[1] - 0.15)):
                             best = (t2, s2, best[2], best[3])
                             ex0, ex1 = gx0 - x0, gx1 - x0
+                        # Dubbel geslagen tekst (een schaduwkopie, iets verschoven): de
+                        # schaduw wegrekenen en opnieuw lezen. Alleen bij korte of twijfelachtige
+                        # lezingen, en alleen als er dan meer (met de oude lezing erin) staat.
+                        if sum(ch.isalnum() for ch in best[0]) < 8 or best[1] < 0.9:
+                            g = self.deghost_read(wimg, best[0])
+                            if g is not None:
+                                best = (g[0], g[1], best[2], best[3])
+                                ex0, ex1 = gx0 - x0, gx1 - x0
+                        per[best[2]] = (best[0], best[1], best[3])
+                    if _DEBUG and best is not None:
+                        print("DBG", polarity, round(b0, 1), x0 + bx0, best, "wide:", (t2, round(s2, 3)), flush=True)
                     # Korte lezingen (2-3 tekens) zijn vaak krassen of streepjes: strenger.
                     short = best is not None and sum(c.isalnum() for c in best[0]) < 4
                     if best is None or best[1] < (max(min_score, 0.8) if short else min_score):
@@ -164,10 +215,103 @@ class Reader:
                         r_mm=b1 - yc / ppm,
                         a0=((x0 + ex0) * deg_per_px) % 360,
                         a1=((x0 + ex1) * deg_per_px) % 360,
-                        orientation=best[2], polarity=best[3],
-                        height_mm=bh / ppm,
+                        orientation=best[2],
+                        polarity=best[3] if src is band else f"reliëf, {best[3]}",
+                        height_mm=bh / ppm, by_orient=per,
                     ))
         return out
+
+
+def relief(raw: np.ndarray, ppm: float) -> np.ndarray:
+    """Dunne lichte randjes (reliëf in het plastic) uit de ruwe band, als uint8."""
+    k = max(3, int(round(0.18 * ppm)) | 1)
+    a = raw.astype(np.float32)
+    th = cv2.morphologyEx(a, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    th = cv2.GaussianBlur(th, (0, 0), 1.0)
+    hi = float(np.percentile(th, 99.7)) or 1.0
+    n = np.clip(th / hi * 255, 0, 255).astype(np.uint8)
+    # Lokaal contrast in vakken van ~4 mm langs de ring (zoals een korte uitsnede).
+    tiles = (max(1, n.shape[1] // max(8, int(4 * ppm))), 1)
+    return cv2.createCLAHE(2.0, tiles).apply(n)
+
+
+def suppress_blocks(p: np.ndarray) -> np.ndarray:
+    """`p` met de tekst licht. Vlakke, gevulde rechthoeken (de blokjes van de streepjesring rond
+    de tekst) worden weggepoetst: half in beeld leest het model ze als een '1' of 'I'. Letters
+    (ook een '1' of 'I') zijn smaller dan een kwart van de regelhoogte of niet zo gevuld; alleen
+    aan de rand van het kader mag een smal vlak blok weg."""
+    H, W = p.shape
+    if H < 6 or W < 6:
+        return p
+    _, b = cv2.threshold(p, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(b, connectivity=8)
+    out = None
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if h < 0.45 * H or a < 0.8 * w * h:
+            continue
+        if w >= 0.25 * H or x <= 1 or x + w >= W - 1:
+            if out is None:
+                out = p.copy()
+                bg = np.uint8(np.percentile(p, 30))
+            out[lab == i] = bg
+    return p if out is None else out
+
+
+def ghost_offsets(img: np.ndarray, k: int = 6) -> list[tuple[int, int]]:
+    """De sterkste verschuivingen (dx, dy) waarbij het beeld op zichzelf lijkt (autocorrelatie),
+    beide richtingen. Bij dubbel geslagen tekst zit de schaduw daar tussen."""
+    a = img.astype(np.float32)
+    a -= cv2.GaussianBlur(a, (0, 0), max(2.0, img.shape[0] / 4))
+    F = np.fft.fft2(a)
+    ac = np.fft.fftshift(np.real(np.fft.ifft2(F * np.conj(F))))
+    h, w = ac.shape
+    cy, cx = h // 2, w // 2
+    yy, xx = np.mgrid[:h, :w]
+    d = np.hypot(yy - cy, xx - cx)
+    ac[(d < 4) | (d > max(8.0, img.shape[0] * 0.8))] = -np.inf
+    ac[:, :cx] = -np.inf
+    ac[:cy, cx] = -np.inf
+    out = []
+    for _ in range(k):
+        y, x = np.unravel_index(int(np.argmax(ac)), ac.shape)
+        if not np.isfinite(ac[y, x]):
+            break
+        out += [(x - cx, y - cy), (cx - x, cy - y)]
+        ac[max(0, y - 3):y + 4, max(0, x - 3):x + 4] = -np.inf
+    return out
+
+
+def deghost(img: np.ndarray, dx: int, dy: int) -> np.ndarray:
+    """min(beeld, beeld verschoven over (dx, dy)): wat alleen in de schaduw licht is, valt weg."""
+    M = np.float32([[1, 0, -dx], [0, 1, -dy]])
+    s = cv2.warpAffine(img, M, (img.shape[1], img.shape[0]), borderMode=cv2.BORDER_REPLICATE)
+    return np.ascontiguousarray(np.minimum(img, s))
+
+
+def prefer_common_orientation(found: list[Reading], margin: float = 0.2) -> list[Reading]:
+    """Ondersteboven gelezen cijfers lijken vaak ook op cijfers (827 709-2 01 ↔ 10 2-602 228).
+    De stand waarin de ring zeker en lang gelezen wordt, geldt als de stand van de cd; een lezing
+    in een andere stand wordt omgezet als die stand voor hetzelfde stuk bijna even zeker was.
+    Echt anders staande tekst (veel zekerder in zijn eigen stand) blijft zoals hij is."""
+    weight: dict[str, float] = {}
+    for r in found:
+        n = sum(c.isalnum() for c in r.text)
+        if r.score >= 0.9 and n >= 6:
+            weight[r.orientation] = weight.get(r.orientation, 0.0) + n * r.score
+    if not weight:
+        return found
+    main = max(weight, key=weight.get)
+    if weight[main] < 2 * sum(v for k, v in weight.items() if k != main):
+        return found  # geen duidelijke stand
+    for r in found:
+        alt = r.by_orient.get(main)
+        if r.orientation == main or alt is None:
+            continue
+        n_alt, n = sum(c.isalnum() for c in alt[0]), sum(c.isalnum() for c in r.text)
+        if alt[1] >= r.score - margin and n_alt >= 0.6 * n:
+            r.text, r.score, r.orientation, r.polarity = alt[0], alt[1], main, alt[2]
+    return found
 
 
 def gap_spaces(info) -> str | None:
@@ -200,6 +344,8 @@ def clean(text: str) -> str:
     text = re.sub(r"\s+", " ", text).strip(" .,:;-")
     # SID-codes staan als "IFPI L134" / "IFPI 0172" (zo ook op Discogs); de spatie na IFPI
     # valt bij het lezen vaak weg.
+    # Bekende misleesvormen van het woord IFPI vlak voor een code (zwakke letters).
+    text = re.sub(r"(?<![A-Z0-9])(?:[ILT1|][FE][PFR][I1|]?|[FE][PFR][I1|]|HPI)(?=\s?(?:L\s?)?[0-9])", "IFPI", text)
     text = re.sub(r"\bIFPI(?=[A-Z0-9])", "IFPI ", text)
     alnum = [c for c in text if c.isalnum()]
     if all(c in "1Il|!iJ0O" for c in alnum):
@@ -322,10 +468,11 @@ def _joinable(a: Reading, b: Reading) -> bool:
     if a.orientation != b.orientation:
         return False
     h = max(a.height_mm, b.height_mm)
-    if abs(a.r_mm - b.r_mm) > 0.5 * h or h > 1.5 * min(a.height_mm, b.height_mm):
+    lo = min(a.height_mm, b.height_mm)
+    if abs(a.r_mm - b.r_mm) > 0.5 * h or h > 1.3 * lo:
         return False
     r = (a.r_mm + b.r_mm) / 2
-    deg = min(JOIN_GAP_MM, 2.5 * h) / r * 180 / math.pi
+    deg = min(JOIN_GAP_MM, 2.5 * lo) / r * 180 / math.pi
     max_ov = 0.4 * min(a.span, b.span)
     return any(-max_ov <= g <= deg for g in (_gap(a, b), _gap(b, a)))
 
