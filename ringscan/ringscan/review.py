@@ -186,13 +186,13 @@ class Review(tk.Toplevel):
         self.selected: int | None = None
         self.rows: list[dict] = []
 
-        pane = ttk.PanedWindow(self, orient="vertical")
-        pane.pack(fill="both", expand=True)
-        self.pane, self.first_fit = pane, True
+        # Geen verschuifbare scheiding: op Windows kon die de strook bij het openen helemaal
+        # dichtklappen. De strook krijgt bij "Hele ring" zelf de juiste hoogte.
+        self.first_fit = True
 
         # ---- boven: de hele ring als één strook
-        top = ttk.Frame(pane)
-        pane.add(top, weight=2)
+        top = ttk.Frame(self)
+        top.pack(fill="x")
         tb = ttk.Frame(top, padding=4)
         tb.pack(fill="x")
         self.tb = tb
@@ -227,11 +227,12 @@ class Review(tk.Toplevel):
         self.canvas.bind("<B1-Motion>", lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
 
         # ---- onder: de velden
-        bottom = ttk.Frame(pane, padding=6)
-        pane.add(bottom, weight=3)
+        ttk.Separator(self, orient="horizontal").pack(fill="x", pady=(2, 0))
+        bottom = ttk.Frame(self, padding=6)
+        bottom.pack(fill="both", expand=True)
         head = ttk.Frame(bottom)
         head.pack(fill="x")
-        ttk.Label(head, text="Gevonden tekst – verbeter waar nodig. Klik op een veld om het in beeld te zien.").pack(side="left")
+        ttk.Label(head, text="Gevonden tekst – verbeter waar nodig. Klik op een veld om het in beeld te zien.", wraplength=330).pack(side="left")
         leg = ttk.Frame(head)
         leg.pack(side="left", padx=16)
         for col, txt in ((GREEN, "zeker"), (ORANGE, "twijfel"), (WHITE, "zelf toegevoegd")):
@@ -254,7 +255,13 @@ class Review(tk.Toplevel):
         self.list_canvas.bind("<Configure>", lambda e: self.list_canvas.itemconfigure(self.list_win, width=e.width))
 
         self.build_rows()
-        self.after(80, self.fit)
+        # Pas passend maken als het venster echt op het scherm staat (en dus een breedte heeft).
+        self.canvas.bind("<Configure>", self._first_configure, add="+")
+
+    def _first_configure(self, event):
+        if self.first_fit and event.width > 300:
+            self.first_fit = False
+            self.after_idle(self.fit)
 
     # ---------------------------------------------------------------- beeld
     def render(self):
@@ -314,13 +321,10 @@ class Review(tk.Toplevel):
         w = max(200, self.canvas.winfo_width())
         self.set_zoom(w / self.base.width)
         self.canvas.xview_moveto(0)
-        if self.first_fit:
-            # De strook precies in beeld, de rest van het venster voor de velden.
-            self.first_fit = False
-            try:
-                self.pane.sashpos(0, int(self.base.height * self.zoom) + self.tb.winfo_height() + 22)
-            except tk.TclError:
-                pass
+        # De strook precies in beeld (niet lager dan 140 px, niet hoger dan 45% van het venster);
+        # de rest van het venster is voor de velden.
+        h = int(self.base.height * self.zoom)
+        self.canvas.configure(height=max(140, min(h, int(0.45 * max(400, self.winfo_height())))))
 
     def toggle_invert(self):
         self.inverted = not self.inverted
@@ -384,7 +388,7 @@ class Review(tk.Toplevel):
                               state="readonly")
             cb.pack(side="left", padx=4)
             hint = tk.Label(top, text=KIND_HELP.get(f["soort"], ""), background=fr["background"],
-                            foreground="#555", anchor="w", justify="left", wraplength=560)
+                            foreground="#555", anchor="w", justify="left", wraplength=420)
             hint.pack(side="left", padx=8, fill="x", expand=True)
             tk.Button(top, text="✕", command=lambda i=i: self.remove(i), relief="flat",
                       background=fr["background"]).pack(side="right")
