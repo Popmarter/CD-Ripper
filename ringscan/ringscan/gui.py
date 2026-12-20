@@ -1,5 +1,11 @@
-"""Het venster: één knop om te scannen (of een bestaande scan te openen), daarna de gelezen
-tekst en de map met binnenring.txt en de beelden."""
+"""Het venster, volgens ontwerp A (zie design/DESIGN.md): één cd tegelijk, in drie stappen.
+
+  1. Cd en naam      – een nieuwe sessie (eigen map) voor deze cd
+  2. Scannen         – NAPS2 scant de binnenring, de app leest de tekst
+  3. Controleren     – de hele ring als strook, eronder de gevonden codes om te verbeteren;
+                       "Opslaan en afsluiten" bewaart alles en sluit de cd af
+
+De kern (scannen, lezen, opslaan) zit in naps2.py, pipeline.py, session.py en review.py."""
 
 from __future__ import annotations
 
@@ -11,12 +17,27 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, naps2, pipeline, session
+from PIL import Image, ImageOps, ImageTk
+
+from . import __version__, naps2, pipeline, review, session
 
 DPI_CHOICES = ["1200", "2400", "3200", "4800"]
+
+# Kleuren uit DESIGN.md (Fluent 2, licht)
+BG = "#F3F3F3"
+CARD = "#FFFFFF"
+LINE = "#E5E5E5"
+TEXT = "#1B1B1B"
+TEXT2 = "#616161"
+ACCENT = "#0F6CBD"
+OK_FG, OK_BG = "#0E7A0D", "#F1FAF1"
+CHK_FG, CHK_BG = "#BC4B09", "#FFF9F5"
+ADD_FG, ADD_BG = "#616161", "#FAFAFA"
+SEL_BG = "#EFF6FC"
 
 
 def _settings_file() -> Path:
@@ -31,8 +52,6 @@ def load_settings() -> dict:
         s.update(json.loads(_settings_file().read_text(encoding="utf-8")))
     except (OSError, ValueError):
         pass
-    # Vanaf 0.1.4 is 4800 dpi de standaard (perfectie gaat voor snelheid); een oude, bewaarde
-    # standaard van 2400 gaat één keer mee omhoog.
     if not s.get("dpi_4800"):
         s["dpi"], s["dpi_4800"] = "4800", True
     return s
@@ -65,6 +84,11 @@ PROFILE_HELP = (
 )
 
 
+def _pick_font(*names: str) -> str:
+    have = set(tkfont.families())
+    return next((n for n in names if n in have), names[-1])
+
+
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -72,218 +96,235 @@ class App:
         self.q: queue.Queue = queue.Queue()
         self.busy = False
         self.reader = None
-        self.last = None
-        self.session: Path | None = None  # de map van de open sessie (één cd)
-        root.title(f"CD-binnenring lezen {__version__}")
-        root.geometry("1060x660")
-        root.minsize(640, 480)
+        self.session: Path | None = None
+        self.last = None  # pipeline.Result van de laatste lezing (nodig voor een tweede scan)
+        self.json_path: Path | None = None
+        self.data: dict = {}
+        self.fields: list[dict] = []
+        self.dirty = False
+        self.saved_at = ""
+        self.step = 1
+        self.wait_msg = None
 
-        # Instellingen (map, resolutie) staan in het venster Instellingen; hier alleen de kern:
-        # sessie, scannen, nakijken.
-        self.dpi = tk.StringVar(value=self.s["dpi"])
-        self.out_dir = tk.StringVar(value=self.s["out_dir"])
+        self.ui = _pick_font("Segoe UI Variable Text", "Segoe UI", "Inter", "DejaVu Sans", "TkDefaultFont")
+        self.mono = _pick_font("Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Courier New")
+        st = ttk.Style()
+        st.configure("Title.TLabel", font=(self.ui, 16, "bold"))
+        st.configure("H.TLabel", font=(self.ui, 12, "bold"))
+        st.configure("Cap.TLabel", foreground=TEXT2)
+        st.configure("Big.Accent.TButton", font=(self.ui, 11, "bold"), padding=(18, 8))
 
-        top = ttk.Frame(root, padding=10)
-        top.pack(fill="x")
-        ttk.Label(top, text="Leg de cd met de speelkant naar beneden in de hoek van de glasplaat, "
-                            "tegen beide randen. Deksel dicht.").pack(side="left")
-        ttk.Button(top, text="Instellingen…", command=self.do_settings).pack(side="right")
+        root.title(f"CD-binnenring {__version__}")
+        root.geometry("1180x800")
+        root.minsize(900, 620)
+        root.bind("<Control-s>", lambda e: self.save(close=False))
 
-        sf = ttk.Frame(root, padding=(10, 0))
-        sf.pack(fill="x")
-        ttk.Label(sf, text="Cd:").pack(side="left")
-        self.sess_text = tk.StringVar()
-        ttk.Label(sf, textvariable=self.sess_text, font=("Segoe UI", 11, "bold")).pack(side="left", padx=6)
-        self.btn_close = ttk.Button(sf, text="Sessie afsluiten", command=self.do_close, state="disabled")
-        self.btn_close.pack(side="right")
-        ttk.Button(sf, text="Sessie openen…", command=self.do_reopen).pack(side="right", padx=4)
-        ttk.Button(sf, text="Nieuwe cd…", command=self.do_new).pack(side="right")
+        # ---- kopbalk: de cd
+        head = ttk.Frame(root, padding=(20, 14, 20, 6))
+        head.pack(fill="x")
+        self.title = tk.StringVar()
+        ttk.Label(head, textvariable=self.title, style="Title.TLabel").pack(side="left")
+        self.chip = tk.Label(head, text="", font=(self.ui, 9), padx=8, pady=1)
+        self.chip.pack(side="left", padx=10)
+        menu = tk.Menu(root, tearoff=False)
+        menu.add_command(label="Eerdere cd openen…", command=self.do_reopen)
+        menu.add_command(label="Map van deze cd openen", command=lambda: self.session and open_path(self.session))
+        menu.add_separator()
+        menu.add_command(label="Instellingen…", command=self.do_settings)
+        self.menu = menu
+        mb = ttk.Button(head, text="⋯", width=3, command=lambda: menu.tk_popup(mb.winfo_rootx(), mb.winfo_rooty() + mb.winfo_height()))
+        mb.pack(side="right")
+        self.btn_new = ttk.Button(head, text="Nieuwe cd", command=self.do_new)
+        self.btn_new.pack(side="right", padx=8)
+        self.saved = tk.StringVar()
+        ttk.Label(head, textvariable=self.saved, style="Cap.TLabel").pack(side="right", padx=8)
 
-        bar = ttk.Frame(root, padding=(10, 10, 10, 0))
-        bar.pack(fill="x")
-        self.btn_scan = ttk.Button(bar, text="Scan binnenring", command=self.do_scan, style="Accent.TButton")
-        self.btn_scan.pack(side="left")
-        self.btn_scan2 = ttk.Button(bar, text="Tweede scan (zelfde cd)", command=self.do_scan2, state="disabled")
-        self.btn_scan2.pack(side="left", padx=6)
-        self.btn_folder = ttk.Button(bar, text="Map openen", command=lambda: self.session and open_path(self.session), state="disabled")
-        self.btn_folder.pack(side="right")
-        self.btn_review = ttk.Button(bar, text="Nakijken…", command=self.do_review)
-        self.btn_review.pack(side="right", padx=6)
+        # ---- de drie stappen
+        steps = ttk.Frame(root, padding=(20, 4, 20, 12))
+        steps.pack(fill="x")
+        self.step_tiles = []
+        for i, name in enumerate(("Cd en naam", "Scannen", "Controleren en opslaan")):
+            t = tk.Frame(steps, background=CARD, highlightthickness=1, highlightbackground=LINE)
+            t.pack(side="left", fill="x", expand=True, padx=(0 if i == 0 else 8, 0))
+            dot = tk.Label(t, text=str(i + 1), width=2, font=(self.ui, 10, "bold"), background=LINE, foreground=TEXT2)
+            dot.pack(side="left", padx=(12, 8), pady=10)
+            lab = tk.Label(t, text=name, font=(self.ui, 11), background=CARD, foreground=TEXT2)
+            lab.pack(side="left")
+            extra = tk.Label(t, text="", font=(self.ui, 9), background=CARD, foreground=TEXT2)
+            extra.pack(side="left", padx=6)
+            self.step_tiles.append((t, dot, lab, extra))
 
-        st = ttk.Frame(root, padding=(10, 8))
-        st.pack(fill="x")
-        self.status = tk.StringVar()
-        ttk.Label(st, textvariable=self.status).pack(anchor="w")
-        self.pb = ttk.Progressbar(st, maximum=1.0)
-        self.pb.pack(fill="x", pady=(4, 0))
+        # ---- inhoud (wisselt per stap) en onderbalk
+        self.body = ttk.Frame(root, padding=(20, 0, 20, 0))
+        self.body.pack(fill="both", expand=True)
+        self.foot = tk.Frame(root, background="#FAFAFA", highlightthickness=1, highlightbackground=LINE)
+        self.foot.pack(fill="x", side="bottom")
 
-        self.text = tk.Text(root, wrap="word", font=("Consolas", 10))
-        self.text.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-
-        self.show_session()
-        self.check_naps2()
+        self.show_step1()
+        root.protocol("WM_DELETE_WINDOW", self.on_quit)
         root.after(100, self.poll)
 
-    # ---------------------------------------------------------------- sessies
-    def show_session(self):
-        if self.session is None:
-            self.sess_text.set("geen open sessie")
-        else:
-            self.sess_text.set(session.label(self.session))
-        on = "normal" if self.session is not None else "disabled"
-        self.btn_close.config(state=on)
-        self.btn_folder.config(state=on)
-
-    def do_new(self, initial: str = "") -> bool:
-        """Nieuwe sessie: vraagt de naam van de cd. Een open sessie wordt eerst afgesloten."""
-        from tkinter import simpledialog
-        if self.busy:
-            return False
-        name = simpledialog.askstring("Nieuwe sessie", "Naam van de cd (bijv. artiest – titel):",
-                                      initialvalue=initial, parent=self.root)
-        if name is None:
-            return False
-        if self.session is not None:
-            session.close(self.session)
-        out = Path(self.out_dir.get())
-        try:
-            self.session = session.new(out, name)
-        except OSError as e:
-            messagebox.showerror("Nieuwe sessie", f"Kan de map niet maken in {out}: {e}")
-            self.session = None
-            return False
-        self.remember()
-        self.last = None
-        self.set_busy(False)
-        self.show("")
-        self.show_session()
-        self.status.set(f"Sessie gestart: {self.session.name}. Leg de cd op de scanner en kies Scan binnenring.")
-        return True
-
-    def do_close(self):
-        if self.session is None or self.busy:
-            return
-        session.close(self.session)
-        self.status.set(f"Sessie afgesloten: {self.session.name}")
-        self.session, self.last = None, None
-        self.set_busy(False)
-        self.show("")
-        self.show_session()
-
-    def do_reopen(self):
-        """Een eerdere sessie weer openen, om fouten te verbeteren of een scan toe te voegen."""
-        if self.busy:
-            return
-        d = filedialog.askdirectory(title="Welke sessie (map van een cd) openen?",
-                                    initialdir=self.out_dir.get() or str(Path.home()), mustexist=True)
-        if not d:
-            return
-        folder = Path(d)
-        if self.session is not None and self.session != folder:
-            session.close(self.session)
-        session.reopen(folder)
-        self.session, self.last = folder, None
-        self.set_busy(False)
-        self.show_session()
-        from . import review
-        j = review.latest_json(folder)
-        if j is None:
-            self.show("")
-            self.status.set(f"Sessie geopend: {folder.name} (nog geen uitslag; scan de cd).")
-            return
-        txt = j.with_suffix(".txt")
-        self.show(txt.read_text(encoding="utf-8-sig") if txt.is_file() else "")
-        self.status.set(f"Sessie geopend: {folder.name}. Uitslag {j.name} staat klaar om na te kijken.")
-        self.do_review(j)
-
-    def _ensure_session(self, initial: str = "") -> bool:
-        return self.session is not None or self.do_new(initial)
-
-    def do_settings(self):
-        """Instellingen: waar de sessies komen, de resolutie en NAPS2."""
-        w = tk.Toplevel(self.root)
-        w.title("Instellingen")
-        w.transient(self.root)
-        w.resizable(False, False)
-        f = ttk.Frame(w, padding=12)
-        f.pack(fill="both", expand=True)
-        out = tk.StringVar(value=self.out_dir.get())
-        dpi = tk.StringVar(value=self.dpi.get())
-        exe = tk.StringVar(value=self.s.get("naps2", ""))
-        prof = tk.StringVar(value=self.s.get("profile", naps2.PROFILE))
-
-        def pick(var, folder=True):
-            d = (filedialog.askdirectory(initialdir=var.get() or str(Path.home()), parent=w) if folder else
-                 filedialog.askopenfilename(filetypes=[("NAPS2.Console.exe", "NAPS2.Console.exe")], parent=w))
-            if d:
-                var.set(d)
-
-        ttk.Label(f, text="Opslaan in (elke cd krijgt hier een eigen map):").grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Entry(f, textvariable=out, width=60).grid(row=1, column=0, sticky="we")
-        ttk.Button(f, text="Kiezen…", command=lambda: pick(out)).grid(row=1, column=1, padx=(6, 0))
-        ttk.Label(f, text="Resolutie (dpi, 4800 leest het best):").grid(row=2, column=0, sticky="w", pady=(12, 0))
-        ttk.Combobox(f, textvariable=dpi, values=DPI_CHOICES, width=8, state="readonly").grid(row=3, column=0, sticky="w")
-        ttk.Label(f, text="NAPS2.Console.exe (leeg = zelf zoeken):").grid(row=4, column=0, sticky="w", pady=(12, 0))
-        ttk.Entry(f, textvariable=exe, width=60).grid(row=5, column=0, sticky="we")
-        ttk.Button(f, text="Kiezen…", command=lambda: pick(exe, False)).grid(row=5, column=1, padx=(6, 0))
-        ttk.Label(f, text="NAPS2-profiel:").grid(row=6, column=0, sticky="w", pady=(12, 0))
-        ttk.Entry(f, textvariable=prof, width=30).grid(row=7, column=0, sticky="w")
-        ttk.Button(f, text="Hoe maak ik het profiel?",
-                   command=lambda: messagebox.showinfo("NAPS2-profiel", PROFILE_HELP, parent=w)).grid(row=7, column=1, padx=(6, 0))
-
-        def ok():
-            self.out_dir.set(out.get())
-            self.dpi.set(dpi.get())
-            self.s.update(naps2=exe.get().strip(), profile=prof.get().strip() or naps2.PROFILE)
-            self.remember()
-            self.check_naps2()
+    # ================================================================ algemeen
+    def clear(self):
+        for w in (*self.body.winfo_children(), *self.foot.winfo_children()):
             w.destroy()
 
-        bb = ttk.Frame(f)
-        bb.grid(row=8, column=0, columnspan=2, sticky="e", pady=(16, 0))
-        ttk.Button(bb, text="Annuleren", command=w.destroy).pack(side="right")
-        ttk.Button(bb, text="OK", command=ok, style="Accent.TButton").pack(side="right", padx=6)
-        return w
+    def set_step(self, n: int, extra: dict | None = None):
+        self.step = n
+        for i, (t, dot, lab, ex) in enumerate(self.step_tiles, start=1):
+            if i < n:
+                t.config(highlightbackground=LINE, highlightthickness=1)
+                dot.config(text="✓", background=OK_FG, foreground="white")
+                lab.config(foreground=TEXT)
+            elif i == n:
+                t.config(highlightbackground=ACCENT, highlightthickness=2)
+                dot.config(text=str(i), background=ACCENT, foreground="white")
+                lab.config(foreground=TEXT)
+            else:
+                t.config(highlightbackground=LINE, highlightthickness=1)
+                dot.config(text=str(i), background=LINE, foreground=TEXT2)
+                lab.config(foreground=TEXT2)
+            ex.config(text=(extra or {}).get(i, ""))
+        self.update_head()
 
-    # ---------------------------------------------------------------- hulp
-    def show(self, s: str) -> None:
-        self.text.delete("1.0", "end")
-        self.text.insert("1.0", s)
+    def update_head(self):
+        if self.session is None:
+            self.title.set("Nieuwe cd")
+            self.chip.config(text="")
+        else:
+            self.title.set(session.label(self.session))
+            self.chip.config(text="Sessie open", background=OK_BG, foreground=OK_FG)
+        self.saved.set(self.saved_at)
 
-    def check_naps2(self) -> bool:
-        exe = naps2.find_console(self.s.get("naps2", ""))
-        if exe is None:
-            self.status.set("NAPS2 niet gevonden. Installeer NAPS2 (naps2.com) om te scannen; "
-                            "een bestaande scan lezen kan wel.")
-            return False
-        pc = naps2.check_profile(self.s.get("profile", naps2.PROFILE))
-        self.status.set(f"NAPS2: {exe}. {pc.note}")
-        return True
+    def card(self, parent, **pack) -> tk.Frame:
+        c = tk.Frame(parent, background=CARD, highlightthickness=1, highlightbackground=LINE)
+        c.pack(**({"fill": "x"} | pack))
+        return c
 
     def remember(self):
-        self.s.update(dpi=self.dpi.get(), out_dir=self.out_dir.get())
         try:
             save_settings(self.s)
         except OSError:
             pass
 
-    def set_busy(self, b: bool):
-        self.busy = b
-        self.btn_scan.config(state="disabled" if b else "normal")
-        self.btn_scan2.config(state="disabled" if b or self.last is None else "normal")
+    def confirm_discard(self) -> bool:
+        if not self.dirty:
+            return True
+        ans = messagebox.askyesnocancel("Niet opgeslagen", "De codes van deze cd zijn nog niet opgeslagen. Nu opslaan?")
+        if ans is None:
+            return False
+        if ans:
+            self.save(close=False)
+        return True
 
-    # ---------------------------------------------------------------- acties
+    def on_quit(self):
+        if self.busy and not messagebox.askyesno("Bezig", "De app is nog bezig. Toch afsluiten?"):
+            return
+        if not self.confirm_discard():
+            return
+        self.root.destroy()
+
+    # ================================================================ stap 1: cd en naam
+    def show_step1(self, note: str = ""):
+        self.clear()
+        self.session, self.last, self.json_path, self.fields, self.dirty, self.saved_at = None, None, None, [], False, ""
+        self.set_step(1)
+        c = self.card(self.body, pady=(0, 0))
+        inner = tk.Frame(c, background=CARD, padx=28, pady=24)
+        inner.pack(fill="x")
+        if note:
+            tk.Label(inner, text=note, background=OK_BG, foreground=OK_FG, font=(self.ui, 10), padx=10, pady=6,
+                     anchor="w", justify="left").pack(fill="x", pady=(0, 16))
+        tk.Label(inner, text="Welke cd ga je scannen?", font=(self.ui, 14, "bold"), background=CARD,
+                 foreground=TEXT).pack(anchor="w")
+        tk.Label(inner, text="Geef de cd een naam, bijvoorbeeld artiest – titel. De app maakt er een eigen map voor in "
+                             f"{self.s['out_dir']}.", font=(self.ui, 10), background=CARD, foreground=TEXT2,
+                 wraplength=760, justify="left").pack(anchor="w", pady=(4, 14))
+        row = tk.Frame(inner, background=CARD)
+        row.pack(fill="x")
+        self.name = tk.StringVar()
+        e = ttk.Entry(row, textvariable=self.name, font=(self.ui, 12), width=48)
+        e.pack(side="left")
+        e.bind("<Return>", lambda ev: self.start_session())
+        ttk.Button(row, text="Volgende", style="Big.Accent.TButton", command=self.start_session).pack(side="left", padx=10)
+        e.focus_set()
+        tk.Label(inner, text="Een eerdere cd verbeteren? Kies ⋯ → Eerdere cd openen.", font=(self.ui, 9),
+                 background=CARD, foreground=TEXT2).pack(anchor="w", pady=(18, 0))
+
+    def start_session(self):
+        name = self.name.get().strip()
+        if not name:
+            messagebox.showinfo("Naam", "Geef de cd eerst een naam.")
+            return
+        out = Path(self.s["out_dir"])
+        try:
+            self.session = session.new(out, name)
+        except OSError as e:
+            messagebox.showerror("Nieuwe cd", f"Kan de map niet maken in {out}:\n{e}\n\nKies een andere map bij ⋯ → Instellingen.")
+            self.session = None
+            return
+        self.show_step2()
+
+    def do_new(self):
+        if self.busy or not self.confirm_discard():
+            return
+        if self.session is not None:
+            session.close(self.session)
+        self.show_step1()
+
+    def do_reopen(self):
+        if self.busy or not self.confirm_discard():
+            return
+        d = filedialog.askdirectory(title="Welke cd (map) openen?", initialdir=self.s["out_dir"], mustexist=True)
+        if not d:
+            return
+        if self.session is not None and self.session != Path(d):
+            session.close(self.session)
+        self.session = Path(d)
+        session.reopen(self.session)
+        self.last, self.dirty, self.saved_at = None, False, ""
+        j = review.latest_json(self.session)
+        if j is None:
+            self.show_step2()
+        else:
+            self.show_step3(j)
+
+    # ================================================================ stap 2: scannen
+    def show_step2(self, second: bool = False):
+        self.clear()
+        self.set_step(2)
+        c = self.card(self.body)
+        inner = tk.Frame(c, background=CARD, padx=28, pady=24)
+        inner.pack(fill="x")
+        if second:
+            msg = ("Tweede scan: draai de cd een kwartslag, met dezelfde kant naar beneden, en leg hem weer in de hoek "
+                   "van de glasplaat. Zo valt het licht anders op de gravures.")
+        else:
+            msg = ("Leg de cd met de speelkant naar beneden in de hoek van de glasplaat, tegen beide randen. "
+                   "Deksel dicht.")
+        tk.Label(inner, text="Scan de binnenring", font=(self.ui, 14, "bold"), background=CARD, foreground=TEXT).pack(anchor="w")
+        tk.Label(inner, text=msg, font=(self.ui, 11), background=CARD, foreground=TEXT, wraplength=820,
+                 justify="left").pack(anchor="w", pady=(6, 4))
+        tk.Label(inner, text=f"{self.s['dpi']} dpi · dit duurt een paar minuten (scanner) en ± een halve minuut (lezen).",
+                 font=(self.ui, 9), background=CARD, foreground=TEXT2).pack(anchor="w", pady=(0, 16))
+        self.btn_scan = ttk.Button(inner, text="Scan binnenring", style="Big.Accent.TButton",
+                                   command=lambda: self.do_scan(second))
+        self.btn_scan.pack(anchor="w")
+        self.status = tk.StringVar()
+        self.pb = ttk.Progressbar(inner, maximum=1.0)
+        tk.Label(inner, textvariable=self.status, font=(self.ui, 10), background=CARD, foreground=TEXT2).pack(anchor="w", pady=(16, 4))
+        self.pb.pack(fill="x")
+        if second or self.json_path is not None:
+            fb = tk.Frame(self.foot, background="#FAFAFA", padx=20, pady=10)
+            fb.pack(fill="x")
+            ttk.Button(fb, text="Terug naar controleren", command=lambda: self.show_step3(self.json_path)).pack(side="left")
+
     def _naps2_ready(self):
-        """(exe, profiel) als scannen kan, anders None (en de gebruiker weet waarom)."""
         exe = naps2.find_console(self.s.get("naps2", ""))
         if exe is None:
-            if messagebox.askyesno("NAPS2 niet gevonden",
-                                   "NAPS2.Console.exe is niet gevonden. Zelf aanwijzen?"):
-                f = filedialog.askopenfilename(filetypes=[("NAPS2.Console.exe", "NAPS2.Console.exe")])
-                if f:
-                    self.s["naps2"] = f
-                    self.remember()
-                    self.check_naps2()
+            messagebox.showwarning("NAPS2 niet gevonden",
+                                   "NAPS2.Console.exe is niet gevonden. Installeer NAPS2 (naps2.com) of wijs het "
+                                   "programma aan bij ⋯ → Instellingen.")
             return None
         prof = self.s.get("profile", naps2.PROFILE)
         pc = naps2.check_profile(prof)
@@ -292,51 +333,17 @@ class App:
             return None
         return exe, prof
 
-    def do_scan2(self):
-        if self.session is None:
+    def do_scan(self, second=False):
+        if self.busy or self.session is None:
             return
         ready = self._naps2_ready()
-        if not ready or self.last is None:
+        if not ready:
             return
-        if not messagebox.askokcancel(
-                "Tweede scan",
-                "Draai de cd een kwartslag, met dezelfde kant naar beneden, en leg hem weer in de hoek "
-                "van de glasplaat. Zo valt het licht anders op de gravures.\n\nKlaar om te scannen?"):
-            return
-        self.remember()
-        self.start(self._scan_job, *ready, int(self.dpi.get()), True)
-
-    def do_scan(self):
-        ready = self._naps2_ready()
-        if not ready or not self._ensure_session():
-            return
-        self.remember()
-        self.start(self._scan_job, *ready, int(self.dpi.get()))
-
-    def do_review(self, json_path: Path | None = None):
-        """Het nakijkscherm: de laatste uitslag, of een eerdere die je kiest."""
-        from . import review
-
-        if json_path is None and self.last is not None:
-            json_path = self.last.txt.with_suffix(".json")
-        if json_path is None and self.session is not None:
-            json_path = review.latest_json(self.session)
-        if json_path is None:
-            f = filedialog.askopenfilename(title="Welke uitslag nakijken?",
-                                           initialdir=str(self.session or self.out_dir.get()),
-                                           filetypes=[("Uitslag", "binnenring-*.json")])
-            if not f:
-                return
-            json_path = Path(f)
-        try:
-            review.open_review(self.root, json_path)
-        except (OSError, ValueError, KeyError) as e:
-            messagebox.showerror("Nakijken", f"Kan deze uitslag niet openen: {e}")
-
-    def start(self, fn, *args):
-        self.set_busy(True)
-        self.show("")
-        threading.Thread(target=self._wrap, args=(fn, *args), daemon=True).start()
+        self.busy = True
+        self.btn_scan.config(state="disabled")
+        self.btn_new.config(state="disabled")
+        threading.Thread(target=self._wrap, args=(self._scan_job, *ready, int(self.s["dpi"]), second),
+                         daemon=True).start()
 
     def _wrap(self, fn, *args):
         try:
@@ -357,10 +364,8 @@ class App:
         return self.reader
 
     def _scan_job(self, exe, prof, dpi, second=False):
-        out_dir = Path(self.out_dir.get())
         tmp = self.session / "_scan.png"
-        n = 2 if second else 1
-        self.q.put(("waiting", f"Scan {n}: de scanner werkt op {dpi} dpi (dit kan een paar minuten duren)"))
+        self.q.put(("waiting", f"De scanner werkt op {dpi} dpi"))
         t0 = time.monotonic()
         try:
             naps2.scan(exe, tmp, dpi, profile=prof)
@@ -369,18 +374,16 @@ class App:
         secs = time.monotonic() - t0
         real = pipeline.dpi_from_size(tmp, naps2.SCAN_MM)
         src = f"NAPS2, profiel '{prof}', gevraagd {dpi} dpi, scannen {secs:.0f} s"
-        if second:
+        if second and self.last is not None:
             res = pipeline.add_scan(self.last, tmp, dpi=real, source=src, move_scan=True,
                                     progress=self._progress, reader=self._get_reader())
         else:
-            res = pipeline.process(tmp, out_dir, dpi=real, source=src, folder=self.session,
+            res = pipeline.process(tmp, self.session, dpi=real, source=src, folder=self.session,
                                    move_scan=True, progress=self._progress, reader=self._get_reader())
         tmp.unlink(missing_ok=True)
-        self.q.put(("result", res))
+        self.q.put(("result", (res, secs)))
 
     def set_waiting(self, msg):
-        """Tijdens het wachten op de scanner: een bewegende balk en de verstreken tijd, zodat
-        te zien is dat er iets gebeurt."""
         if msg:
             self.wait_msg, self.wait_t0 = msg, time.monotonic()
             self.pb.config(mode="indeterminate")
@@ -388,12 +391,15 @@ class App:
             self._tick()
         else:
             self.wait_msg = None
-            self.pb.stop()
-            self.pb.config(mode="determinate")
-            self.pb["value"] = 0
+            try:
+                self.pb.stop()
+                self.pb.config(mode="determinate")
+                self.pb["value"] = 0
+            except tk.TclError:
+                pass
 
     def _tick(self):
-        if getattr(self, "wait_msg", None):
+        if self.wait_msg:
             s = int(time.monotonic() - self.wait_t0)
             self.status.set(f"{self.wait_msg}… {s // 60}:{s % 60:02d}")
             self.root.after(1000, self._tick)
@@ -405,24 +411,387 @@ class App:
                 if kind == "waiting":
                     self.set_waiting(val)
                 elif kind == "progress":
-                    self.status.set(val[0])
-                    self.pb["value"] = val[1]
+                    try:
+                        self.status.set(val[0])
+                        self.pb["value"] = val[1]
+                    except tk.TclError:
+                        pass
                 elif kind == "result":
-                    self.last = val
-                    self.show(val.text.replace("\r\n", "\n"))
-                    self.status.set(f"Klaar: {val.txt}")
-                    if len(val.scans) > 1:
-                        self.status.set(f"Klaar (2 scans samengevoegd): {val.txt}")
-                    # Meteen nakijken: scan links, gelezen tekst rechts.
-                    self.do_review(val.txt.with_suffix(".json"))
+                    res, secs = val
+                    self.last = res
+                    self.show_step3(res.txt.with_suffix(".json"), scan_note=f"{self.s['dpi']} dpi, {int(secs) // 60}:{int(secs) % 60:02d}")
                 elif kind == "error":
-                    self.status.set("Mislukt.")
                     messagebox.showerror("Mislukt", val)
+                    try:
+                        self.status.set("Mislukt. Probeer het opnieuw.")
+                    except tk.TclError:
+                        pass
                 elif kind == "done":
-                    self.set_busy(False)
+                    self.busy = False
+                    self.btn_new.config(state="normal")
+                    try:
+                        self.btn_scan.config(state="normal")
+                    except (tk.TclError, AttributeError):
+                        pass
         except queue.Empty:
             pass
         self.root.after(100, self.poll)
+
+    # ================================================================ stap 3: controleren
+    def show_step3(self, json_path: Path | None, scan_note: str = ""):
+        if json_path is None:
+            return
+        self.clear()
+        self.set_step(3, {2: scan_note} if scan_note else None)
+        self.json_path = Path(json_path)
+        self.data = json.loads(self.json_path.read_text(encoding="utf-8"))
+        self.fields = review.load_fields(self.data)
+        checked = self.json_path.with_name(self.json_path.stem + "-gecontroleerd.json")
+        if checked.is_file():
+            prev = json.loads(checked.read_text(encoding="utf-8"))
+            stand = {r["tekst"]: r.get("stand", "rechtop") for r in self.data.get("regels", [])}
+            self.fields = [{**f, "status": "", "regelhoogte_mm": f.get("regelhoogte_mm", 1.5),
+                            "stand": f.get("stand", stand.get(f["ocr_tekst"], "rechtop"))}
+                           for f in prev.get("velden", [])]
+            self.saved_at = "Eerder opgeslagen"
+        self.dirty = False
+        self.update_head()
+        img_path = self.json_path.with_name(self.data.get("ring_ontrold", "ring-ontrold-1.png"))
+        with Image.open(img_path) as im:
+            ov = im.convert("L")
+        self.quarter_w = ov.width
+        self.base, _ = review.strip_from_overview(ov)
+        self.zoom, self.inverted, self.mirror, self.flip, self.selected = 1.0, False, False, False, None
+
+        # ---- de ring
+        rc = self.card(self.body)
+        tb = tk.Frame(rc, background=CARD, padx=12, pady=8)
+        tb.pack(fill="x")
+        tk.Label(tb, text="Binnenring", font=(self.ui, 11, "bold"), background=CARD, foreground=TEXT).pack(side="left")
+        tk.Label(tb, text="hele ring vanaf 12 uur · klik een code om hem te zien · Ctrl+scrollen = zoomen",
+                 font=(self.ui, 9), background=CARD, foreground=TEXT2).pack(side="left", padx=8)
+        self.flip_var, self.mirror_var = tk.BooleanVar(), tk.BooleanVar()
+        ttk.Checkbutton(tb, text="Op zijn kop", variable=self.flip_var, command=self.set_view).pack(side="right")
+        ttk.Checkbutton(tb, text="Spiegelen", variable=self.mirror_var, command=self.set_view).pack(side="right", padx=6)
+        ttk.Button(tb, text="Contrast", command=self.toggle_invert).pack(side="right", padx=6)
+        ttk.Button(tb, text="Hele ring", command=self.fit).pack(side="right")
+        ttk.Button(tb, text="+", width=3, command=lambda: self.set_zoom(self.zoom * 1.25)).pack(side="right", padx=4)
+        ttk.Button(tb, text="−", width=3, command=lambda: self.set_zoom(self.zoom / 1.25)).pack(side="right")
+        cf = tk.Frame(rc, background=CARD, padx=12)
+        cf.pack(fill="x", pady=(0, 10))
+        self.canvas = tk.Canvas(cf, background="#2b2b2b", highlightthickness=0, height=200)
+        xs = ttk.Scrollbar(cf, orient="horizontal", command=self.canvas.xview)
+        self.canvas.configure(xscrollcommand=xs.set)
+        self.canvas.pack(fill="x")
+        xs.pack(fill="x")
+        c = self.canvas
+        c.bind("<MouseWheel>", lambda e: c.xview_scroll(-3 if e.delta > 0 else 3, "units"))
+        c.bind("<Button-4>", lambda e: c.xview_scroll(-3, "units"))
+        c.bind("<Button-5>", lambda e: c.xview_scroll(3, "units"))
+        c.bind("<Control-MouseWheel>", lambda e: self.set_zoom(self.zoom * (1.25 if e.delta > 0 else 0.8)))
+        c.bind("<ButtonPress-1>", lambda e: c.scan_mark(e.x, e.y))
+        c.bind("<B1-Motion>", lambda e: c.scan_dragto(e.x, e.y, gain=1))
+        self._fitted = False
+        c.bind("<Configure>", self._first_fit, add="+")
+
+        # ---- de codes
+        hd = ttk.Frame(self.body, padding=(0, 14, 0, 6))
+        hd.pack(fill="x")
+        ttk.Label(hd, text="Gevonden codes", style="H.TLabel").pack(side="left")
+        self.count_ok = tk.Label(hd, font=(self.ui, 9), padx=8, background=OK_BG, foreground=OK_FG)
+        self.count_ok.pack(side="left", padx=(10, 4))
+        self.count_chk = tk.Label(hd, font=(self.ui, 9), padx=8, background=CHK_BG, foreground=CHK_FG)
+        self.count_chk.pack(side="left")
+        ttk.Button(hd, text="+ Code toevoegen", command=self.add_field).pack(side="right")
+        holder = ttk.Frame(self.body)
+        holder.pack(fill="both", expand=True)
+        self.list_canvas = tk.Canvas(holder, highlightthickness=0, background=BG)
+        lsb = ttk.Scrollbar(holder, orient="vertical", command=self.list_canvas.yview)
+        self.list_canvas.configure(yscrollcommand=lsb.set)
+        self.list_canvas.pack(side="left", fill="both", expand=True)
+        lsb.pack(side="right", fill="y")
+        self.list_frame = tk.Frame(self.list_canvas, background=BG)
+        win = self.list_canvas.create_window((0, 0), window=self.list_frame, anchor="nw")
+        self.list_frame.bind("<Configure>", lambda e: self.list_canvas.configure(scrollregion=self.list_canvas.bbox("all")))
+        self.list_canvas.bind("<Configure>", lambda e: self.list_canvas.itemconfigure(win, width=e.width))
+
+        # ---- onderbalk
+        fb = tk.Frame(self.foot, background="#FAFAFA", padx=20, pady=10)
+        fb.pack(fill="x")
+        self.btn_scan2 = ttk.Button(fb, text="Tweede scan voor meer zekerheid", command=lambda: self.show_step2(second=True),
+                                    state="normal" if self.last is not None and len(self.last.scans) < 2 else "disabled")
+        self.btn_scan2.pack(side="left")
+        ttk.Button(fb, text="Map openen", command=lambda: self.session and open_path(self.session)).pack(side="left", padx=8)
+        ttk.Button(fb, text="Opslaan en afsluiten", style="Big.Accent.TButton", command=lambda: self.save(close=True)).pack(side="right")
+        ttk.Button(fb, text="Opslaan", command=lambda: self.save(close=False)).pack(side="right", padx=8)
+        tk.Label(fb, text="Klaar? Opslaan en afsluiten bewaart alles en sluit de cd af.", font=(self.ui, 9),
+                 background="#FAFAFA", foreground=TEXT2).pack(side="right", padx=8)
+
+        self.build_rows()
+
+    # ---- ring
+    def _first_fit(self, event):
+        if not self._fitted and event.width > 300:
+            self._fitted = True
+            self.root.after_idle(self.fit)
+
+    def render(self):
+        img = ImageOps.invert(self.base) if self.inverted else self.base
+        if self.mirror and self.flip:
+            img = ImageOps.flip(img)
+        elif self.mirror:
+            img = ImageOps.mirror(img)
+        elif self.flip:
+            img = img.rotate(180)
+        w, h = max(1, int(img.width * self.zoom)), max(1, int(img.height * self.zoom))
+        self.photo = ImageTk.PhotoImage(img.resize((w, h), Image.LANCZOS if self.zoom < 1 else Image.BICUBIC))
+        self.canvas.delete("all")
+        self.canvas.create_image(0, 0, image=self.photo, anchor="nw")
+        self.canvas.configure(scrollregion=(0, 0, w, h), height=min(h, 260))
+        self.draw_rects()
+
+    def rects(self, f):
+        W, H = self.base.width, self.base.height
+        out = []
+        for x0, y0, x1, y1 in review.strip_rects(W, H, self.quarter_w, f["straal_mm"], f.get("regelhoogte_mm") or 1.5,
+                                                 f["hoek_begin"], f["hoek_lengte"]):
+            if self.mirror != self.flip:
+                x0, x1 = W - x1, W - x0
+            if self.flip:
+                y0, y1 = H - y1, H - y0
+            out.append((x0, y0, x1, y1))
+        return sorted(out, key=lambda r: -(r[2] - r[0]))
+
+    def draw_rects(self):
+        self.canvas.delete("rect")
+        z = self.zoom
+        for i, f in enumerate(self.fields):
+            if f.get("straal_mm") is None:
+                continue
+            sel = i == self.selected
+            col = ACCENT if sel else (OK_FG if self.sure(f) else CHK_FG)
+            for x0, y0, x1, y1 in self.rects(f):
+                self.canvas.create_rectangle(x0 * z, y0 * z, x1 * z, y1 * z, outline=col, width=3 if sel else 2, tags="rect")
+                self.canvas.create_rectangle(x0 * z, y0 * z - 16, x0 * z + 16, y0 * z, fill=col, outline=col, tags="rect")
+                self.canvas.create_text(x0 * z + 8, y0 * z - 8, text=str(i + 1), fill="white",
+                                        font=(self.ui, 8, "bold"), tags="rect")
+
+    def set_view(self):
+        self.mirror, self.flip = self.mirror_var.get(), self.flip_var.get()
+        self.render()
+
+    def set_zoom(self, z):
+        self.zoom = max(0.05, min(6.0, z))
+        self.render()
+
+    def fit(self):
+        self.set_zoom(max(200, self.canvas.winfo_width()) / self.base.width)
+        self.canvas.xview_moveto(0)
+
+    def toggle_invert(self):
+        self.inverted = not self.inverted
+        self.render()
+
+    def jump(self, i):
+        self.selected = i
+        for k, row in enumerate(self.rows):
+            row["frame"].config(highlightbackground=ACCENT if k == i else LINE, highlightthickness=2 if k == i else 1)
+        f = self.fields[i]
+        if f.get("straal_mm") is None:
+            self.draw_rects()
+            return
+        stand = f.get("stand", "rechtop")
+        m, fl = "gespiegeld" in stand, "op zijn kop" in stand
+        changed = (m, fl) != (self.mirror, self.flip)
+        self.mirror, self.flip = m, fl
+        self.mirror_var.set(m)
+        self.flip_var.set(fl)
+        r = self.rects(f)
+        if not r:
+            self.render()
+            return
+        x0, y0, x1, y1 = r[0]
+        cw = max(200, self.canvas.winfo_width())
+        want = max(0.05, min(4.0, 150 / max(10, y1 - y0), 0.9 * cw / max(40, x1 - x0)))
+        if changed or abs(want - self.zoom) > 0.05:
+            self.zoom = want
+            self.render()
+        else:
+            self.draw_rects()
+        W, H = self.base.width * self.zoom, self.base.height * self.zoom
+        cx, cy = (x0 + x1) / 2 * self.zoom, (y0 + y1) / 2 * self.zoom
+        self.canvas.xview_moveto(max(0.0, (cx - cw / 2) / W))
+        self.canvas.yview_moveto(max(0.0, (cy - self.canvas.winfo_height() / 2) / H))
+
+    # ---- codes
+    def sure(self, f) -> bool:
+        return (not f["toegevoegd"] and f["ocr_zekerheid"] >= review.SURE
+                and not str(f.get("status", "")).startswith("verschilt"))
+
+    def counts(self):
+        ok = sum(1 for f in self.fields if self.sure(f))
+        chk = sum(1 for f in self.fields if not f["toegevoegd"] and not self.sure(f))
+        self.count_ok.config(text=f"{ok} zeker")
+        self.count_chk.config(text=f"{chk} controleren")
+
+    def build_rows(self):
+        for w in self.list_frame.winfo_children():
+            w.destroy()
+        self.rows = []
+        if not self.fields:
+            tk.Label(self.list_frame, text="De app vond hier geen tekst. Kijk in de ring hierboven en voeg de codes zelf "
+                                           "toe met + Code toevoegen.", background=BG, foreground=TEXT2,
+                     font=(self.ui, 10)).pack(anchor="w", pady=10)
+        for i, f in enumerate(self.fields):
+            color = ADD_FG if f["toegevoegd"] else (OK_FG if self.sure(f) else CHK_FG)
+            fr = tk.Frame(self.list_frame, background=CARD, highlightthickness=1, highlightbackground=LINE)
+            fr.pack(fill="x", pady=4)
+            tk.Frame(fr, background=color, width=4).pack(side="left", fill="y")
+            g = tk.Frame(fr, background=CARD, padx=12, pady=8)
+            g.pack(side="left", fill="x", expand=True)
+            g.columnconfigure(2, weight=1)
+            tk.Label(g, text=f"{i + 1}", font=(self.ui, 10, "bold"), background=CARD, foreground=TEXT2).grid(row=0, column=0, padx=(0, 8))
+            kind = tk.StringVar(value=review.KIND_LABELS.get(f["soort"], f["soort"]))
+            cb = ttk.Combobox(g, textvariable=kind, values=[review.KIND_LABELS[k] for k in review.KINDS],
+                              width=34, state="readonly")
+            cb.grid(row=0, column=1, sticky="w")
+            text = tk.StringVar(value=f["tekst"])
+            e = ttk.Entry(g, textvariable=text, font=(self.mono, 13))
+            e.grid(row=0, column=2, sticky="we", padx=12)
+            ttk.Button(g, text="✕", width=3, command=lambda i=i: self.remove(i)).grid(row=0, column=3)
+            hint = tk.Label(g, text=review.KIND_HELP.get(f["soort"], ""), font=(self.ui, 9), background=CARD,
+                            foreground=TEXT2, anchor="w", justify="left", wraplength=300)
+            hint.grid(row=1, column=1, sticky="nw", pady=(4, 0))
+            if f["toegevoegd"]:
+                info = "Zelf toegevoegd"
+            else:
+                state = "zeker" if self.sure(f) else "controleren"
+                info = f"OCR las: {f['ocr_tekst']} · {state} ({f['ocr_zekerheid'] * 100:.0f}%)"
+            tk.Label(g, text=info, font=(self.ui, 9), background=CARD, foreground=TEXT2,
+                     anchor="w").grid(row=1, column=2, sticky="w", padx=12, pady=(4, 0))
+
+            def sync(*_, f=f, kind=kind, text=text, hint=hint):
+                f["soort"], f["tekst"] = review.LABEL_KIND.get(kind.get(), kind.get()), text.get()
+                hint.config(text=review.KIND_HELP.get(f["soort"], ""))
+                self.dirty = True
+                self.saved.set("Niet opgeslagen")
+
+            def tidy(*_, f=f, text=text, kind=kind):
+                raw = text.get().upper().replace(" ", "")
+                import re
+                m = re.match(r"^(?:IFPI|IPFI|IFIP)(.+)$", raw)
+                if m:
+                    g2 = "Mastering SID Code" if m.group(1).startswith("L") else "Mould SID Code"
+                    if g2 != f["soort"]:
+                        kind.set(review.KIND_LABELS[g2])
+                t = review.normalize(f["soort"], text.get())
+                if t != text.get():
+                    text.set(t)
+
+            kind.trace_add("write", sync)
+            text.trace_add("write", sync)
+            cb.bind("<<ComboboxSelected>>", tidy, add="+")
+            e.bind("<FocusOut>", tidy, add="+")
+            e.bind("<Return>", tidy, add="+")
+            for w in (fr, g, e, cb):
+                w.bind("<FocusIn>", lambda ev, i=i: self.jump(i), add="+")
+                w.bind("<Button-1>", lambda ev, i=i: self.jump(i), add="+")
+            self.rows.append({"frame": fr, "entry": e})
+        self.counts()
+        if hasattr(self, "photo"):
+            self.draw_rects()
+
+    def add_field(self):
+        self.fields.append({"soort": "Matrix / Runout", "tekst": "", "ocr_tekst": "", "ocr_zekerheid": 0.0,
+                            "status": "", "straal_mm": None, "hoek_begin": None, "hoek_lengte": None,
+                            "regelhoogte_mm": None, "toegevoegd": True, "stand": "rechtop"})
+        self.build_rows()
+        self.rows[-1]["entry"].focus_set()
+        self.list_canvas.update_idletasks()
+        self.list_canvas.yview_moveto(1.0)
+
+    def remove(self, i):
+        f = self.fields[i]
+        if f["tekst"].strip() and not messagebox.askyesno("Code weghalen", f"'{f['tekst']}' weghalen?"):
+            return
+        del self.fields[i]
+        self.selected = None
+        self.dirty = True
+        self.saved.set("Niet opgeslagen")
+        self.build_rows()
+
+    def save(self, close: bool):
+        if self.step != 3 or self.json_path is None:
+            return
+        self.root.focus_set()  # laatste invoer afronden (IFPI aanvullen)
+        for f in self.fields:
+            f["tekst"] = review.normalize(f["soort"], f["tekst"])
+        try:
+            review.save(self.json_path, self.data, self.fields)
+        except OSError as e:
+            messagebox.showerror("Opslaan", f"Opslaan is mislukt:\n{e}")
+            return
+        self.dirty = False
+        self.saved_at = f"Opgeslagen {time.strftime('%H:%M')}"
+        if close:
+            name = session.label(self.session)
+            session.close(self.session)
+            self.show_step1(note=f"✓ {name} is opgeslagen en afgesloten. Volgende cd?")
+        else:
+            self.build_rows()
+            self.update_head()
+
+    # ================================================================ instellingen
+    def do_settings(self):
+        w = tk.Toplevel(self.root)
+        w.title("Instellingen")
+        w.transient(self.root)
+        w.resizable(False, False)
+        f = ttk.Frame(w, padding=16)
+        f.pack(fill="both", expand=True)
+        out = tk.StringVar(value=self.s["out_dir"])
+        dpi = tk.StringVar(value=self.s["dpi"])
+        exe = tk.StringVar(value=self.s.get("naps2", ""))
+        prof = tk.StringVar(value=self.s.get("profile", naps2.PROFILE))
+
+        def pick(var, folder=True):
+            d = (filedialog.askdirectory(initialdir=var.get() or str(Path.home()), parent=w) if folder else
+                 filedialog.askopenfilename(filetypes=[("NAPS2.Console.exe", "NAPS2.Console.exe")], parent=w))
+            if d:
+                var.set(d)
+
+        ttk.Label(f, text="Opslaan in (elke cd krijgt hier een eigen map)").grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Entry(f, textvariable=out, width=60).grid(row=1, column=0, sticky="we")
+        ttk.Button(f, text="Kiezen…", command=lambda: pick(out)).grid(row=1, column=1, padx=(6, 0))
+        ttk.Label(f, text="Resolutie (dpi) – 4800 leest het best").grid(row=2, column=0, sticky="w", pady=(14, 0))
+        ttk.Combobox(f, textvariable=dpi, values=DPI_CHOICES, width=8, state="readonly").grid(row=3, column=0, sticky="w")
+        ttk.Label(f, text="NAPS2.Console.exe (leeg = zelf zoeken)").grid(row=4, column=0, sticky="w", pady=(14, 0))
+        ttk.Entry(f, textvariable=exe, width=60).grid(row=5, column=0, sticky="we")
+        ttk.Button(f, text="Kiezen…", command=lambda: pick(exe, False)).grid(row=5, column=1, padx=(6, 0))
+        ttk.Label(f, text="NAPS2-profiel").grid(row=6, column=0, sticky="w", pady=(14, 0))
+        ttk.Entry(f, textvariable=prof, width=30).grid(row=7, column=0, sticky="w")
+        ttk.Button(f, text="Hoe maak ik het profiel?",
+                   command=lambda: messagebox.showinfo("NAPS2-profiel", PROFILE_HELP, parent=w)).grid(row=7, column=1, padx=(6, 0))
+        pc = naps2.check_profile(prof.get())
+        found = naps2.find_console(exe.get())
+        ttk.Label(f, text=(f"NAPS2: {found}" if found else "NAPS2 niet gevonden") + f"\n{pc.note}",
+                  style="Cap.TLabel", wraplength=520, justify="left").grid(row=8, column=0, columnspan=2, sticky="w", pady=(14, 0))
+
+        def ok():
+            self.s.update(out_dir=out.get().strip() or self.s["out_dir"], dpi=dpi.get(),
+                          naps2=exe.get().strip(), profile=prof.get().strip() or naps2.PROFILE)
+            self.remember()
+            w.destroy()
+            if self.step == 1:
+                self.show_step1()
+            elif self.step == 2:
+                self.show_step2()
+
+        bb = ttk.Frame(f)
+        bb.grid(row=9, column=0, columnspan=2, sticky="e", pady=(18, 0))
+        ttk.Button(bb, text="Annuleren", command=w.destroy).pack(side="right")
+        ttk.Button(bb, text="OK", command=ok, style="Accent.TButton").pack(side="right", padx=6)
+        return w
 
 
 def main():
@@ -436,5 +805,6 @@ def main():
             ttk.Style().theme_use("vista")
         except tk.TclError:
             pass
+    root.configure(background=BG)
     App(root)
     root.mainloop()
