@@ -37,6 +37,8 @@ CONTRA_FACTOR = 0.6        # straf voor een bijna-gelijke maar andere matrixcode
 # en Discogs noemt lang niet altijd alle varianten. Een andere mastering-code weegt iets zwaarder.
 CONTRA_BY_TYPE = {"Mould SID Code": 0.25, "Mastering SID Code": 0.45}
 NEAR = 0.7                 # vanaf deze gelijkenis heet een andere code "bijna gelijk"
+SID_MAX = 0.35             # hoogste gewicht van een IFPI-regel
+CATNO_FACTOR = 0.5         # cat.nr. van de uitgave staat in een ringregel
 KEEP_WORDS = {"IFPI"}      # woorden zonder cijfer die toch bij de code horen
 STOP = {"A", "AN", "THE", "BY", "IN", "OF", "AND", "FOR", "MADE", "MFD", "COMPANY", "INC", "LTD"}
 
@@ -404,12 +406,19 @@ def _judge_text(line: RingLine, text: str, w: float, fields: list[Field], words:
                           soft=kind == "Mould SID Code")
 
     # 4. Catalogusnummer in de ring (zwak: alle persingen delen het).
+    # Hoe meer van de regel het cat.nr. dekt, hoe meer het telt; korte stukjes ("294-2") niet.
+    best_cat: tuple[int, Field] | None = None
     for f in fields:
         if f.kind != "catno":
             continue
-        digits = "".join(re.findall(r"\d{4,}", f.n))
-        if (len(f.n) >= 4 and f.n in c) or (len(digits) >= 4 and digits in c):
-            return LineResult(line, w, "deels", w * disc * 0.3, f"cat.nr. {_q(f.value)} staat in deze regel{alt}")
+        digits = "".join(re.findall(r"\d+", f.n))
+        hit = f.n if f.n in c else digits if digits in c else ""
+        if len(hit) >= 5 and (best_cat is None or len(hit) > best_cat[0]):
+            best_cat = (len(hit), f)
+    if best_cat is not None:
+        n, f = best_cat
+        return LineResult(line, w, "deels", w * disc * CATNO_FACTOR * min(1.0, n / len(c)),
+                          f"cat.nr. {_q(f.value)} staat in deze regel{alt}")
     has_ids = any(f.kind == "id" for f in fields)
     return LineResult(line, w, "ontbreekt", 0.0,
                       ("staat niet bij deze uitgave (neutraal)" if has_ids else
@@ -456,6 +465,21 @@ def line_keys(line: RingLine) -> set[str]:
     return keys
 
 
+def _is_sid(line: RingLine) -> bool:
+    return norm(line.text).startswith("IFPI")
+
+
+def _only_sid(res: list[LineResult]) -> None:
+    """Klopt bij een uitgave alleen een IFPI-code (fabriek/mal, gedeeld door duizenden uitgaven)
+    en verder niets met een code, dan telt dat maar voor een kwart."""
+    if any(r.points > 0 and not _is_sid(r.line) and r.outcome != "woorden" for r in res):
+        return
+    for r in res:
+        if _is_sid(r.line) and r.points > 0:
+            r.points *= 0.25
+            r.note += " (telt licht: verder klopt er geen code)"
+
+
 def search(idx: Index, lines: list[RingLine], progress=None) -> Search:
     progress = progress or (lambda msg, frac: None)
     weights = []
@@ -469,6 +493,10 @@ def search(idx: Index, lines: list[RingLine], progress=None) -> Search:
         else:
             known = [d for d in dfs if d > 0]
             w = _w_df(min(known)) if known else 1.0
+        if norm(ln.text).startswith("IFPI"):
+            # SID-codes horen bij een fabriek of mal, nooit bij één uitgave: ze bevestigen, maar
+            # mogen een uitgave niet boven een kandidaat met het juiste cat.nr. tillen.
+            w = min(w, SID_MAX)
         weights.append(w * (1.0 if ln.sure else 0.5))
 
     progress("Discogs doorzoeken…", 0.1)
@@ -507,6 +535,7 @@ def search(idx: Index, lines: list[RingLine], progress=None) -> Search:
         fields = release_fields(rel)
         words = _release_words(rel)
         res = [judge_line(ln, w, fields, words) for ln, w in zip(lines, weights)]
+        _only_sid(res)
         cands.append(Candidate(rel, res, sum(sc)))
     cands.sort(key=lambda c: (-c.score, c.contradictions, -c.pre, c.rel.get("id", 0)))
     total = sum(weights)
