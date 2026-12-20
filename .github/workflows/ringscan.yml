@@ -28,3 +28,12 @@ jobs:
         with:
           name: CD-binnenring-windows
           path: ringscan/dist/CD-binnenring
+      - name: Installer bouwen (Inno Setup)
+        shell: pwsh
+        run: |
+          $v = python -c "from ringscan import __version__; print(__version__)"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CD-binnenring-installer
+          path: ringscan/dist/CD-binnenring-setup-*.exe
