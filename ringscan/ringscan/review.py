@@ -103,6 +103,7 @@ def save(json_path: Path, data: dict, fields: list[dict]) -> tuple[Path, Path]:
             "gewijzigd": normalize(f["soort"], f["tekst"]) != f["ocr_tekst"], "toegevoegd": f["toegevoegd"],
             "straal_mm": f["straal_mm"], "hoek_begin": f["hoek_begin"], "hoek_lengte": f["hoek_lengte"],
             "regelhoogte_mm": f.get("regelhoogte_mm"), "stand": f.get("stand", "rechtop"),
+            "gecontroleerd": bool(f.get("gecontroleerd")),
         })
     doc = {"versie": 1, "datum": _dt.datetime.now().isoformat(timespec="seconds"),
            "bron": json_path.name, "scans": data.get("scans", []), "velden": out}

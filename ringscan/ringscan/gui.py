@@ -459,7 +459,7 @@ class App:
         if checked.is_file():
             prev = json.loads(checked.read_text(encoding="utf-8"))
             stand = {r["tekst"]: r.get("stand", "rechtop") for r in self.data.get("regels", [])}
-            self.fields = [{**f, "status": "", "regelhoogte_mm": f.get("regelhoogte_mm", 1.5),
+            self.fields = [{**f, "status": "", "gecontroleerd": f.get("gecontroleerd", True), "regelhoogte_mm": f.get("regelhoogte_mm", 1.5),
                             "stand": f.get("stand", stand.get(f["ocr_tekst"], "rechtop"))}
                            for f in prev.get("velden", [])]
             self.saved_at = "Eerder opgeslagen"
@@ -636,13 +636,15 @@ class App:
 
     # ---- codes
     def sure(self, f) -> bool:
+        if f.get("gecontroleerd"):
+            return True
         return (not f["toegevoegd"] and f["ocr_zekerheid"] >= review.SURE
                 and not str(f.get("status", "")).startswith("verschilt"))
 
     def counts(self):
         ok = sum(1 for f in self.fields if self.sure(f))
-        chk = sum(1 for f in self.fields if not f["toegevoegd"] and not self.sure(f))
-        self.count_ok.config(text=f"{ok} zeker")
+        chk = sum(1 for f in self.fields if not self.sure(f))
+        self.count_ok.config(text=f"{ok} in orde")
         self.count_chk.config(text=f"{chk} controleren")
 
     def build_rows(self):
@@ -655,10 +657,11 @@ class App:
                                            "toe met + Code toevoegen.", background=BG, foreground=TEXT2,
                      font=(self.ui, 10)).pack(anchor="w", pady=10)
         for i, f in enumerate(self.fields):
-            color = ADD_FG if f["toegevoegd"] else (OK_FG if self.sure(f) else CHK_FG)
+            color = OK_FG if self.sure(f) else CHK_FG
             fr = tk.Frame(self.list_frame, background=CARD, highlightthickness=2, highlightbackground=LINE)
             fr.pack(fill="x", pady=4)
-            tk.Frame(fr, background=color, width=4).pack(side="left", fill="y")
+            bar = tk.Frame(fr, background=color, width=4)
+            bar.pack(side="left", fill="y")
             g = tk.Frame(fr, background=CARD, padx=12, pady=8)
             g.pack(side="left", fill="x", expand=True)
             g.columnconfigure(2, weight=1)
@@ -683,20 +686,42 @@ class App:
             text = tk.StringVar(value=f["tekst"])
             e = ttk.Entry(g, textvariable=text, font=(self.mono, 13))
             e.grid(row=0, column=2, sticky="we", padx=12)
-            ttk.Button(g, text="✕", width=3, command=lambda i=i: self.remove(i)).grid(row=0, column=3)
+            okb = ttk.Button(g, text="✓ Klopt", width=8)
+            okb.grid(row=0, column=3, padx=(0, 6))
+            ttk.Button(g, text="✕", width=3, command=lambda i=i: self.remove(i)).grid(row=0, column=4)
             hint = tk.Label(g, text=KIND_SHORT.get(kind.get(), ("", ""))[1], font=(self.ui, 9), background=CARD,
                             foreground=TEXT2, anchor="w")
-            hint.grid(row=1, column=1, columnspan=3, sticky="w", pady=(6, 0))
+            hint.grid(row=1, column=1, columnspan=4, sticky="w", pady=(6, 0))
             if f["toegevoegd"]:
                 info = "Zelf toegevoegd"
             else:
                 state = "zeker" if self.sure(f) else "controleren"
                 info = f"OCR las: {f['ocr_tekst']} · {state} ({f['ocr_zekerheid'] * 100:.0f}%)"
-            tk.Label(g, text=info, font=(self.ui, 9), background=CARD, foreground=TEXT2,
-                     anchor="w").grid(row=2, column=1, columnspan=3, sticky="w", pady=(2, 0))
+            info_lb = tk.Label(g, text=info, font=(self.ui, 9), background=CARD, foreground=TEXT2, anchor="w")
+            info_lb.grid(row=2, column=1, columnspan=4, sticky="w", pady=(2, 0))
 
-            def sync(*_, f=f, kind=kind, text=text, hint=hint):
+            def mark(f=f, bar=bar, okb=okb, info_lb=info_lb):
+                bar.config(background=OK_FG if self.sure(f) else CHK_FG)
+                okb.state(["disabled"] if f.get("gecontroleerd") else ["!disabled"])
+                if f.get("gecontroleerd"):
+                    base = info_lb.cget("text").split(" · ")[0]
+                    info_lb.config(text=f"{base} · door jou gecontroleerd")
+                self.counts()
+
+            def confirm(f=f, mark=mark):
+                f["gecontroleerd"] = True
+                self.dirty = True
+                self.saved.set("Niet opgeslagen")
+                mark()
+
+            okb.config(command=confirm)
+            mark()
+
+            def sync(*_, f=f, kind=kind, text=text, hint=hint, mark=mark):
                 f["soort"], f["tekst"] = kind.get(), text.get()
+                if not f.get("gecontroleerd"):
+                    f["gecontroleerd"] = True
+                    mark()
                 hint.config(text=KIND_SHORT.get(f["soort"], ("", ""))[1])
                 self.dirty = True
                 self.saved.set("Niet opgeslagen")
@@ -731,7 +756,7 @@ class App:
     def add_field(self):
         self.fields.append({"soort": "Matrix / Runout", "tekst": "", "ocr_tekst": "", "ocr_zekerheid": 0.0,
                             "status": "", "straal_mm": None, "hoek_begin": None, "hoek_lengte": None,
-                            "regelhoogte_mm": None, "toegevoegd": True, "stand": "rechtop"})
+                            "regelhoogte_mm": None, "toegevoegd": True, "stand": "rechtop", "gecontroleerd": True})
         self.build_rows()
         self.rows[-1]["entry"].focus_set()
         self.list_canvas.update_idletasks()
