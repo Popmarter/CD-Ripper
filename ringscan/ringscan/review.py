@@ -1,5 +1,5 @@
-"""Nakijken: links de ontrolde ring om met het oog te lezen, rechts per regel wat de OCR las,
-om te verbeteren. Opslaan geeft binnenring-<nr>-gecontroleerd.txt en .json.
+"""Nakijken: bovenin de hele ring als één doorlopende strook om met het oog te lezen, eronder
+per regel wat de OCR las, om te verbeteren. Opslaan geeft binnenring-<nr>-gecontroleerd.txt en .json.
 
 Opgeslagen formaat (.json, UTF-8), bedoeld als invoer voor het zoeken op Discogs:
 
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import math
 import re
 import tkinter as tk
 from pathlib import Path
@@ -37,6 +38,21 @@ from PIL import Image, ImageOps, ImageTk
 from . import ring
 
 KINDS = ["Matrix / Runout", "Mastering SID Code", "Mould SID Code", "Other"]
+# Wat er in de keuzelijst staat: de soort met een voorbeeld, en een korte uitleg onder het veld.
+KIND_LABELS = {
+    "Matrix / Runout": "Matrix / Runout   – bijv. 827 709-2 01",
+    "Mastering SID Code": "Mastering SID Code – bijv. IFPI L134",
+    "Mould SID Code": "Mould SID Code   – bijv. IFPI 0164",
+    "Other": "Other   – overige tekst",
+}
+KIND_HELP = {
+    "Matrix / Runout": "Het catalogus-/matrixnummer en andere tekst op de ring, zoals 'MADE IN GERMANY BY PMDC'.",
+    "Mastering SID Code": "IFPI gevolgd door een L en 3-4 tekens. Alleen de code tikken mag: 'L134' wordt 'IFPI L134'.",
+    "Mould SID Code": "IFPI gevolgd door 4-5 tekens, vaak vaag in het plastic geperst. Alleen de code tikken mag: '0164' wordt 'IFPI 0164'.",
+    "Other": "Tekst die nergens anders bij hoort.",
+}
+LABEL_KIND = {v: k for k, v in KIND_LABELS.items()}
+STRIP_WRAP = 20  # graden die na 360° nog eens getoond worden, zodat tekst over 12 uur heel blijft
 SURE = 0.80
 GREEN, ORANGE, WHITE = "#cfeccf", "#ffd9a8", "#ffffff"
 
@@ -48,6 +64,20 @@ def guess_kind(text: str) -> str:
     if t.startswith("IFPI"):
         return "Mould SID Code"
     return "Matrix / Runout"
+
+
+def normalize(kind: str, text: str) -> str:
+    """SID-codes in de vorm van Discogs: 'IFPI L134' / 'IFPI 0164'. IFPI hoeft niet getikt te
+    worden; 'ifpi', 'ipfi' of 'IFPI0164' worden rechtgezet."""
+    t = " ".join(text.split())
+    if kind not in ("Mastering SID Code", "Mould SID Code") or not t:
+        return t
+    t = t.upper()
+    t = re.sub(r"^(?:IFPI|IPFI|IFIP|IFP|IPF)\s*", "", t)
+    if kind == "Mastering SID Code":
+        t = re.sub(r"^L\s*", "", t)
+        return f"IFPI L{t}"
+    return f"IFPI {t}"
 
 
 def load_fields(data: dict) -> list[dict]:
@@ -68,9 +98,9 @@ def save(json_path: Path, data: dict, fields: list[dict]) -> tuple[Path, Path]:
         if not f["tekst"].strip():
             continue
         out.append({
-            "soort": f["soort"], "tekst": f["tekst"].strip(), "ocr_tekst": f["ocr_tekst"],
+            "soort": f["soort"], "tekst": normalize(f["soort"], f["tekst"]), "ocr_tekst": f["ocr_tekst"],
             "ocr_zekerheid": f["ocr_zekerheid"],
-            "gewijzigd": f["tekst"].strip() != f["ocr_tekst"], "toegevoegd": f["toegevoegd"],
+            "gewijzigd": normalize(f["soort"], f["tekst"]) != f["ocr_tekst"], "toegevoegd": f["toegevoegd"],
             "straal_mm": f["straal_mm"], "hoek_begin": f["hoek_begin"], "hoek_lengte": f["hoek_lengte"],
             "regelhoogte_mm": f.get("regelhoogte_mm"), "stand": f.get("stand", "rechtop"),
         })
@@ -89,6 +119,39 @@ def save(json_path: Path, data: dict, fields: list[dict]) -> tuple[Path, Path]:
     tp = json_path.with_name(stem + ".txt")
     tp.write_text("\r\n".join(L) + "\r\n", encoding="utf-8-sig")
     return jp, tp
+
+
+def strip_from_overview(img: Image.Image) -> tuple[Image.Image, int]:
+    """De vier kwarten van ring-ontrold-N.png (elk 100°: 5° overlap aan beide kanten) naast
+    elkaar als één strook van 0° tot 360° + STRIP_WRAP°. Geeft de strook en de hoogte van een
+    kwart (= de hoogte van de strook)."""
+    H = (img.height - 3 * ring.OV_GAP) // 4
+    Wq = img.width
+    x0, x1 = round(Wq * 5 / 100), round(Wq * 95 / 100)
+    parts = [img.crop((x0, k * (H + ring.OV_GAP), x1, k * (H + ring.OV_GAP) + H)) for k in range(4)]
+    w90 = x1 - x0
+    wrap = round(w90 * STRIP_WRAP / 90)
+    out = Image.new(img.mode, (4 * w90 + wrap, H))
+    for k, p in enumerate(parts):
+        out.paste(p, (k * w90, 0))
+    out.paste(parts[0].crop((0, 0, wrap, H)), (4 * w90, 0))
+    return out, H
+
+
+def strip_rects(width: int, height: int, quarter_width: int, r_mm: float, height_mm: float,
+                a0: float, span: float) -> list[tuple[float, float, float, float]]:
+    """Waar een regel in de strook staat (pixels), ook nog eens in het herhaalde stuk na 360°."""
+    ppm = quarter_width / (math.radians(100) * ring.OV_REF)
+    y0 = max(0.0, (ring.RING_MAX - r_mm - height_mm * 0.6) * ppm)
+    y1 = min(float(height), (ring.RING_MAX - r_mm + height_mm * 0.6) * ppm)
+    per_deg = (width) / (360 + STRIP_WRAP)
+    out = []
+    for sh in (-360, 0, 360):
+        s0, s1 = a0 + sh, a0 + sh + span
+        lo, hi = max(s0, 0.0), min(s1, 360.0 + STRIP_WRAP)
+        if hi > lo:
+            out.append((lo * per_deg, y0, hi * per_deg, y1))
+    return out
 
 
 class Review(tk.Toplevel):
@@ -112,7 +175,10 @@ class Review(tk.Toplevel):
         self.minsize(900, 500)
 
         img_path = self.json_path.with_name(self.data.get("ring_ontrold", "ring-ontrold-1.png"))
-        self.base = Image.open(img_path).convert("L")
+        with Image.open(img_path) as im:
+            ov = im.convert("L")
+        self.quarter_w = ov.width
+        self.base, _ = strip_from_overview(ov)
         self.zoom = 1.0
         self.inverted = False
         self.mirror = False  # links-rechts gespiegeld tonen (voor gespiegeld gegraveerde tekst)
@@ -120,27 +186,30 @@ class Review(tk.Toplevel):
         self.selected: int | None = None
         self.rows: list[dict] = []
 
-        pane = ttk.PanedWindow(self, orient="horizontal")
+        pane = ttk.PanedWindow(self, orient="vertical")
         pane.pack(fill="both", expand=True)
+        self.pane, self.first_fit = pane, True
 
-        # ---- links: de ring
-        left = ttk.Frame(pane)
-        pane.add(left, weight=3)
-        tb = ttk.Frame(left, padding=4)
+        # ---- boven: de hele ring als één strook
+        top = ttk.Frame(pane)
+        pane.add(top, weight=2)
+        tb = ttk.Frame(top, padding=4)
         tb.pack(fill="x")
+        self.tb = tb
         ttk.Button(tb, text="Zoom −", command=lambda: self.set_zoom(self.zoom / 1.25)).pack(side="left")
         ttk.Button(tb, text="Zoom +", command=lambda: self.set_zoom(self.zoom * 1.25)).pack(side="left", padx=4)
-        ttk.Button(tb, text="Passend", command=self.fit).pack(side="left")
+        ttk.Button(tb, text="Hele ring", command=self.fit).pack(side="left")
         ttk.Button(tb, text="Contrast omdraaien", command=self.toggle_invert).pack(side="left", padx=4)
         self.mirror_var = tk.BooleanVar(value=False)
         self.flip_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(tb, text="Spiegelen", variable=self.mirror_var, command=self.set_view).pack(side="left", padx=4)
         ttk.Checkbutton(tb, text="Op zijn kop", variable=self.flip_var, command=self.set_view).pack(side="left")
-        ttk.Label(tb, text="Vier kwarten onder elkaar, met de klok mee vanaf 12 uur.",
-                  foreground="#555").pack(side="left", padx=8)
-        cf = ttk.Frame(left)
+        ttk.Label(tb, text=f"Hele ring vanaf 12 uur met de klok mee (de eerste {STRIP_WRAP}° aan het eind nog eens). "
+                           "Scrollen of slepen = opzij, Ctrl+scrollen = zoomen.",
+                  foreground="#555", wraplength=520).pack(side="left", padx=8)
+        cf = ttk.Frame(top)
         cf.pack(fill="both", expand=True)
-        self.canvas = tk.Canvas(cf, background="#333", highlightthickness=0)
+        self.canvas = tk.Canvas(cf, background="#333", highlightthickness=0, height=260)
         xs = ttk.Scrollbar(cf, orient="horizontal", command=self.canvas.xview)
         ys = ttk.Scrollbar(cf, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(xscrollcommand=xs.set, yscrollcommand=ys.set)
@@ -149,22 +218,30 @@ class Review(tk.Toplevel):
         xs.grid(row=1, column=0, sticky="ew")
         cf.rowconfigure(0, weight=1)
         cf.columnconfigure(0, weight=1)
-        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
-        self.canvas.bind("<Button-4>", lambda e: self.canvas.yview_scroll(-1, "units"))
-        self.canvas.bind("<Button-5>", lambda e: self.canvas.yview_scroll(1, "units"))
+        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.xview_scroll(-3 if e.delta > 0 else 3, "units"))
+        self.canvas.bind("<Shift-MouseWheel>", lambda e: self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        self.canvas.bind("<Button-4>", lambda e: self.canvas.xview_scroll(-3, "units"))
+        self.canvas.bind("<Button-5>", lambda e: self.canvas.xview_scroll(3, "units"))
         self.canvas.bind("<Control-MouseWheel>", lambda e: self.set_zoom(self.zoom * (1.25 if e.delta > 0 else 0.8)))
+        self.canvas.bind("<ButtonPress-1>", lambda e: self.canvas.scan_mark(e.x, e.y))
+        self.canvas.bind("<B1-Motion>", lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
 
-        # ---- rechts: de velden
-        right = ttk.Frame(pane, padding=6)
-        pane.add(right, weight=2)
-        ttk.Label(right, text="Gevonden tekst – verbeter waar nodig. Klik op een veld om het in beeld te zien.",
-                  wraplength=460).pack(anchor="w")
-        leg = ttk.Frame(right)
-        leg.pack(anchor="w", pady=(2, 6))
+        # ---- onder: de velden
+        bottom = ttk.Frame(pane, padding=6)
+        pane.add(bottom, weight=3)
+        head = ttk.Frame(bottom)
+        head.pack(fill="x")
+        ttk.Label(head, text="Gevonden tekst – verbeter waar nodig. Klik op een veld om het in beeld te zien.").pack(side="left")
+        leg = ttk.Frame(head)
+        leg.pack(side="left", padx=16)
         for col, txt in ((GREEN, "zeker"), (ORANGE, "twijfel"), (WHITE, "zelf toegevoegd")):
             tk.Label(leg, text="  ", background=col, relief="solid", borderwidth=1).pack(side="left")
             ttk.Label(leg, text=txt).pack(side="left", padx=(3, 10))
-        holder = ttk.Frame(right)
+        ttk.Button(head, text="Opslaan", command=self.do_save).pack(side="right")
+        ttk.Button(head, text="Veld toevoegen", command=self.add_field).pack(side="right", padx=6)
+        self.status = tk.StringVar()
+        ttk.Label(bottom, textvariable=self.status, foreground="#060").pack(anchor="w", pady=(2, 4))
+        holder = ttk.Frame(bottom)
         holder.pack(fill="both", expand=True)
         self.list_canvas = tk.Canvas(holder, highlightthickness=0)
         lsb = ttk.Scrollbar(holder, orient="vertical", command=self.list_canvas.yview)
@@ -172,17 +249,12 @@ class Review(tk.Toplevel):
         self.list_canvas.pack(side="left", fill="both", expand=True)
         lsb.pack(side="right", fill="y")
         self.list_frame = ttk.Frame(self.list_canvas)
-        self.list_canvas.create_window((0, 0), window=self.list_frame, anchor="nw")
+        self.list_win = self.list_canvas.create_window((0, 0), window=self.list_frame, anchor="nw")
         self.list_frame.bind("<Configure>", lambda e: self.list_canvas.configure(scrollregion=self.list_canvas.bbox("all")))
-        bot = ttk.Frame(right)
-        bot.pack(fill="x", pady=(6, 0))
-        ttk.Button(bot, text="Veld toevoegen", command=self.add_field).pack(side="left")
-        ttk.Button(bot, text="Opslaan", command=self.do_save).pack(side="right")
-        self.status = tk.StringVar()
-        ttk.Label(right, textvariable=self.status, foreground="#060").pack(anchor="w", pady=(4, 0))
+        self.list_canvas.bind("<Configure>", lambda e: self.list_canvas.itemconfigure(self.list_win, width=e.width))
 
         self.build_rows()
-        self.after(50, self.fit)
+        self.after(80, self.fit)
 
     # ---------------------------------------------------------------- beeld
     def render(self):
@@ -207,40 +279,48 @@ class Review(tk.Toplevel):
                 continue
             sel = i == self.selected
             col = "#ff3030" if sel else ("#30c030" if self.color(f) == GREEN else "#ff9a00")
-            for x0, y0, x1, y1 in self.rects(f):
+            r = self.rects(f)
+            for x0, y0, x1, y1 in r:
                 z = self.zoom
                 self.canvas.create_rectangle(x0 * z, y0 * z, x1 * z, y1 * z, outline=col,
                                              width=3 if sel else 1, tags="rect")
-            r = self.rects(f)
-            if r:
-                self.canvas.create_text(r[0][0] * self.zoom + 3, r[0][1] * self.zoom + 2, text=str(i + 1),
+                self.canvas.create_text(x0 * z + 3, y0 * z + 2, text=str(i + 1),
                                         anchor="nw", fill=col, font=("Segoe UI", 10, "bold"), tags="rect")
 
     def rects(self, f):
         """Rechthoeken in beeldcoördinaten, na spiegelen/draaien."""
         W, H = self.base.width, self.base.height
         out = []
-        for x0, y0, x1, y1 in ring.overview_rects(W, f["straal_mm"], f.get("regelhoogte_mm") or 1.5,
-                                                  f["hoek_begin"], f["hoek_lengte"]):
+        for x0, y0, x1, y1 in strip_rects(W, H, self.quarter_w, f["straal_mm"], f.get("regelhoogte_mm") or 1.5,
+                                          f["hoek_begin"], f["hoek_lengte"]):
             if self.mirror != self.flip:  # alleen links-rechts om
                 x0, x1 = W - x1, W - x0
             if self.flip:  # boven-onder om (bij draaien ook links-rechts, zie hierboven)
                 y0, y1 = H - y1, H - y0
             out.append((x0, y0, x1, y1))
-        # Op volgorde in beeld (van boven naar onder, links naar rechts).
-        return sorted(out, key=lambda r: (r[1], r[0]))
+        # De langste eerst (het stuk dat niet door de rand van de strook is afgeknipt).
+        return sorted(out, key=lambda r: -(r[2] - r[0]))
 
     def set_view(self):
         self.mirror, self.flip = self.mirror_var.get(), self.flip_var.get()
         self.render()
 
     def set_zoom(self, z):
-        self.zoom = max(0.1, min(6.0, z))
+        self.zoom = max(0.05, min(6.0, z))
         self.render()
 
     def fit(self):
+        """De hele ring in de breedte van het venster."""
         w = max(200, self.canvas.winfo_width())
         self.set_zoom(w / self.base.width)
+        self.canvas.xview_moveto(0)
+        if self.first_fit:
+            # De strook precies in beeld, de rest van het venster voor de velden.
+            self.first_fit = False
+            try:
+                self.pane.sashpos(0, int(self.base.height * self.zoom) + self.tb.winfo_height() + 22)
+            except tk.TclError:
+                pass
 
     def toggle_invert(self):
         self.inverted = not self.inverted
@@ -265,11 +345,12 @@ class Review(tk.Toplevel):
         if not r:
             self.render()
             return
-        # Inzoomen tot de letters goed leesbaar zijn (regel ~110 px hoog), zonder dat het eerste
-        # stuk breder wordt dan het beeld.
+        # Inzoomen tot de letters goed leesbaar zijn, zonder dat de regel breder wordt dan het
+        # beeld of hoger dan de strook in het venster.
         x0, y0, x1, y1 = r[0]
         cw = max(200, self.canvas.winfo_width())
-        want = max(0.3, min(4.0, 110 / max(10, y1 - y0), 0.95 * cw / max(40, x1 - x0)))
+        ch = max(80, self.canvas.winfo_height())
+        want = max(0.05, min(4.0, 0.6 * ch / max(10, y1 - y0), 0.95 * cw / max(40, x1 - x0)))
         if changed or abs(want - self.zoom) > 0.05:
             self.zoom = want
             self.render()
@@ -298,13 +379,17 @@ class Review(tk.Toplevel):
             top = tk.Frame(fr, background=fr["background"])
             top.pack(fill="x")
             tk.Label(top, text=f"{i + 1}.", background=fr["background"], font=("Segoe UI", 10, "bold")).pack(side="left")
-            kind = tk.StringVar(value=f["soort"])
-            cb = ttk.Combobox(top, textvariable=kind, values=KINDS, width=20, state="readonly")
+            kind = tk.StringVar(value=KIND_LABELS.get(f["soort"], f["soort"]))
+            cb = ttk.Combobox(top, textvariable=kind, values=[KIND_LABELS[k] for k in KINDS], width=38,
+                              state="readonly")
             cb.pack(side="left", padx=4)
+            hint = tk.Label(top, text=KIND_HELP.get(f["soort"], ""), background=fr["background"],
+                            foreground="#555", anchor="w", justify="left", wraplength=560)
+            hint.pack(side="left", padx=8, fill="x", expand=True)
             tk.Button(top, text="✕", command=lambda i=i: self.remove(i), relief="flat",
                       background=fr["background"]).pack(side="right")
             text = tk.StringVar(value=f["tekst"])
-            e = ttk.Entry(fr, textvariable=text, font=("Consolas", 12), width=44)
+            e = ttk.Entry(fr, textvariable=text, font=("Consolas", 12), width=60)
             e.pack(fill="x", pady=(4, 2))
             if f["toegevoegd"]:
                 info = "zelf toegevoegd"
@@ -313,14 +398,24 @@ class Review(tk.Toplevel):
                 if f.get("status"):
                     info += f" – {f['status']}"
             tk.Label(fr, text=info, background=fr["background"], foreground="#444", anchor="w",
-                     justify="left", wraplength=440).pack(fill="x")
+                     justify="left").pack(fill="x")
 
-            def sync(*_, f=f, kind=kind, text=text):
-                f["soort"], f["tekst"] = kind.get(), text.get()
+            def sync(*_, f=f, kind=kind, text=text, hint=hint):
+                f["soort"], f["tekst"] = LABEL_KIND.get(kind.get(), kind.get()), text.get()
+                hint.configure(text=KIND_HELP.get(f["soort"], ""))
                 self.status.set("Niet opgeslagen.")
+
+            def tidy(*_, f=f, text=text):
+                # IFPI aanvullen/rechtzetten zodra je het veld verlaat of de soort kiest.
+                t = normalize(f["soort"], text.get())
+                if t != text.get():
+                    text.set(t)
 
             kind.trace_add("write", sync)
             text.trace_add("write", sync)
+            cb.bind("<<ComboboxSelected>>", tidy, add="+")
+            e.bind("<FocusOut>", tidy, add="+")
+            e.bind("<Return>", tidy, add="+")
             for w in (fr, e, cb, top):
                 w.bind("<FocusIn>", lambda ev, i=i: self.jump(i), add="+")
                 w.bind("<Button-1>", lambda ev, i=i: self.jump(i), add="+")
@@ -345,6 +440,13 @@ class Review(tk.Toplevel):
         self.draw_rects()
 
     def do_save(self):
+        changed = False
+        for f in self.fields:
+            t = normalize(f["soort"], f["tekst"])
+            changed |= t != f["tekst"]
+            f["tekst"] = t
+        if changed:
+            self.build_rows()
         jp, tp = save(self.json_path, self.data, self.fields)
         self.status.set(f"Opgeslagen: {tp.name} en {jp.name}")
 

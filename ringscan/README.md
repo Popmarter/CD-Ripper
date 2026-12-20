@@ -18,31 +18,44 @@ Los van de grote CD-Ripper-app in deze repo: geen rippen, geen Discogs, geen ana
 
 ## Gebruik
 
-1. Leg de cd met de **speelkant naar beneden** in de **hoek van de glasplaat waar het scangebied
+Elke cd is een **sessie**: een eigen map in de uitvoermap, met een duidelijk begin en einde.
+
+1. Kies de **Uitvoermap** (bijvoorbeeld `C:\Downloads\cd ripper rips\matrix`) en klik
+   **Nieuwe sessie…**. Geef de cd een naam (bijv. artiest – titel); de app maakt de map
+   `2026-12-20 1015 Artiest - Titel`. (Klik je meteen op Scan, dan vraagt de app eerst de naam.)
+2. Leg de cd met de **speelkant naar beneden** in de **hoek van de glasplaat waar het scangebied
    begint** (bij de meeste scanners het merkteken), tegen beide randen. Deksel dicht.
-2. Start `CD-binnenring.exe`, vul eventueel een naam in (wordt de mapnaam), kies de resolutie
-   (standaard 4800 dpi: langzamer, maar de fijnste gravures komen het best uit) en klik **Scan binnenring**.
-3. Na de scan (een paar minuten op hoge resolutie) en het lezen (± een halve minuut) staat in de
-   gekozen map een map met (het nummer loopt door: een nieuwe scan in dezelfde map overschrijft
-   niets, maar wordt scan-2, binnenring-2.txt, …):
+3. Kies de resolutie (standaard 4800 dpi: langzamer, maar de fijnste gravures komen het best uit)
+   en klik **Scan binnenring**. Na de scan (een paar minuten op hoge resolutie) en het lezen
+   (± een halve minuut) staat in de sessiemap (een nieuwe scan overschrijft niets maar wordt
+   scan-2, binnenring-2.txt, …):
    - `binnenring-1.txt` – de gelezen tekst, van buiten naar binnen, met per regel straal, hoek,
      zekerheid en hoe de tekst stond (rechtop, op zijn kop, gespiegeld);
    - `ring-gelezen-1.png` – het midden van de cd met een genummerde boog langs elke gelezen regel;
-   - `ring-ontrold-1.png` – de hele ring ontrold in vier kwarten, om zelf na te lezen;
-   - `scan-1.png` – de originele scan (verliesvrij).
+   - `ring-ontrold-1.png` – de hele ring ontrold, om zelf na te lezen;
+   - `scan-1.png` – de originele scan (verliesvrij);
+   - `sessie.json` – naam, begin en einde van de sessie.
+4. Kijk de tekst na (zie hieronder) en klik **Sessie afsluiten**. De volgende cd begint met een
+   nieuwe sessie.
+
+**Sessie openen…** opent een eerdere sessie (of een map van voor de sessies) weer: de laatste
+uitslag komt in het nakijkscherm, zodat je fouten kunt verbeteren en opnieuw opslaan. Scans
+worden nooit verplaatst, overschreven of verwijderd.
 
 Een bestaande scan (PNG/TIFF, met dpi in het bestand) kan ook: **Bestaande scan lezen…**.
 
 ### Nakijken
 
-Na het lezen gaat het venster **Nakijken** vanzelf open (later ook via **Nakijken…**, ook voor
-een eerdere uitslag `binnenring-N.json`):
+Na het lezen gaat het venster **Nakijken** vanzelf open (later ook via **Nakijken…**):
 
-- links de ontrolde ring (vier kwarten onder elkaar), met zoomen, **Contrast omdraaien**,
-  **Spiegelen** en **Op zijn kop**;
-- rechts per gevonden regel een veld met wat de OCR las, groen (zeker) of oranje (twijfel), en
-  een **soort**: `Matrix / Runout`, `Mastering SID Code`, `Mould SID Code` of `Other` (de namen
-  van Discogs; IFPI L… en IFPI … worden vooraf herkend);
+- bovenin de hele ring als één doorlopende strook, van 12 uur met de klok mee; de eerste 20°
+  staan aan het eind nog eens, zodat tekst over 12 uur heel blijft. Scrollen of slepen gaat
+  opzij, Ctrl+scrollen zoomt; verder **Hele ring**, **Contrast omdraaien**, **Spiegelen** en
+  **Op zijn kop**. Ook waar de app niets vond is alles te zien;
+- eronder per gevonden regel een veld met wat de OCR las, groen (zeker) of oranje (twijfel), en
+  een **soort** met een voorbeeld: `Matrix / Runout` (827 709-2 01), `Mastering SID Code`
+  (IFPI L134), `Mould SID Code` (IFPI 0164) of `Other`. Bij een SID-code hoef je IFPI niet te
+  tikken: `0164` wordt `IFPI 0164`, `L134` wordt `IFPI L134` (ook `ipfi` wordt rechtgezet);
 - klik op een veld: het beeld springt naar die plek, zoomt in en zet gespiegelde of omgekeerde
   tekst meteen leesbaar neer;
 - verbeter de tekst, haal een veld weg (✕) of voeg er een toe voor tekst die de OCR miste;

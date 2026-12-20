@@ -316,9 +316,11 @@ def write_json(path: Path, lines: list[Line], scans: list[Analysis], shift: floa
 
 def process(image: Path, out_dir: Path, *, dpi: float | None = None, name: str = "",
             source: str = "", copy_scan: bool = True, move_scan: bool = False, progress=None,
-            reader: Reader | None = None) -> Result:
-    """Eén scan van begin tot eind (map maken, lezen, binnenring.txt)."""
-    folder = make_folder(out_dir, name)
+            reader: Reader | None = None, folder: Path | None = None) -> Result:
+    """Eén scan van begin tot eind (map maken, lezen, binnenring.txt). Met `folder` (een
+    sessiemap) komt alles direct in die map."""
+    folder = Path(folder) if folder else make_folder(out_dir, name)
+    folder.mkdir(parents=True, exist_ok=True)
     a = analyse(image, folder, 1, dpi=dpi, source=source, copy_scan=copy_scan, move_scan=move_scan,
                 progress=progress, reader=reader)
     return finish(folder, [a], progress)

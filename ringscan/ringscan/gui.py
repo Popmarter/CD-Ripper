@@ -14,7 +14,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, naps2, pipeline
+from . import __version__, naps2, pipeline, session
 
 DPI_CHOICES = ["1200", "2400", "3200", "4800"]
 
@@ -73,6 +73,7 @@ class App:
         self.busy = False
         self.reader = None
         self.last = None
+        self.session: Path | None = None  # de map van de open sessie (één cd)
         root.title(f"CD-binnenring lezen {__version__}")
         root.geometry("1060x660")
         root.minsize(640, 480)
@@ -82,14 +83,20 @@ class App:
         ttk.Label(top, text="Leg de cd met de speelkant naar beneden in de hoek van de glasplaat, "
                             "tegen beide randen. Deksel dicht.", wraplength=780).grid(row=0, column=0, columnspan=4, sticky="w")
 
-        ttk.Label(top, text="Naam (map):").grid(row=1, column=0, sticky="w", pady=(8, 0))
-        self.name = tk.StringVar()
-        ttk.Entry(top, textvariable=self.name, width=40).grid(row=1, column=1, sticky="we", pady=(8, 0))
+        ttk.Label(top, text="Sessie (cd):").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        sf = ttk.Frame(top)
+        sf.grid(row=1, column=1, sticky="we", pady=(8, 0))
+        self.sess_text = tk.StringVar()
+        ttk.Label(sf, textvariable=self.sess_text, font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.btn_close = ttk.Button(sf, text="Sessie afsluiten", command=self.do_close, state="disabled")
+        self.btn_close.pack(side="right")
+        ttk.Button(sf, text="Sessie openen…", command=self.do_reopen).pack(side="right", padx=4)
+        ttk.Button(sf, text="Nieuwe sessie…", command=self.do_new).pack(side="right")
         ttk.Label(top, text="Resolutie (dpi):").grid(row=1, column=2, sticky="e", padx=(12, 4), pady=(8, 0))
         self.dpi = tk.StringVar(value=self.s["dpi"])
         ttk.Combobox(top, textvariable=self.dpi, values=DPI_CHOICES, width=6, state="readonly").grid(row=1, column=3, sticky="w", pady=(8, 0))
 
-        ttk.Label(top, text="Opslaan in:").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(top, text="Uitvoermap:").grid(row=2, column=0, sticky="w", pady=(6, 0))
         self.out_dir = tk.StringVar(value=self.s["out_dir"])
         ttk.Entry(top, textvariable=self.out_dir).grid(row=2, column=1, columnspan=2, sticky="we", pady=(6, 0))
         ttk.Button(top, text="Kiezen…", command=self.pick_out).grid(row=2, column=3, sticky="w", pady=(6, 0))
@@ -106,7 +113,7 @@ class App:
         self.btn_scan2.pack(side="left")
         self.btn_open2 = ttk.Button(bar, text="Tweede bestaande scan…", command=self.do_open2, state="disabled")
         self.btn_open2.pack(side="left", padx=6)
-        self.btn_folder = ttk.Button(bar, text="Map openen", command=lambda: self.last and open_path(self.last.folder), state="disabled")
+        self.btn_folder = ttk.Button(bar, text="Map openen", command=lambda: self.session and open_path(self.session), state="disabled")
         self.btn_folder.pack(side="right")
         self.btn_review = ttk.Button(bar, text="Nakijken…", command=self.do_review)
         self.btn_review.pack(side="right", padx=(6, 0))
@@ -123,8 +130,86 @@ class App:
         self.text = tk.Text(root, wrap="word", font=("Consolas", 10))
         self.text.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
+        self.show_session()
         self.check_naps2()
         root.after(100, self.poll)
+
+    # ---------------------------------------------------------------- sessies
+    def show_session(self):
+        if self.session is None:
+            self.sess_text.set("geen open sessie")
+        else:
+            self.sess_text.set(session.label(self.session))
+        on = "normal" if self.session is not None else "disabled"
+        self.btn_close.config(state=on)
+        self.btn_folder.config(state=on)
+
+    def do_new(self, initial: str = "") -> bool:
+        """Nieuwe sessie: vraagt de naam van de cd. Een open sessie wordt eerst afgesloten."""
+        from tkinter import simpledialog
+        if self.busy:
+            return False
+        name = simpledialog.askstring("Nieuwe sessie", "Naam van de cd (bijv. artiest – titel):",
+                                      initialvalue=initial, parent=self.root)
+        if name is None:
+            return False
+        if self.session is not None:
+            session.close(self.session)
+        out = Path(self.out_dir.get())
+        try:
+            self.session = session.new(out, name)
+        except OSError as e:
+            messagebox.showerror("Nieuwe sessie", f"Kan de map niet maken in {out}: {e}")
+            self.session = None
+            return False
+        self.remember()
+        self.last = None
+        self.set_busy(False)
+        self.show("")
+        self.show_session()
+        self.status.set(f"Sessie gestart: {self.session.name}. Leg de cd op de scanner en kies Scan binnenring.")
+        return True
+
+    def do_close(self):
+        if self.session is None or self.busy:
+            return
+        session.close(self.session)
+        self.status.set(f"Sessie afgesloten: {self.session.name}")
+        self.session, self.last = None, None
+        self.set_busy(False)
+        self.show("")
+        self.show_session()
+        for w in (self.btn_img,):
+            w.config(state="disabled")
+
+    def do_reopen(self):
+        """Een eerdere sessie weer openen, om fouten te verbeteren of een scan toe te voegen."""
+        if self.busy:
+            return
+        d = filedialog.askdirectory(title="Welke sessie (map van een cd) openen?",
+                                    initialdir=self.out_dir.get() or str(Path.home()), mustexist=True)
+        if not d:
+            return
+        folder = Path(d)
+        if self.session is not None and self.session != folder:
+            session.close(self.session)
+        session.reopen(folder)
+        self.session, self.last = folder, None
+        self.set_busy(False)
+        self.show_session()
+        from . import review
+        j = review.latest_json(folder)
+        if j is None:
+            self.show("")
+            self.status.set(f"Sessie geopend: {folder.name} (nog geen uitslag; scan de cd).")
+            return
+        txt = j.with_suffix(".txt")
+        self.show(txt.read_text(encoding="utf-8-sig") if txt.is_file() else "")
+        self.status.set(f"Sessie geopend: {folder.name}. Uitslag {j.name} staat klaar om na te kijken.")
+        self.do_review(j)
+
+    def _ensure_session(self, initial: str = "") -> bool:
+        return self.session is not None or self.do_new(initial)
 
     # ---------------------------------------------------------------- hulp
     def show(self, s: str) -> None:
@@ -182,6 +267,8 @@ class App:
         return exe, prof
 
     def do_scan2(self):
+        if self.session is None:
+            return
         ready = self._naps2_ready()
         if not ready or self.last is None:
             return
@@ -202,7 +289,7 @@ class App:
 
     def do_scan(self):
         ready = self._naps2_ready()
-        if not ready:
+        if not ready or not self._ensure_session():
             return
         self.remember()
         self.start(self._scan_job, *ready, int(self.dpi.get()))
@@ -213,8 +300,11 @@ class App:
 
         if json_path is None and self.last is not None:
             json_path = self.last.txt.with_suffix(".json")
+        if json_path is None and self.session is not None:
+            json_path = review.latest_json(self.session)
         if json_path is None:
-            f = filedialog.askopenfilename(title="Welke uitslag nakijken?", initialdir=self.out_dir.get(),
+            f = filedialog.askopenfilename(title="Welke uitslag nakijken?",
+                                           initialdir=str(self.session or self.out_dir.get()),
                                            filetypes=[("Uitslag", "binnenring-*.json")])
             if not f:
                 return
@@ -226,7 +316,7 @@ class App:
 
     def do_open(self):
         f = filedialog.askopenfilename(filetypes=[("Scans", "*.png *.tif *.tiff *.bmp *.jpg *.jpeg"), ("Alle bestanden", "*.*")])
-        if not f:
+        if not f or not self._ensure_session(Path(f).stem):
             return
         self.remember()
         self.start(self._file_job, Path(f))
@@ -256,7 +346,7 @@ class App:
 
     def _scan_job(self, exe, prof, dpi, second=False):
         out_dir = Path(self.out_dir.get())
-        tmp = out_dir / "_scan.png"
+        tmp = self.session / "_scan.png"
         n = 2 if second else 1
         self._progress(f"Scan {n}: scannen op {dpi} dpi (dit kan een paar minuten duren)…", 0.0)
         t0 = time.monotonic()
@@ -268,7 +358,7 @@ class App:
             res = pipeline.add_scan(self.last, tmp, dpi=real, source=src, move_scan=True,
                                     progress=self._progress, reader=self._get_reader())
         else:
-            res = pipeline.process(tmp, out_dir, dpi=real, name=self.name.get(), source=src,
+            res = pipeline.process(tmp, out_dir, dpi=real, source=src, folder=self.session,
                                    move_scan=True, progress=self._progress, reader=self._get_reader())
         tmp.unlink(missing_ok=True)
         self.q.put(("result", res))
@@ -291,7 +381,7 @@ class App:
         if second:
             res = pipeline.add_scan(self.last, path, dpi=dpi, progress=self._progress, reader=self._get_reader())
         else:
-            res = pipeline.process(path, Path(self.out_dir.get()), dpi=dpi, name=self.name.get() or path.stem,
+            res = pipeline.process(path, Path(self.out_dir.get()), dpi=dpi, folder=self.session,
                                    progress=self._progress, reader=self._get_reader())
         self.q.put(("result", res))
 
@@ -306,7 +396,6 @@ class App:
                     self.last = val
                     self.show(val.text.replace("\r\n", "\n"))
                     self.status.set(f"Klaar: {val.txt}")
-                    self.btn_folder.config(state="normal")
                     if len(val.scans) > 1:
                         self.status.set(f"Klaar (2 scans samengevoegd): {val.txt}")
                     # Meteen nakijken: scan links, gelezen tekst rechts.
