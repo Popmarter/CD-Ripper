@@ -77,7 +77,10 @@ Zonder tweede scan blijft alles bij die ene scan.
 ## Zoeken op Discogs
 
 Na het lezen zoekt de app de ring op in je **eigen Discogs-dump** (standaard `D:\discogs`, te kiezen
-in het venster) en schrijft **`discogs.txt`** naast `binnenring.txt`. Geen internet nodig.
+in het venster) en schrijft **`discogs-N.txt`** naast `binnenring-N.txt`. Geen internet nodig.
+Sla je in het nakijkscherm op, dan wordt de **nagekeken** tekst opnieuw gezocht
+(`discogs-N-gecontroleerd.txt`). Die gaat voor: elk veld telt als zeker, de gekozen soort bepaalt met welk
+Discogs-veld wordt vergeleken, en de andere lezingen van de OCR doen dan niet meer mee.
 
 **Wat er in de dump-map moet staan:** `cd_releases.jsonl` (gemaakt door de import van de CD-Ripper-app)
 of alleen de maandelijkse `discogs_JJJJMMDD_releases.xml.gz`; dan haalt de app er zelf de cd's uit.
@@ -94,7 +97,7 @@ nieuwere dump, dan meldt de app dat de index verouderd is.
    woorden zoals `MADE IN U.K. BY PDO`: heel licht). Staat een regel bij Discogs in stukken
    (`CDEPC-463390` en `12 B9` apart), dan telt dat ook.
 3. **Ontbreken is neutraal.** Heeft Discogs een veld niet ingevuld, dan kost dat niets. Alleen een
-   echte tegenspraak kost punten: een bijna gelijke maar andere code (`063005-10` tegenover
+   echte tegenspraak kost punten: een bijna gelijke maar andere code van dezelfde soort (`063005-10` tegenover
    `063005-11`). Een andere mould-code telt maar licht, want één uitgave is vaak met meerdere mallen
    geperst en Discogs noemt niet alle varianten. Bij één verschillend teken zegt de app erbij welk
    (`4↔7`), zodat je op de ring kunt nakijken of het een leesfout is.
@@ -106,8 +109,8 @@ nieuwere dump, dan meldt de app dat de index verouderd is.
    - **WAARSCHIJNLIJK**: als gevonden, maar een mould-code staat er niet bij;
    - **MOGELIJKE KANDIDATEN**: geen eenduidige winnaar;
    - **GEEN MATCH**: geen enkele uitgave heeft een van de codes.
-5. **Geen match is ook een uitkomst.** De ring blijft bewaard in `binnenring.txt`. Zoek later opnieuw
-   (knop **binnenring.txt zoeken…**, of `ringscan zoek MAP` voor alle scans tegelijk) als er een nieuwere
+5. **Geen match is ook een uitkomst.** De ring blijft bewaard in `binnenring-N.txt` en `.json`. Zoek later opnieuw
+   (knop **Uitslag zoeken…**, of `ringscan zoek MAP` voor alle scanmappen tegelijk) als er een nieuwere
    dump is.
 
 Vindt de app voor een regel helemaal niets, dan zoekt hij ook met één teken verschil (mogelijke
@@ -136,7 +139,7 @@ python -m ringscan                      # venster
 python -m ringscan lees scan.png [scan2.png] --dpi 4800 --naam "Album"
 python -m ringscan scan --dpi 4800 --naam "Album" [--tweede]
 python -m ringscan index --dump D:\discogs          # zoekindex maken
-python -m ringscan zoek MAP-of-binnenring.txt --dump D:\discogs
+python -m ringscan zoek MAP-of-uitslag --dump D:\discogs   # per map de nagekeken uitslag als die er is
 python -m ringscan zoek --tekst "IFPI L134 / GRACD208 10373831 01 &"
 python -m pytest tests                  # met nagebootste scans (tests/synth.py)
 ```

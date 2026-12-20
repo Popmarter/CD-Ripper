@@ -141,3 +141,36 @@ def test_xml_naar_jsonl(tmp_path):
     assert info.releases == 1
     r = json.loads((tmp_path / discogs.RELEASES).read_text(encoding="utf-8").splitlines()[0])
     assert r["id"] == 5 and r["master_id"] == 9 and r["identifiers"][0]["value"] == "ABC-123"
+
+
+def test_nagekeken_json_en_bestandsnamen(dump, tmp_path):
+    ocr = {"versie": 1, "regels": [
+        {"tekst": "GRACD208 10373831 01 &", "zekerheid": 0.99, "andere_lezingen": [], "per_scan": []},
+        {"tekst": "IFPI O4O4", "zekerheid": 0.6, "andere_lezingen": ["IFPI 0404"], "per_scan": []}]}
+    (tmp_path / "binnenring-1.json").write_text(json.dumps(ocr), encoding="utf-8")
+    lines = match.load_ring(tmp_path / "binnenring-1.json")
+    assert lines[1].sure is False and lines[1].alts == ["IFPI 0404"]
+    assert match.best_source(tmp_path).name == "binnenring-1.json"
+    checked = {"versie": 1, "velden": [
+        {"soort": "Matrix / Runout", "tekst": "GRACD208 10373831 01 &"},
+        {"soort": "Mould SID Code", "tekst": "IFPI 0404"},
+        {"soort": "Mastering SID Code", "tekst": "IFPI L134"}]}
+    (tmp_path / "binnenring-1-gecontroleerd.json").write_text(json.dumps(checked), encoding="utf-8")
+    assert match.best_source(tmp_path).name == "binnenring-1-gecontroleerd.json"
+    s, out = match.search_file(dump, tmp_path)
+    assert out.name == "discogs-1-gecontroleerd.txt"
+    assert s.verdict == "gevonden" and s.winners[0].rel["id"] == 6
+    assert all(l.verified for l in s.lines)
+    assert "nagekeken" in out.read_text(encoding="utf-8-sig")
+
+
+def test_soort_bepaalt_tegenspraak(dump):
+    # Een mould-code is geen tegenspraak met een mastering-code die er toevallig op lijkt.
+    idx = discogs.Index(dump)
+    try:
+        s = match.search(idx, [match.RingLine("GRACD208 10373831 01", kind="Matrix / Runout", verified=True),
+                               match.RingLine("IFPI L404", kind="Mould SID Code", verified=True)])
+    finally:
+        idx.close()
+    c6 = next(c for c in s.candidates if c.rel["id"] == 6)
+    assert c6.results[1].outcome != "verschilt" or "Mould" in c6.results[1].note

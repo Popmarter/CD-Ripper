@@ -122,7 +122,7 @@ class App:
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
         self.btn_zoek = ttk.Button(bar, text="Zoek op Discogs", command=self.do_zoek, state="disabled")
         self.btn_zoek.pack(side="left")
-        self.btn_zoek_txt = ttk.Button(bar, text="binnenring.txt zoeken…", command=self.do_zoek_txt)
+        self.btn_zoek_txt = ttk.Button(bar, text="Uitslag zoeken…", command=self.do_zoek_txt)
         self.btn_zoek_txt.pack(side="left", padx=6)
         self.btn_folder = ttk.Button(bar, text="Map openen", command=lambda: self.last and open_path(self.last.folder), state="disabled")
         self.btn_folder.pack(side="right")
@@ -274,7 +274,7 @@ class App:
                 return
             json_path = Path(f)
         try:
-            review.open_review(self.root, json_path)
+            review.open_review(self.root, json_path, on_save=self._after_review_save)
         except (OSError, ValueError, KeyError) as e:
             messagebox.showerror("Nakijken", f"Kan deze uitslag niet openen: {e}")
 
@@ -300,13 +300,25 @@ class App:
         self.q.put(("info", f"Discogs-index klaar: {info.releases:_} cd-uitgaven.".replace("_", ".")))
 
     def do_zoek(self):
+        """De laatste scanmap opnieuw zoeken (nagekeken uitslag als die er is)."""
         if self.last is not None:
-            self.start(self._zoek_job, self.last.txt, False)
+            self.start(self._zoek_job, self.last.folder, True)
 
     def do_zoek_txt(self):
-        f = filedialog.askopenfilename(filetypes=[("binnenring.txt", "*.txt"), ("Alle bestanden", "*.*")])
+        f = filedialog.askopenfilename(title="Welke uitslag zoeken op Discogs?", initialdir=self.out_dir.get(),
+                                       filetypes=[("Uitslag", "binnenring*.json binnenring*.txt"),
+                                                  ("Alle bestanden", "*.*")])
         if f:
             self.start(self._zoek_job, Path(f), True)
+
+    def _after_review_save(self, json_path: Path):
+        """Na Opslaan in het nakijkscherm: de nagekeken tekst opzoeken."""
+        if self.dump_state() != "ok":
+            return
+        if self.busy:
+            self.status.set("Nagekeken tekst opgeslagen; zoek straks met 'Zoek op Discogs'.")
+            return
+        self.start(self._zoek_job, json_path, True)
 
     def _zoek_job(self, txt: Path, alone: bool):
         s, out = match.search_file(Path(self.dump.get().strip()), txt, self._progress)
@@ -315,7 +327,8 @@ class App:
     def _after_read(self, res):
         """Na het lezen meteen op Discogs zoeken, als de index er is."""
         if self.dump_state() == "ok" and res.lines:
-            self._zoek_job(res.txt, False)
+            js = res.txt.with_suffix(".json")
+            self._zoek_job(js if js.exists() else res.txt, False)
 
     def start(self, fn, *args):
         self.set_busy(True)

@@ -94,8 +94,9 @@ def save(json_path: Path, data: dict, fields: list[dict]) -> tuple[Path, Path]:
 class Review(tk.Toplevel):
     """Het nakijkvenster bij één OCR-uitslag (binnenring-<nr>.json)."""
 
-    def __init__(self, master, json_path: Path):
+    def __init__(self, master, json_path: Path, on_save=None):
         super().__init__(master)
+        self.on_save = on_save  # krijgt het pad van de opgeslagen .json (bijv. om op Discogs te zoeken)
         self.json_path = Path(json_path)
         self.data = json.loads(self.json_path.read_text(encoding="utf-8"))
         checked = self.json_path.with_name(self.json_path.stem + "-gecontroleerd.json")
@@ -347,10 +348,12 @@ class Review(tk.Toplevel):
     def do_save(self):
         jp, tp = save(self.json_path, self.data, self.fields)
         self.status.set(f"Opgeslagen: {tp.name} en {jp.name}")
+        if self.on_save is not None:
+            self.on_save(jp)
 
 
-def open_review(master, json_path: Path) -> Review:
-    return Review(master, json_path)
+def open_review(master, json_path: Path, on_save=None) -> Review:
+    return Review(master, json_path, on_save)
 
 
 def latest_json(folder: Path) -> Path | None:

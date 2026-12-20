@@ -5,8 +5,8 @@
     ringscan lees SCAN.png [SCAN2.png] [--dpi 4800] [--naam X] [--map DIR]
     (met twee bestanden: twee scans van dezelfde cd, samen gelezen)
     ringscan index [--dump D:\\discogs]       zoekindex op de Discogs-dump maken (eenmalig per dump)
-    ringscan zoek PAD... [--dump D:\\discogs] binnenring.txt (of een map met scans) zoeken op Discogs;
-                                            schrijft discogs.txt naast elke binnenring.txt
+    ringscan zoek PAD... [--dump D:\\discogs] uitslag (of een map met scans) zoeken op Discogs; per map
+                                            de nagekeken uitslag als die er is; schrijft discogs-N.txt ernaast
     ringscan zoek --tekst "REGEL / REGEL"   losse ringtekst zoeken
 """
 
@@ -99,7 +99,11 @@ def discogs_cli(a, prog) -> int:
             return 0
         files: list[Path] = []
         for p in a.pad:
-            files += sorted(p.rglob("binnenring.txt")) if p.is_dir() else [p]
+            if p.is_dir():
+                dirs = sorted({f.parent for f in p.rglob("binnenring*") if f.suffix in (".txt", ".json")})
+                files += [b for b in (match.best_source(d) for d in dirs) if b is not None]
+            else:
+                files.append(p)
         if not files:
             print("Geen binnenring.txt gevonden.", file=sys.stderr)
             return 2

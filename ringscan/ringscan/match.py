@@ -48,6 +48,77 @@ class RingLine:
     text: str
     sure: bool = True
     alts: list[str] = field(default_factory=list)
+    kind: str = ""          # soort zoals op Discogs (uit het nakijkscherm), anders geraden
+    verified: bool = False  # met het oog nagekeken in het nakijkscherm
+
+
+KINDS = ("Matrix / Runout", "Mastering SID Code", "Mould SID Code", "Other")
+
+
+def guess_kind(text: str) -> str:
+    t = norm(text)
+    if t.startswith("IFPIL"):
+        return "Mastering SID Code"
+    if t.startswith("IFPI"):
+        return "Mould SID Code"
+    return "Matrix / Runout"
+
+
+def _same_kind(line_kind: str, field_kind: str) -> bool:
+    """Mag een bijna-gelijke code in dit Discogs-veld als tegenspraak tellen?"""
+    if line_kind in ("Mastering SID Code", "Mould SID Code"):
+        return field_kind == line_kind
+    return field_kind not in ("Mastering SID Code", "Mould SID Code")
+
+
+def parse_json(data: dict) -> list[RingLine]:
+    """binnenring-N-gecontroleerd.json (velden, nagekeken) of binnenring-N.json (regels van de OCR)."""
+    if "velden" in data:
+        return [RingLine(v["tekst"].strip(), True, [], v.get("soort") or "", True)
+                for v in data["velden"] if (v.get("tekst") or "").strip()]
+    out = []
+    for r in data.get("regels", []):
+        t = (r.get("tekst") or "").strip()
+        if not t:
+            continue
+        alts = list(r.get("andere_lezingen") or []) + [x.get("tekst", "") for x in r.get("per_scan") or []]
+        alts = [a for a in dict.fromkeys(a.strip() for a in alts) if a and norm(a) != norm(t)]
+        out.append(RingLine(t, float(r.get("zekerheid", 1.0)) >= 0.8, alts))
+    return out
+
+
+def load_ring(path: Path) -> list[RingLine]:
+    path = Path(path)
+    if path.suffix.lower() == ".json":
+        import json
+        return parse_json(json.loads(path.read_text(encoding="utf-8-sig")))
+    return parse_ring(path.read_text(encoding="utf-8-sig"))
+
+
+def best_source(folder: Path) -> Path | None:
+    """Wat in een scanmap het beste te zoeken is: de nieuwste nagekeken uitslag, anders de nieuwste
+    OCR-uitslag (.json, anders .txt)."""
+    def newest(ps):
+        def key(p):
+            nums = [int(x) for x in re.findall(r"\d+", p.stem)]
+            return (max(nums) if nums else 0, len(nums), p.stat().st_mtime)
+        return max(ps, key=key) if ps else None
+
+    checked = list(folder.glob("binnenring*-gecontroleerd.json"))
+    if checked:
+        return max(checked, key=lambda p: p.stat().st_mtime)
+    js = [p for p in folder.glob("binnenring*.json") if not p.stem.endswith("gecontroleerd")]
+    if js:
+        return newest(js)
+    txt = [p for p in folder.glob("binnenring*.txt") if not p.stem.endswith("gecontroleerd")]
+    return newest(txt)
+
+
+def output_for(src: Path) -> Path:
+    """binnenring-1.json -> discogs-1.txt, binnenring-1-gecontroleerd.json -> discogs-1-gecontroleerd.txt."""
+    stem = src.stem
+    stem = "discogs" + stem[len("binnenring"):] if stem.startswith("binnenring") else stem + "-discogs"
+    return src.with_name(stem + ".txt")
 
 
 def parse_ring(text: str) -> list[RingLine]:
@@ -276,10 +347,11 @@ def _judge_text(line: RingLine, text: str, w: float, fields: list[Field], words:
         return LineResult(line, w, "bijna", w * disc * CONFUSABLE_FACTOR,
                           f"\u2248 {f.label} {_q(f.value)} (alleen {diff} anders: op een ring niet te onderscheiden){alt}")
     near: tuple[float, Field, str] | None = None
+    lkind = line.kind if line.kind in KINDS else guess_kind(text)
     if len(c) >= 5:
         cg = _grams(cs)
         for f in idf:
-            if f.kind != "id" or not cg:
+            if f.kind != "id" or not cg or not _same_kind(lkind, f.label.split(" (")[0]):
                 continue
             # Snelle voorselectie: zonder genoeg gedeelde tekenparen kan het niet 'bijna gelijk' zijn.
             if len(cg & _grams(f.sk)) < 0.4 * len(cg):
@@ -323,7 +395,9 @@ def _judge_text(line: RingLine, text: str, w: float, fields: list[Field], words:
         if len(seg) == len(c):
             d = [(a, b) for a, b in zip(c, seg) if a != b]
             if len(d) == 1:
-                hint = f"; alleen {d[0][0]}\u2194{d[0][1]} anders: kijk op de ring of het een leesfout is"
+                hint = (f"; alleen {d[0][0]}\u2194{d[0][1]} anders (nagekeken, dus een andere persing of een fout op Discogs)"
+                        if line.verified else
+                        f"; alleen {d[0][0]}\u2194{d[0][1]} anders: kijk op de ring of het een leesfout is")
         soft = " (zwak: mould-codes verschillen vaak per persing)" if kind == "Mould SID Code" else ""
         return LineResult(line, w, "verschilt", -w * factor * disc,
                           f"VERSCHILT: ring {_q(code)}, Discogs {f.label} {_q(f.value)}{hint}{soft}{alt}",
@@ -501,7 +575,8 @@ def report(s: Search, *, dump_info: str = "", source: str = "", top: int = 10) -
     L.append("")
     L.append("Gezochte regels (gewicht: hoe zeldzaam de code in de dump is):")
     for ln, w in zip(s.lines, s.weights):
-        extra = "" if ln.sure else "  [onzeker gelezen]"
+        extra = ("  [nagekeken" + (f", {ln.kind}" if ln.kind else "") + "]") if ln.verified else \
+            ("" if ln.sure else "  [onzeker gelezen]")
         alts = f"  (ook gelezen als: {' | '.join(ln.alts)})" if ln.alts else ""
         L.append(f"  {ln.text}   gewicht {w:.2f}{extra}{alts}")
     L.append("")
@@ -558,17 +633,24 @@ def report(s: Search, *, dump_info: str = "", source: str = "", top: int = 10) -
     return "\r\n".join(L) + "\r\n"
 
 
-def search_file(dump: Path, txt: Path, progress=None, idx: Index | None = None) -> tuple[Search, Path]:
-    """Zoekt binnenring.txt op en schrijft discogs.txt ernaast."""
+def search_file(dump: Path, src: Path, progress=None, idx: Index | None = None) -> tuple[Search, Path]:
+    """Zoekt een uitslag op (binnenring-N(-gecontroleerd).json of .txt, of een scanmap) en schrijft
+    discogs-N(-gecontroleerd).txt ernaast."""
+    src = Path(src)
+    if src.is_dir():
+        found = best_source(src)
+        if found is None:
+            raise FileNotFoundError(f"Geen binnenring-uitslag in {src}")
+        src = found
     own = idx is None
     idx = idx or Index(dump)
     try:
-        lines = parse_ring(txt.read_text(encoding="utf-8-sig"))
+        lines = load_ring(src)
         s = search(idx, lines, progress)
         info = idx.info
         dump_info = f"{info.source or dump} ({info.releases:_} cd-uitgaven)".replace("_", ".") if info else str(dump)
-        out = txt.with_name("discogs.txt")
-        out.write_text("\ufeff" + report(s, dump_info=dump_info, source=str(txt)), encoding="utf-8", newline="")
+        out = output_for(src)
+        out.write_text("\ufeff" + report(s, dump_info=dump_info, source=str(src)), encoding="utf-8", newline="")
         return s, out
     finally:
         if own:
