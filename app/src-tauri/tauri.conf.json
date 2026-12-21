@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "CD-Ripper",
-  "version": "0.5.0",
+  "mainBinaryName": "CD-Ripper",
+  "version": "0.5.1",
   "identifier": "nl.popmarter.cd-ripper",
   "build": {
     "frontendDist": "../ui"

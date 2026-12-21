@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "cd-ripper"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "cdrip",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "cdrip"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "chrono",
