@@ -35,12 +35,13 @@ from PIL import Image
 
 from . import ring
 
-KINDS = ["Matrix / Runout", "Mastering SID Code", "Mould SID Code", "Other"]
+KINDS = ["Matrix / Runout", "Mastering SID Code", "Mould SID Code", "Pressing Plant ID", "Other"]
 # Wat er in de keuzelijst staat: de soort met een voorbeeld, en een korte uitleg onder het veld.
 KIND_LABELS = {
     "Matrix / Runout": "Matrix / Runout – nummer in de spiegelende rand, bijv. 827 709-2 01",
     "Mastering SID Code": "Mastering SID Code – IFPI L…, in de spiegelende rand bij de matrix",
     "Mould SID Code": "Mould SID Code – IFPI zonder L, in het doorzichtige plastic",
+    "Pressing Plant ID": "Pressing Plant ID – code van de perserij",
     "Other": "Other – overige tekst",
 }
 KIND_HELP = {
@@ -49,6 +50,7 @@ KIND_HELP = {
                           "vlak bij het matrixnummer. Alleen 'L134' tikken mag.",
     "Mould SID Code": "IFPI en 4-5 tekens zonder L (bijv. IFPI 0164). Staat in het doorzichtige plastic rond "
                       "het gat, vaak heel vaag. Alleen '0164' tikken mag.",
+    "Pressing Plant ID": "Code van de perserij, los van de matrix (staat niet op elke cd).",
     "Other": "Tekst die nergens anders bij hoort.",
 }
 LABEL_KIND = {v: k for k, v in KIND_LABELS.items()}
@@ -112,11 +114,13 @@ def save(json_path: Path, data: dict, fields: list[dict]) -> tuple[Path, Path]:
     L = ["CD-binnenring (gecontroleerd)", "=" * 28,
          f"Datum: {_dt.datetime.now():%d-%m-%Y %H:%M}",
          "Scans: " + ", ".join(s["bestand"] for s in data.get("scans", [])), ""]
-    w = max((len(f["soort"]) for f in out), default=0) + 1
-    for f in out:
-        L.append(f"{(f['soort'] + ':').ljust(w)} {f['tekst']}")
-    if not out:
-        L.append("(geen tekst)")
+    # Dezelfde lijst als op Discogs, in vaste volgorde; een soort zonder waarde blijft leeg.
+    w = max(len(k) for k in KINDS) + 1
+    for k in KINDS:
+        vals = [f["tekst"] + ("" if f["gecontroleerd"] else "   (niet gecontroleerd)")
+                for f in out if (f["soort"] if f["soort"] in KINDS else "Other") == k]
+        for v in vals or [""]:
+            L.append(f"{(k + ':').ljust(w)} {v}".rstrip())
     tp = json_path.with_name(stem + ".txt")
     tp.write_text("\r\n".join(L) + "\r\n", encoding="utf-8-sig")
     return jp, tp

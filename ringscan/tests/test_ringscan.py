@@ -191,13 +191,19 @@ def test_review_save_format(tmp_path):
     fields.append({"soort": "Matrix / Runout", "tekst": "MADE IN GERMANY BY PMDC", "ocr_tekst": "",
                    "ocr_zekerheid": 0.0, "straal_mm": None, "hoek_begin": None, "hoek_lengte": None,
                    "toegevoegd": True})
+    fields[1]["gecontroleerd"] = True
     jp, tp = review.save(src, data, fields)
     doc = json.loads(jp.read_text(encoding="utf-8"))
     assert jp.name == "binnenring-1-gecontroleerd.json" and doc["bron"] == "binnenring-1.json"
     v = doc["velden"]
     assert v[0]["tekst"] == "827 709-2 01 >" and v[0]["ocr_tekst"] == "827 705-2 01" and v[0]["gewijzigd"]
     assert v[2]["toegevoegd"] and not v[1]["gewijzigd"]
-    assert re.search(r"^Mould SID Code: +IFPI 0164$", tp.read_text(encoding="utf-8-sig"), re.M)
+    txt = tp.read_text(encoding="utf-8-sig")
+    assert re.search(r"^Mould SID Code: +IFPI 0164$", txt, re.M)
+    # Vaste lijst zoals op Discogs: lege soorten staan er ook, meerdere waarden per soort mogen.
+    assert re.search(r"^Pressing Plant ID:$", txt, re.M) and re.search(r"^Mastering SID Code:$", txt, re.M)
+    assert len(re.findall(r"^Matrix / Runout: ", txt, re.M)) == 2
+    assert "(niet gecontroleerd)" in txt
 
 
 def test_overview_rects_follow_the_quarters():

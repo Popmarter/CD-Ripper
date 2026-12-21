@@ -54,7 +54,7 @@ class RingLine:
     verified: bool = False  # met het oog nagekeken in het nakijkscherm
 
 
-KINDS = ("Matrix / Runout", "Mastering SID Code", "Mould SID Code", "Other")
+KINDS = ("Matrix / Runout", "Mastering SID Code", "Mould SID Code", "Pressing Plant ID", "Other")
 
 
 def guess_kind(text: str) -> str:

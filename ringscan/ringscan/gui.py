@@ -46,7 +46,8 @@ KIND_SHORT = {
     "Matrix / Runout": ("Matrix", "Nummer in de spiegelende rand, bijv. 827 709-2 01 of MADE IN GERMANY BY PMDC"),
     "Mastering SID Code": ("Mastering", "IFPI L… in de spiegelende rand bij de matrix, bijv. IFPI L002"),
     "Mould SID Code": ("Mould", "IFPI zonder L, in het doorzichtige plastic rond het gat, bijv. IFPI 0164"),
-    "Other": ("Overig", "Overige tekst op de binnenring"),
+    "Pressing Plant ID": ("Plant ID", "Code van de perserij, los van de matrix (staat niet op elke cd)"),
+    "Other": ("Other", "Overige tekst op de binnenring"),
 }
 
 
@@ -224,7 +225,7 @@ class App:
         if ans is None:
             return False
         if ans:
-            self.save(close=False)
+            self.save(close=False, ask=False)
         return True
 
     def on_quit(self):
@@ -514,7 +515,6 @@ class App:
         self.count_ok.pack(side="left", padx=(10, 4))
         self.count_chk = tk.Label(hd, font=(self.ui, 9), padx=8, background=CHK_BG, foreground=CHK_FG)
         self.count_chk.pack(side="left")
-        ttk.Button(hd, text="+ Code toevoegen", command=self.add_field).pack(side="right")
         holder = ttk.Frame(self.body)
         holder.pack(fill="both", expand=True)
         self.list_canvas = tk.Canvas(holder, highlightthickness=0, background=BG)
@@ -607,7 +607,7 @@ class App:
         if self.selected == i:
             return
         self.selected = i
-        for k, row in enumerate(self.rows):
+        for k, row in self.rows.items():
             row["frame"].config(highlightbackground=ACCENT if k == i else LINE)
         f = self.fields[i]
         if f.get("straal_mm") is None:
@@ -652,117 +652,140 @@ class App:
     def build_rows(self):
         for w in self.list_frame.winfo_children():
             w.destroy()
-        self.rows = []
+        self.rows = {}
         self.selected = None
-        if not self.fields:
-            tk.Label(self.list_frame, text="De app vond hier geen tekst. Kijk in de ring hierboven en voeg de codes zelf "
-                                           "toe met + Code toevoegen.", background=BG, foreground=TEXT2,
-                     font=(self.ui, 10)).pack(anchor="w", pady=10)
-        for i, f in enumerate(self.fields):
-            color = OK_FG if self.sure(f) else CHK_FG
-            fr = tk.Frame(self.list_frame, background=CARD, highlightthickness=2, highlightbackground=LINE)
-            fr.pack(fill="x", pady=4)
-            bar = tk.Frame(fr, background=color, width=4)
-            bar.pack(side="left", fill="y")
-            g = tk.Frame(fr, background=CARD, padx=12, pady=8)
-            g.pack(side="left", fill="x", expand=True)
-            g.columnconfigure(2, weight=1)
-            tk.Label(g, text=f"{i + 1}", width=2, font=(self.ui, 10, "bold"), background=CARD, foreground=TEXT2).grid(row=0, column=0, padx=(0, 8))
-            kind = tk.StringVar(value=f["soort"] if f["soort"] in review.KINDS else "Other")
-            seg = tk.Frame(g, background=CARD)
-            seg.grid(row=0, column=1, sticky="w")
-            seg.configure(highlightthickness=1, highlightbackground=LINE)
-            chips = {}
-            for k in review.KINDS:
-                lb = tk.Label(seg, text=KIND_SHORT[k][0], width=10, pady=5, font=(self.ui, 10), cursor="hand2")
-                lb.pack(side="left")
-                lb.bind("<Button-1>", lambda ev, k=k, kind=kind: kind.set(k))
-                chips[k] = lb
+        self._rebuild_pending = False
 
-            def paint(*_, kind=kind, chips=chips):
-                for k, lb in chips.items():
-                    on = k == kind.get()
-                    lb.config(background=ACCENT if on else CARD, foreground="#FFFFFF" if on else TEXT)
-            paint()
-            kind.trace_add("write", paint)
-            text = tk.StringVar(value=f["tekst"])
-            e = ttk.Entry(g, textvariable=text, font=(self.mono, 13))
-            e.grid(row=0, column=2, sticky="we", padx=12)
-            okb = ttk.Button(g, text="✓ Klopt", width=8)
-            okb.grid(row=0, column=3, padx=(0, 6))
-            ttk.Button(g, text="✕", width=3, command=lambda i=i: self.remove(i)).grid(row=0, column=4)
-            hint = tk.Label(g, text=KIND_SHORT.get(kind.get(), ("", ""))[1], font=(self.ui, 9), background=CARD,
-                            foreground=TEXT2, anchor="w")
-            hint.grid(row=1, column=1, columnspan=4, sticky="w", pady=(6, 0))
-            if f["toegevoegd"]:
-                info = "Zelf toegevoegd"
-            else:
-                state = "zeker" if self.sure(f) else "controleren"
-                info = f"OCR las: {f['ocr_tekst']} · {state} ({f['ocr_zekerheid'] * 100:.0f}%)"
-            info_lb = tk.Label(g, text=info, font=(self.ui, 9), background=CARD, foreground=TEXT2, anchor="w")
-            info_lb.grid(row=2, column=1, columnspan=4, sticky="w", pady=(2, 0))
-
-            def mark(f=f, bar=bar, okb=okb, info_lb=info_lb):
-                bar.config(background=OK_FG if self.sure(f) else CHK_FG)
-                okb.state(["disabled"] if f.get("gecontroleerd") else ["!disabled"])
-                if f.get("gecontroleerd"):
-                    base = info_lb.cget("text").split(" · ")[0]
-                    info_lb.config(text=f"{base} · door jou gecontroleerd")
-                self.counts()
-
-            def confirm(f=f, mark=mark):
-                f["gecontroleerd"] = True
-                self.dirty = True
-                self.saved.set("Niet opgeslagen")
-                mark()
-
-            okb.config(command=confirm)
-            mark()
-
-            def sync(*_, f=f, kind=kind, text=text, hint=hint, mark=mark):
-                f["soort"], f["tekst"] = kind.get(), text.get()
-                if not f.get("gecontroleerd"):
-                    f["gecontroleerd"] = True
-                    mark()
-                hint.config(text=KIND_SHORT.get(f["soort"], ("", ""))[1])
-                self.dirty = True
-                self.saved.set("Niet opgeslagen")
-
-            def tidy(*_, f=f, text=text, kind=kind):
-                raw = text.get().upper().replace(" ", "")
-                import re
-                m = re.match(r"^(?:IFPI|IPFI|IFIP)(.+)$", raw)
-                if m:
-                    g2 = "Mastering SID Code" if m.group(1).startswith("L") else "Mould SID Code"
-                    if g2 != f["soort"]:
-                        kind.set(g2)
-                t = review.normalize(f["soort"], text.get())
-                if t != text.get():
-                    text.set(t)
-
-            kind.trace_add("write", sync)
-            text.trace_add("write", sync)
-            kind.trace_add("write", lambda *_, t=tidy: t())
-            e.bind("<FocusOut>", tidy, add="+")
-            e.bind("<Return>", tidy, add="+")
-            e.bind("<FocusIn>", lambda ev, i=i: self.jump(i), add="+")
-            for w in (fr, g, seg, hint):
-                w.bind("<Button-1>", lambda ev, i=i: self.jump(i), add="+")
-            for rb in seg.winfo_children():
-                rb.bind("<Button-1>", lambda ev, i=i: self.jump(i), add="+")
-            self.rows.append({"frame": fr, "entry": e})
+        def group(f):
+            return f["soort"] if f["soort"] in review.KINDS else "Other"
+        order = [(k, i, f) for k in review.KINDS for i, f in enumerate(self.fields) if group(f) == k]
+        for _k, i, f in order:
+            self._card(i, f)
+        # Kop per soort, in vaste volgorde, met de kaarten eronder.
+        for k in review.KINDS:
+            hd = tk.Frame(self.list_frame, background=BG)
+            hd.pack(fill="x", pady=(10, 2))
+            tk.Label(hd, text=k, font=(self.ui, 11, "bold"), background=BG, foreground=TEXT).pack(side="left")
+            ttk.Button(hd, text="+ Toevoegen", command=lambda k=k: self.add_field(k)).pack(side="right")
+            idx = [i for (kk, i, _f) in order if kk == k]
+            if not idx:
+                tk.Label(self.list_frame, text="Nog niets ingevuld", font=(self.ui, 9), background=BG,
+                         foreground=TEXT2).pack(anchor="w", padx=4)
+            for i in idx:
+                self.rows[i]["frame"].pack(fill="x", pady=3)
         self.counts()
         if hasattr(self, "photo"):
             self.draw_rects()
 
-    def add_field(self):
-        self.fields.append({"soort": "Matrix / Runout", "tekst": "", "ocr_tekst": "", "ocr_zekerheid": 0.0,
+    def _card(self, i, f):
+        """Eén code als kaart (nog niet geplaatst: build_rows zet hem onder zijn soort)."""
+        color = OK_FG if self.sure(f) else CHK_FG
+        fr = tk.Frame(self.list_frame, background=CARD, highlightthickness=2, highlightbackground=LINE)
+        bar = tk.Frame(fr, background=color, width=4)
+        bar.pack(side="left", fill="y")
+        g = tk.Frame(fr, background=CARD, padx=12, pady=8)
+        g.pack(side="left", fill="x", expand=True)
+        g.columnconfigure(2, weight=1)
+        tk.Label(g, text=f"{i + 1}", width=2, font=(self.ui, 10, "bold"), background=CARD, foreground=TEXT2).grid(row=0, column=0, padx=(0, 8))
+        kind = tk.StringVar(value=f["soort"] if f["soort"] in review.KINDS else "Other")
+        seg = tk.Frame(g, background=CARD)
+        seg.grid(row=0, column=1, sticky="w")
+        seg.configure(highlightthickness=1, highlightbackground=LINE)
+        chips = {}
+        for k in review.KINDS:
+            lb = tk.Label(seg, text=KIND_SHORT[k][0], width=10, pady=5, font=(self.ui, 10), cursor="hand2")
+            lb.pack(side="left")
+            lb.bind("<Button-1>", lambda ev, k=k, kind=kind: kind.set(k))
+            chips[k] = lb
+
+        def paint(*_, kind=kind, chips=chips):
+            for k, lb in chips.items():
+                on = k == kind.get()
+                lb.config(background=ACCENT if on else CARD, foreground="#FFFFFF" if on else TEXT)
+        paint()
+        kind.trace_add("write", paint)
+        text = tk.StringVar(value=f["tekst"])
+        e = ttk.Entry(g, textvariable=text, font=(self.mono, 13))
+        e.grid(row=0, column=2, sticky="we", padx=12)
+        okb = ttk.Button(g, text="✓ Klopt", width=8)
+        okb.grid(row=0, column=3, padx=(0, 6))
+        ttk.Button(g, text="✕", width=3, command=lambda i=i: self.remove(i)).grid(row=0, column=4)
+        hint = tk.Label(g, text=KIND_SHORT.get(kind.get(), ("", ""))[1], font=(self.ui, 9), background=CARD,
+                        foreground=TEXT2, anchor="w")
+        hint.grid(row=1, column=1, columnspan=4, sticky="w", pady=(6, 0))
+        if f["toegevoegd"]:
+            info = "Zelf toegevoegd"
+        else:
+            state = "zeker" if self.sure(f) else "controleren"
+            info = f"OCR las: {f['ocr_tekst']} · {state} ({f['ocr_zekerheid'] * 100:.0f}%)"
+        info_lb = tk.Label(g, text=info, font=(self.ui, 9), background=CARD, foreground=TEXT2, anchor="w")
+        info_lb.grid(row=2, column=1, columnspan=4, sticky="w", pady=(2, 0))
+
+        def mark(f=f, bar=bar, okb=okb, info_lb=info_lb):
+            bar.config(background=OK_FG if self.sure(f) else CHK_FG)
+            okb.state(["disabled"] if f.get("gecontroleerd") else ["!disabled"])
+            if f.get("gecontroleerd"):
+                base = info_lb.cget("text").split(" · ")[0]
+                info_lb.config(text=f"{base} · door jou gecontroleerd")
+            self.counts()
+
+        def confirm(f=f, mark=mark):
+            f["gecontroleerd"] = True
+            self.dirty = True
+            self.saved.set("Niet opgeslagen")
+            mark()
+
+        okb.config(command=confirm)
+        mark()
+
+        def sync(*_, f=f, kind=kind, text=text, hint=hint, mark=mark):
+            if f["soort"] != kind.get() and not self._rebuild_pending:
+                # Andere soort: de kaart verhuist naar die groep.
+                self._rebuild_pending = True
+                self.root.after_idle(self.build_rows)
+            f["soort"], f["tekst"] = kind.get(), text.get()
+            if not f.get("gecontroleerd"):
+                f["gecontroleerd"] = True
+                mark()
+            hint.config(text=KIND_SHORT.get(f["soort"], ("", ""))[1])
+            self.dirty = True
+            self.saved.set("Niet opgeslagen")
+
+        def tidy(*_, f=f, text=text, kind=kind):
+            raw = text.get().upper().replace(" ", "")
+            import re
+            m = re.match(r"^(?:IFPI|IPFI|IFIP)(.+)$", raw)
+            if m:
+                g2 = "Mastering SID Code" if m.group(1).startswith("L") else "Mould SID Code"
+                if g2 != f["soort"]:
+                    kind.set(g2)
+            t = review.normalize(f["soort"], text.get())
+            if t != text.get():
+                text.set(t)
+
+        kind.trace_add("write", sync)
+        text.trace_add("write", sync)
+        kind.trace_add("write", lambda *_, t=tidy: t())
+        e.bind("<FocusOut>", tidy, add="+")
+        e.bind("<Return>", tidy, add="+")
+        e.bind("<FocusIn>", lambda ev, i=i: self.jump(i), add="+")
+        for w in (fr, g, seg, hint):
+            w.bind("<Button-1>", lambda ev, i=i: self.jump(i), add="+")
+        for rb in seg.winfo_children():
+            rb.bind("<Button-1>", lambda ev, i=i: self.jump(i), add="+")
+        self.rows[i] = {"frame": fr, "entry": e}
+
+    def add_field(self, kind: str = "Matrix / Runout"):
+        self.fields.append({"soort": kind, "tekst": "", "ocr_tekst": "", "ocr_zekerheid": 0.0,
                             "status": "", "straal_mm": None, "hoek_begin": None, "hoek_lengte": None,
                             "regelhoogte_mm": None, "toegevoegd": True, "stand": "rechtop", "gecontroleerd": True})
         self.build_rows()
-        self.rows[-1]["entry"].focus_set()
+        row = self.rows[len(self.fields) - 1]
+        row["entry"].focus_set()
         self.list_canvas.update_idletasks()
-        self.list_canvas.yview_moveto(1.0)
+        fr = row["frame"]
+        total = max(1, self.list_frame.winfo_height())
+        self.list_canvas.yview_moveto(max(0.0, (fr.winfo_y() - 60) / total))
 
     def remove(self, i):
         f = self.fields[i]
@@ -774,10 +797,21 @@ class App:
         self.saved.set("Niet opgeslagen")
         self.build_rows()
 
-    def save(self, close: bool):
+    def save(self, close: bool, ask: bool = True):
         if self.step != 3 or self.json_path is None:
             return
         self.root.focus_set()  # laatste invoer afronden (IFPI aanvullen)
+        todo = [f for f in self.fields if f["tekst"].strip() and not f.get("gecontroleerd")]
+        if ask and todo:
+            ans = messagebox.askyesnocancel(
+                "Nog niet alles akkoord",
+                f"{len(todo)} code(s) heb je nog niet met ✓ Klopt bevestigd of aangepast.\n\n"
+                "Ja = alles akkoord en opslaan\nNee = opslaan zonder akkoord voor die codes\nAnnuleren = terug")
+            if ans is None:
+                return
+            if ans:
+                for f in todo:
+                    f["gecontroleerd"] = True
         for f in self.fields:
             f["tekst"] = review.normalize(f["soort"], f["tekst"])
         try:
@@ -800,7 +834,7 @@ class App:
         if self.json_path is None or self.busy:
             return
         if self.dirty:
-            self.save(close=False)
+            self.save(close=False, ask=False)
             if self.dirty:
                 return
         lines = [match.RingLine(f["tekst"].strip(), self.sure(f), [], f["soort"], bool(f.get("gecontroleerd")))
