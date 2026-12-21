@@ -1,4 +1,4 @@
-# CD-binnenring lezen (ringscan)
+# CD-Matrix Scanner
 
 Een kleine, losse Windows-app met één taak: **de binnenring van een cd scannen met een
 flatbedscanner, de gegraveerde tekst ontrollen en lezen, en die opslaan als `binnenring.txt`.**

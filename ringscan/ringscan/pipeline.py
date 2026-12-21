@@ -346,7 +346,7 @@ def report(lines: list[Line], *, scans: list[Analysis], shift: float | None, whe
     unsure = [r for r in lines if r.score < SURE]
     two = len(scans) > 1
     L = []
-    L.append("CD-binnenring")
+    L.append("CD-Matrix Scanner")
     L.append("=" * 13)
     L.append(f"Datum:  {when:%d-%m-%Y %H:%M}")
     for a in scans:

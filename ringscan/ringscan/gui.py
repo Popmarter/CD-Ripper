@@ -125,7 +125,7 @@ class App:
         st.configure("Cap.TLabel", foreground=TEXT2)
         st.configure("Big.Accent.TButton", font=(self.ui, 11, "bold"), padding=(18, 8))
 
-        root.title(f"CD-binnenring {__version__}")
+        root.title(f"CD-Matrix Scanner {__version__}")
         root.geometry("1180x800")
         root.minsize(900, 620)
         root.bind("<Control-s>", lambda e: self.save(close=False))

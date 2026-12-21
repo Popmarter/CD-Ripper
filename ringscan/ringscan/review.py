@@ -111,7 +111,7 @@ def save(json_path: Path, data: dict, fields: list[dict]) -> tuple[Path, Path]:
            "bron": json_path.name, "scans": data.get("scans", []), "velden": out}
     jp = json_path.with_name(stem + ".json")
     jp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-    L = ["CD-binnenring (gecontroleerd)", "=" * 28,
+    L = ["CD-Matrix Scanner (gecontroleerd)", "=" * 32,
          f"Datum: {_dt.datetime.now():%d-%m-%Y %H:%M}",
          "Scans: " + ", ".join(s["bestand"] for s in data.get("scans", [])), ""]
     # Dezelfde lijst als op Discogs, in vaste volgorde; een soort zonder waarde blijft leeg.

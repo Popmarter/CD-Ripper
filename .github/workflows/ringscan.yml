@@ -23,11 +23,11 @@ jobs:
       - name: Tests
         run: python -m pytest -q tests
       - name: Exe bouwen
-        run: pyinstaller --noconfirm --windowed --name CD-binnenring --collect-all rapidocr --collect-all sv_ttk --collect-binaries onnxruntime --exclude-module matplotlib --exclude-module torch --exclude-module tensorrt --exclude-module paddle --exclude-module openvino run.py
+        run: pyinstaller --noconfirm --windowed --name CD-Matrix-Scanner --collect-all rapidocr --collect-all sv_ttk --collect-binaries onnxruntime --exclude-module matplotlib --exclude-module torch --exclude-module tensorrt --exclude-module paddle --exclude-module openvino run.py
       - uses: actions/upload-artifact@v4
         with:
-          name: CD-binnenring-windows
-          path: ringscan/dist/CD-binnenring
+          name: CD-Matrix-Scanner-windows
+          path: ringscan/dist/CD-Matrix-Scanner
       - name: Installer bouwen (Inno Setup)
         shell: pwsh
         run: |
@@ -35,5 +35,5 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" installer.iss
       - uses: actions/upload-artifact@v4
         with:
-          name: CD-binnenring-installer
-          path: ringscan/dist/CD-binnenring-setup-*.exe
+          name: CD-Matrix-Scanner-installer
+          path: ringscan/dist/CD-Matrix-Scanner-setup-*.exe
