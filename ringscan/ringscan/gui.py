@@ -267,12 +267,14 @@ class App:
         root.configure(background=BG)
 
         root.title(f"CD-Matrix Scanner {__version__}")
-        root.geometry("1240x820")
-        root.minsize(980, 640)
+        self.k = max(1.0, root.winfo_fpixels("1i") / 96.0)  # schermschaal (1.25 bij 125 %)
+        px = self.px
+        root.geometry(f"{px(1240)}x{px(820)}")
+        root.minsize(px(980), px(640))
         root.bind("<Control-s>", lambda e: self.save(close=False))
 
         # ---- kopbalk (48 px): woordmerk links, acties rechts
-        nav = tk.Frame(root, background=BG, height=48)
+        nav = tk.Frame(root, background=BG, height=px(48))
         nav.pack(fill="x")
         nav.pack_propagate(False)
         tk.Frame(root, background=LINE, height=1).pack(fill="x")
@@ -291,7 +293,7 @@ class App:
         shell.pack(fill="both", expand=True)
 
         # ---- zijbalk: deze cd, de stappen, eerdere cd's
-        side = tk.Frame(shell, background=SIDEBAR, width=236)
+        side = tk.Frame(shell, background=SIDEBAR, width=px(236))
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         sp = tk.Frame(side, background=SIDEBAR, padx=12, pady=4)
@@ -301,12 +303,12 @@ class App:
         tr.pack(fill="x", padx=8, pady=(0, 6))
         self.title = tk.StringVar()
         tk.Label(tr, textvariable=self.title, font=self.hfont, background=SIDEBAR, foreground=TEXT,
-                 anchor="w", wraplength=150, justify="left").pack(side="left")
+                 anchor="w", wraplength=px(150), justify="left").pack(side="left")
         self.chip = chip(tr, "")
         self.chip.pack(side="left", padx=6)
         self.step_tiles = []
         for i, name in enumerate(("Cd en naam", "Scannen", "Controleren en opslaan", "Zoeken op Discogs"), start=1):
-            row = tk.Frame(sp, background=SIDEBAR, height=36, cursor="hand2")
+            row = tk.Frame(sp, background=SIDEBAR, height=px(36), cursor="hand2")
             row.pack(fill="x", pady=1)
             row.pack_propagate(False)
             dot = tk.Label(row, text=str(i), width=2, font=(self.ui, 9), background=SIDEBAR, foreground=TEXT)
@@ -338,6 +340,9 @@ class App:
         self.show_step1()
         root.protocol("WM_DELETE_WINDOW", self.on_quit)
         root.after(100, self.poll)
+
+    def px(self, n: float) -> int:
+        return round(n * self.k)
 
     def _label(self, parent, text):
         tk.Label(parent, text=text.upper(), font=(self.ui, 8), background=parent.cget("background"),
@@ -471,7 +476,7 @@ class App:
                  foreground=TEXT).pack(anchor="w")
         tk.Label(inner, text="Geef de cd een naam, bijvoorbeeld artiest – titel. De app maakt er een eigen map voor in "
                              f"{self.s['out_dir']}.", font=(self.ui, 10), background=CARD, foreground=TEXT2,
-                 wraplength=760, justify="left").pack(anchor="w", pady=(4, 14))
+                 wraplength=self.px(760), justify="left").pack(anchor="w", pady=(4, 14))
         row = tk.Frame(inner, background=CARD)
         row.pack(fill="x")
         self.name = tk.StringVar()
@@ -539,7 +544,7 @@ class App:
             msg = ("Leg de cd met de speelkant naar beneden in de hoek van de glasplaat, tegen beide randen. "
                    "Deksel dicht.")
         tk.Label(inner, text="Scan de binnenring", font=self.h2font, background=CARD, foreground=TEXT).pack(anchor="w")
-        tk.Label(inner, text=msg, font=(self.ui, 11), background=CARD, foreground=TEXT, wraplength=820,
+        tk.Label(inner, text=msg, font=(self.ui, 11), background=CARD, foreground=TEXT, wraplength=self.px(820),
                  justify="left").pack(anchor="w", pady=(6, 4))
         tk.Label(inner, text=f"{self.s['dpi']} dpi · dit duurt een paar minuten (scanner) en ± een halve minuut (lezen).",
                  font=(self.ui, 9), background=CARD, foreground=TEXT2).pack(anchor="w", pady=(0, 16))
@@ -722,7 +727,7 @@ class App:
         Btn(tb, text="−", kind="ghost", width=2, command=lambda: self.set_zoom(self.zoom / 1.25)).pack(side="right")
         cf = tk.Frame(rc, background=CARD)
         cf.pack(fill="x")
-        self.canvas = tk.Canvas(cf, background="#111111", highlightthickness=0, height=190)
+        self.canvas = tk.Canvas(cf, background="#111111", highlightthickness=0, height=self.px(190))
         xs = ttk.Scrollbar(cf, orient="horizontal", command=self.canvas.xview)
         self.canvas.configure(xscrollcommand=xs.set)
         self.canvas.pack(fill="x")
@@ -922,7 +927,7 @@ class App:
         okb = Btn(g, text="✓ Klopt", width=8)
         okb.grid(row=0, column=3, padx=(0, 4))
         Btn(g, text="✕", kind="ghost", width=2, command=lambda i=i: self.remove(i)).grid(row=0, column=4)
-        g.columnconfigure(2, minsize=150)
+        g.columnconfigure(2, minsize=self.px(170))
         if f["toegevoegd"]:
             info = "Zelf toegevoegd"
         else:
@@ -1060,10 +1065,10 @@ class App:
         tk.Label(top, text="Zoeken op Discogs", font=self.h2font, background=CARD, foreground=TEXT).pack(anchor="w")
         codes = " · ".join(ln.text for ln in lines) or "geen codes"
         tk.Label(top, text=f"Gezocht met: {codes}", font=(self.mono, 10), background=CARD, foreground=TEXT2,
-                 anchor="w", justify="left", wraplength=1050).pack(anchor="w", pady=(4, 0))
+                 anchor="w", justify="left", wraplength=self.px(1050)).pack(anchor="w", pady=(4, 0))
         self.status = tk.StringVar(value="Zoeken in de Discogs-dump…")
         tk.Label(top, textvariable=self.status, font=(self.ui, 10), background=CARD, foreground=TEXT,
-                 anchor="w", justify="left", wraplength=1050).pack(anchor="w", pady=(8, 4))
+                 anchor="w", justify="left", wraplength=self.px(1050)).pack(anchor="w", pady=(8, 4))
         self.pb = ttk.Progressbar(top, maximum=1.0)
         self.pb.pack(fill="x")
 
@@ -1155,7 +1160,7 @@ class App:
             g.columnconfigure(1, weight=1)
             tk.Label(g, text=f"{i}", width=2, font=(self.ui, 11, "bold"), background=CARD, foreground=TEXT2).grid(row=0, column=0, sticky="n")
             tk.Label(g, text=match.describe(rel), font=self.hfont, background=CARD, foreground=TEXT,
-                     anchor="w", justify="left", wraplength=880).grid(row=0, column=1, sticky="w")
+                     anchor="w", justify="left", wraplength=self.px(880)).grid(row=0, column=1, sticky="w")
             tk.Label(g, text=f"{pct:.0f}%", font=(self.ui, 11, "bold"), background=CARD,
                      foreground=OK_FG if id(cand) in winners else TEXT2).grid(row=0, column=2, sticky="e", padx=(8, 0))
             link = tk.Label(g, text=match.url(rel), font=(self.ui, 9, "underline"), background=CARD, foreground=ACCENT,
@@ -1173,7 +1178,7 @@ class App:
                 txt = f"staat op Discogs als {note}" if r.outcome == "gelijk" else (
                     f"bijna gelijk aan {note}" if r.outcome == "bijna" else note[:1].upper() + note[1:])
                 tk.Label(row, text=txt, font=(self.ui, 9), background=CARD, foreground=col if r.outcome == "verschilt" else TEXT2,
-                         anchor="w", justify="left", wraplength=760).pack(side="left", padx=(8, 0))
+                         anchor="w", justify="left", wraplength=self.px(760)).pack(side="left", padx=(8, 0))
         if n > 25:
             tk.Label(self.res_frame, text=f"En nog {n - 25} cd's met een lagere score.", background=BG,
                      foreground=TEXT2, font=(self.ui, 9)).pack(anchor="w", pady=6)
@@ -1214,7 +1219,7 @@ class App:
         pc = naps2.check_profile(prof.get())
         found = naps2.find_console(exe.get())
         tk.Label(f, background=CARD, foreground=TEXT2, font=(self.ui, 9), text=(f"NAPS2: {found}" if found else "NAPS2 niet gevonden") + f"\n{pc.note}",
-                  wraplength=520, justify="left").grid(row=8, column=0, columnspan=2, sticky="w", pady=(14, 0))
+                  wraplength=self.px(520), justify="left").grid(row=8, column=0, columnspan=2, sticky="w", pady=(14, 0))
         tk.Label(f, background=CARD, foreground=TEXT, font=(self.ui, 10), text="Discogs-map (met cd_releases.jsonl en de binnenring-index)").grid(row=9, column=0, sticky="w", pady=(14, 0))
         Ent(f, font=(self.ui, 10), textvariable=dump, width=60).grid(row=10, column=0, sticky="we")
         Btn(f, text="Kiezen…", command=lambda: pick(dump)).grid(row=10, column=1, padx=(6, 0))
@@ -1237,8 +1242,28 @@ class App:
         return w
 
 
+def _dpi_aware() -> None:
+    """Zonder dit rekt Windows het venster bij 125/150 % schaal op als plaatje: korrelige letters."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per monitor
+    except Exception:  # noqa: BLE001 - oudere Windows
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def main():
+    _dpi_aware()
     root = tk.Tk()
+    # Tk rekent punten om met de echte schaal van het scherm (96 dpi = 100 %).
+    try:
+        root.tk.call("tk", "scaling", root.winfo_fpixels("1i") / 72.0)
+    except tk.TclError:
+        pass
     # Windows 11-uiterlijk (Fluent): het Sun Valley-thema; zonder dat pakket het gewone thema.
     try:
         import sv_ttk
