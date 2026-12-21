@@ -27,6 +27,16 @@
         <div class="stat"><span class="label">Barcode</span><b id="d-mcn" class="mono">–</b></div>
         <div class="stat"><span class="label">AccurateRip-ID</span><b id="d-arid" class="mono">–</b></div>
       </div>
+      <div id="ident" class="ident">
+        <div id="ident-icon" class="icon small">?</div>
+        <div class="grow">
+          <div class="label">Discogs-collectie</div>
+          <div id="ident-title" class="ident-title">Nog geen cd ingelezen</div>
+          <div id="ident-sub" class="ident-sub"></div>
+        </div>
+        <button id="btn-matrix" class="ghost hidden">Matrix-map</button>
+        <button id="btn-discogs" class="ghost hidden">Op Discogs</button>
+      </div>
       <div class="foot">
         <button id="btn-rip" class="primary" disabled>Rippen</button>
         <button id="btn-read">Inlezen</button>
@@ -93,6 +103,25 @@
         <div class="field">
           <span class="label">Losse tracks</span>
           <div class="row"><input id="tracks-dir" type="text" class="grow"><button data-pick="tracks-dir">Kiezen</button></div>
+        </div>
+        <div class="field">
+          <span class="label">Matrix-mappen (met discogs-release.txt)</span>
+          <div class="row"><input id="matrix-dir" type="text" class="grow"><button data-pick="matrix-dir">Kiezen</button></div>
+        </div>
+      </div>
+      <div class="dialog-title" style="padding-top:0"><h2>Discogs</h2></div>
+      <div class="dialog-body">
+        <div class="field">
+          <span class="label">Persoonlijk token</span>
+          <input id="discogs-token" type="password" autocomplete="off">
+        </div>
+        <div class="field">
+          <span class="label">Collectiemap (nummer)</span>
+          <input id="discogs-folder" type="text">
+        </div>
+        <div class="row" style="display:flex;gap:8px;align-items:center">
+          <span id="coll-info" class="grow" style="color:var(--text2);font-size:14px"></span>
+          <button id="btn-sync">Collectie bijwerken</button>
         </div>
       </div>
       <div class="dialog-foot">

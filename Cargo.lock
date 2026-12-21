@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "cd-ripper"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "cdrip",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "cdrip"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -445,6 +445,7 @@ dependencies = [
  "crc32fast",
  "flacenc",
  "serde",
+ "serde_json",
  "tempfile",
  "ureq",
 ]

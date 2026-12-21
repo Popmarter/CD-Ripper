@@ -139,3 +139,14 @@ td.strong { font-weight: 600; }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 16px 20px; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field .row { display: flex; gap: 8px; }
+
+/* Herkenning */
+.ident { display: flex; gap: 12px; align-items: center; margin: 0 16px 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.ident.ok { background: color-mix(in srgb, var(--success) 8%, #fff); border-color: color-mix(in srgb, var(--success) 30%, var(--border)); }
+.ident.warn { background: color-mix(in srgb, var(--warning) 12%, #fff); border-color: color-mix(in srgb, var(--warning) 40%, var(--border)); }
+.ident-title { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ident-sub { color: var(--text2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.icon.small { width: 28px; height: 28px; font-size: 14px; }
+.ident.ok .icon { background: var(--success); }
+.ident.warn .icon { background: var(--warning); }
+.dialog { max-height: calc(100vh - 32px); overflow: auto; }

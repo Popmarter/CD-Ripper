@@ -3,7 +3,8 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
-let settings = { image_dir: "", tracks_dir: "", drive: "" };
+let settings = { image_dir: "", tracks_dir: "", drive: "", discogs_token: "", discogs_folder: 0, matrix_dir: "" };
+let ident = null; // herkende cd uit de Discogs-collectie
 let disc = null; // ingelezen cd
 let lastResult = null; // laatste rip
 let ripping = false;
@@ -62,6 +63,10 @@ async function loadSettings() {
 function openSettings() {
   $("image-dir").value = settings.image_dir;
   $("tracks-dir").value = settings.tracks_dir;
+  $("matrix-dir").value = settings.matrix_dir;
+  $("discogs-token").value = settings.discogs_token;
+  $("discogs-folder").value = settings.discogs_folder || "";
+  showCollectionInfo();
   $("settings").classList.remove("hidden");
 }
 
@@ -76,6 +81,9 @@ for (const btn of document.querySelectorAll("[data-pick]")) {
 $("btn-settings-save").onclick = async () => {
   settings.image_dir = $("image-dir").value.trim();
   settings.tracks_dir = $("tracks-dir").value.trim();
+  settings.matrix_dir = $("matrix-dir").value.trim();
+  settings.discogs_token = $("discogs-token").value.trim();
+  settings.discogs_folder = Number($("discogs-folder").value.replace(/\D/g, "")) || 0;
   settings.drive = $("drive").value;
   await invoke("save_settings", { settings });
   $("settings").classList.add("hidden");
@@ -100,6 +108,8 @@ function clearAll() {
   $("progress-bar").style.width = "0";
   $("progress-text").textContent = "Gereed";
   $("result").classList.add("hidden");
+  ident = null;
+  renderIdent(null, "Nog geen cd ingelezen");
   status("Lade open. Plaats een cd.");
   updateButtons();
 }
@@ -116,6 +126,7 @@ async function readDisc() {
     disc = await invoke("read_disc", { driveLetter: $("drive").value });
     renderDisc();
     setTitle("Klaar om te rippen");
+    identifyDisc();
     status(disc.subchannel_ok
       ? "Gereed om te rippen"
       : "Gereed om te rippen. Let op: subkanaal niet volledig leesbaar, pauzes mogelijk onbekend.");
@@ -275,6 +286,106 @@ function showResult(r) {
   $("result").classList.remove("hidden");
 }
 
+// --- Herkenning via de Discogs-collectie ---
+function renderIdent(c, title, sub = "", kind = "") {
+  $("ident").className = "ident " + kind;
+  $("ident-icon").textContent = kind === "ok" ? "✓" : kind === "warn" ? "!" : "?";
+  $("ident-title").textContent = title;
+  $("ident-sub").textContent = sub;
+  $("ident-sub").title = sub;
+  $("btn-matrix").classList.toggle("hidden", !(c && c.matrix));
+  $("btn-discogs").classList.toggle("hidden", !c);
+}
+
+async function identifyDisc() {
+  if (!disc) return;
+  try {
+    const r = await invoke("identify_disc");
+    const c = r.chosen;
+    ident = c;
+    if (!r.collection_size) {
+      renderIdent(null, "Collectie nog niet opgehaald", settings.discogs_token ? "Wordt nu opgehaald…" : "Vul je Discogs-token in bij Instellingen.", "warn");
+      return;
+    }
+    if (!c) {
+      renderIdent(null, "Niet gevonden in je collectie", `Geen cd met ${disc.tracks.length} nummers en deze speelduren in de ${r.collection_size} cd's van je collectiemap.`, "warn");
+      return;
+    }
+    const facts = [c.year || "", [c.label, c.catno].filter(Boolean).join(" "), c.country].filter(Boolean).join(" · ");
+    const discNo = c.discs > 1 ? ` (cd ${c.disc} van ${c.discs})` : "";
+    const parts = [facts + discNo];
+    parts.push(c.matrix ? `Matrix-map: ${c.matrix.split(/[\\/]/).pop()}` : "Geen matrix-map met discogs-release.txt voor deze cd");
+    if (!c.strong) parts.push("let op: alleen het aantal nummers klopt, Discogs heeft geen speelduren");
+    if (r.also.length) parts.push(`let op: ${r.also.length} andere cd in je collectie past precies even goed (${r.also.map((a) => a.release_id).join(", ")})`);
+    const warn = !c.strong || r.also.length || !c.matrix;
+    renderIdent(c, `${c.artist} – ${c.title}`, parts.join(" · "), warn ? "warn" : "ok");
+  } catch (e) {
+    renderIdent(null, "Herkennen mislukt", String(e), "warn");
+  }
+}
+
+$("btn-matrix").onclick = () => ident && ident.matrix && invoke("open_folder", { path: ident.matrix });
+$("btn-discogs").onclick = () => ident && invoke("open_release", { id: ident.release_id });
+
+// Collectie bijwerken (op de achtergrond).
+async function showCollectionInfo() {
+  try {
+    const i = await invoke("collection_info");
+    $("coll-info").textContent = i.syncing
+      ? "Bezig met bijwerken…"
+      : i.count
+        ? `${i.count} cd's van ${i.user}, bijgewerkt ${new Date(i.updated).toLocaleString("nl-NL")}`
+        : "Nog niet opgehaald.";
+    return i;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function syncCollection() {
+  try {
+    await invoke("sync_collection");
+    status("Discogs-collectie bijwerken…", "busy");
+    $("coll-info").textContent = "Bezig met bijwerken…";
+  } catch (e) {
+    $("coll-info").textContent = String(e);
+  }
+}
+$("btn-sync").onclick = async () => {
+  // Eerst de ingevulde gegevens bewaren, zodat het juiste token wordt gebruikt.
+  settings.discogs_token = $("discogs-token").value.trim();
+  settings.discogs_folder = Number($("discogs-folder").value.replace(/\D/g, "")) || 0;
+  settings.matrix_dir = $("matrix-dir").value.trim();
+  await invoke("save_settings", { settings });
+  syncCollection();
+};
+
+listen("sync-progress", (e) => {
+  const [done, total] = e.payload;
+  const t = total ? `Discogs-collectie bijwerken: ${done} van ${total} nieuwe cd's…` : "Discogs-collectie bijwerken…";
+  $("coll-info").textContent = t;
+  if (!ripping) status(t, "busy");
+});
+listen("sync-done", (e) => {
+  $("coll-info").textContent = `${e.payload} cd's in je collectiemap.`;
+  if (!ripping) status(`Discogs-collectie bijgewerkt: ${e.payload} cd's.`, "ok");
+  showCollectionInfo();
+  if (disc) identifyDisc();
+});
+listen("sync-failed", (e) => {
+  $("coll-info").textContent = String(e.payload);
+  if (!ripping) status(`Discogs-collectie bijwerken mislukt: ${e.payload}`, "err");
+});
+
+/** Bij het starten: bijwerken als de collectie ouder is dan een dag. */
+async function autoSync() {
+  if (!settings.discogs_token) return;
+  const i = await showCollectionInfo();
+  if (!i || i.syncing) return;
+  const age = i.updated ? Date.now() - new Date(i.updated).getTime() : Infinity;
+  if (!i.count || age > 24 * 3600 * 1000 || i.folder !== settings.discogs_folder) syncCollection();
+}
+
 const openImage = () => lastResult && invoke("open_folder", { path: lastResult.image_dir });
 $("btn-open").onclick = openImage;
 $("btn-result-open").onclick = openImage;
@@ -289,4 +400,5 @@ listen("rip-failed", (e) => ripFailed(e.payload));
 loadSettings().then(() => {
   updateButtons();
   watchDrive();
+  autoSync();
 });

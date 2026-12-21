@@ -4,8 +4,10 @@
 
 pub mod accuraterip;
 pub mod ctdb;
+pub mod discogs;
 pub mod drive;
 pub mod flac;
+pub mod identify;
 pub mod measure;
 pub mod offsets;
 pub mod pipeline;

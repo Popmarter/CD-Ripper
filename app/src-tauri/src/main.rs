@@ -1,7 +1,9 @@
 // Geen consolevenster op Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use cdrip::discogs;
 use cdrip::drive;
+use cdrip::identify::{self, Collection};
 use cdrip::pipeline::{self, DiscInfo, RipResult};
 use cdrip::rip::{Cancelled, RipOptions};
 use serde::{Deserialize, Serialize};
@@ -19,13 +21,23 @@ struct Settings {
     tracks_dir: String,
     /// Stationsletter, bijvoorbeeld "G:".
     drive: String,
+    /// Persoonlijk Discogs-token (alleen op deze pc bewaard).
+    discogs_token: String,
+    /// Collectiemap op Discogs waarin de cd's staan.
+    discogs_folder: u64,
+    /// Map met per cd een submap met discogs-release.txt.
+    matrix_dir: String,
 }
+
+const DEFAULT_FOLDER: u64 = 9708725;
+const DEFAULT_MATRIX_DIR: &str = r"C:\Downloads\cd ripper rips\matrix";
 
 #[derive(Default)]
 struct AppState {
     disc: Mutex<Option<DiscInfo>>,
     busy: AtomicBool,
     cancel: Arc<AtomicBool>,
+    syncing: AtomicBool,
 }
 
 type Res<T> = Result<T, String>;
@@ -57,6 +69,12 @@ fn load_settings(app: &AppHandle) -> Settings {
     }
     if s.tracks_dir.is_empty() {
         s.tracks_dir = default_dir(app, "Tracks");
+    }
+    if s.discogs_folder == 0 {
+        s.discogs_folder = DEFAULT_FOLDER;
+    }
+    if s.matrix_dir.is_empty() {
+        s.matrix_dir = DEFAULT_MATRIX_DIR.to_string();
     }
     let drives = drive::list();
     if s.drive.is_empty() || !drives.contains(&s.drive) {
@@ -201,6 +219,147 @@ fn open_log(app: AppHandle, dir: String) -> Res<()> {
     app.opener().open_path(path.display().to_string(), None::<&str>).map_err(|e| e.to_string())
 }
 
+// ------------------------------------------------- Herkenning via Discogs
+
+fn collection_path(app: &AppHandle) -> Res<PathBuf> {
+    Ok(config_dir(app)?.join("collectie.json"))
+}
+
+#[derive(Serialize)]
+struct CollectionInfo {
+    user: String,
+    folder: u64,
+    count: usize,
+    updated: String,
+    syncing: bool,
+}
+
+#[tauri::command]
+fn collection_info(app: AppHandle, state: State<'_, AppState>) -> Res<CollectionInfo> {
+    let c = Collection::load(&collection_path(&app)?);
+    Ok(CollectionInfo {
+        user: c.user,
+        folder: c.folder,
+        count: c.releases.len(),
+        updated: c.updated,
+        syncing: state.syncing.load(Ordering::SeqCst),
+    })
+}
+
+/// Haalt de collectiemap op de achtergrond op; voortgang via events.
+#[tauri::command]
+fn sync_collection(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    let s = load_settings(&app);
+    if s.discogs_token.trim().is_empty() {
+        return Err("Vul eerst je Discogs-token in bij Instellingen.".into());
+    }
+    if state.syncing.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let path = collection_path(&app)?;
+    std::thread::spawn(move || {
+        let client = discogs::Client::new(&s.discogs_token);
+        let mut c = Collection::load(&path);
+        let mut progress = |done: usize, total: usize| {
+            let _ = app.emit("sync-progress", (done, total));
+        };
+        let result = c.sync(&client, s.discogs_folder, &path, &mut progress);
+        app.state::<AppState>().syncing.store(false, Ordering::SeqCst);
+        match result {
+            Ok(()) => {
+                let _ = app.emit("sync-done", c.releases.len());
+            }
+            Err(e) => {
+                let _ = app.emit("sync-failed", err(e));
+            }
+        }
+    });
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct CandidateView {
+    release_id: u64,
+    artist: String,
+    title: String,
+    year: u32,
+    label: String,
+    catno: String,
+    country: String,
+    formats: String,
+    disc: u32,
+    discs: u32,
+    timed: usize,
+    max_diff: f64,
+    strong: bool,
+    barcode: bool,
+    /// Bijbehorende matrix-map (leeg als er geen is).
+    matrix: String,
+}
+
+#[derive(Serialize)]
+struct IdentifyView {
+    chosen: Option<CandidateView>,
+    /// Andere uitgaven in de collectie die precies even goed passen.
+    also: Vec<CandidateView>,
+    collection_size: usize,
+    matrix_folders: usize,
+}
+
+fn view_of(c: &identify::Candidate, matrix: &[(u64, PathBuf)]) -> CandidateView {
+    let r = &c.release;
+    let matrix = matrix.iter().find(|(id, _)| *id == r.id).map(|(_, p)| p);
+    CandidateView {
+        release_id: r.id,
+        artist: r.artist.clone(),
+        title: r.title.clone(),
+        year: r.year,
+        label: r.label.clone(),
+        catno: r.catno.clone(),
+        country: r.country.clone(),
+        formats: r.formats.join(", "),
+        disc: c.disc,
+        discs: c.discs,
+        timed: c.timed,
+        max_diff: c.max_diff,
+        strong: c.strong,
+        barcode: c.barcode,
+        matrix: matrix.map(|p| p.display().to_string()).unwrap_or_default(),
+    }
+}
+
+/// Vergelijkt de ingelezen cd met de bewaarde collectie.
+#[tauri::command]
+async fn identify_disc(app: AppHandle, state: State<'_, AppState>) -> Res<IdentifyView> {
+    let info = state.disc.lock().unwrap().clone().ok_or("Lees eerst de cd in.")?;
+    let path = collection_path(&app)?;
+    let matrix_dir = load_settings(&app).matrix_dir;
+    blocking(move || {
+        let c = Collection::load(&path);
+        let index =
+            if matrix_dir.is_empty() { Vec::new() } else { identify::matrix_index(std::path::Path::new(&matrix_dir)) };
+        let seconds: Vec<f64> = info.tracks.iter().map(|t| t.sectors as f64 / 75.0).collect();
+        let has_matrix = |id: u64| index.iter().any(|(r, _)| *r == id);
+        let id = identify::identify(&seconds, info.mcn.as_deref(), &c.releases, &has_matrix);
+        Ok(IdentifyView {
+            chosen: id.chosen.as_ref().map(|x| view_of(x, &index)),
+            also: id.also.iter().map(|x| view_of(x, &index)).collect(),
+            collection_size: c.releases.len(),
+            matrix_folders: index.len(),
+        })
+    })
+    .await
+}
+
+/// Opent een uitgave op de Discogs-website.
+#[tauri::command]
+fn open_release(app: AppHandle, id: u64) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(format!("https://www.discogs.com/release/{id}"), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> Res<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?.map_err(err)
 }
@@ -220,7 +379,11 @@ fn main() {
             eject,
             disc_present,
             open_folder,
-            open_log
+            open_log,
+            collection_info,
+            sync_collection,
+            identify_disc,
+            open_release
         ])
         .run(tauri::generate_context!())
         .expect("CD-Ripper kon niet starten");
