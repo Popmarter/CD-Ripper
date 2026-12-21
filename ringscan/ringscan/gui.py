@@ -307,6 +307,11 @@ class App:
                  anchor="w", wraplength=px(150), justify="left").pack(side="left")
         self.chip = chip(tr, "")
         self.chip.pack(side="left", padx=6)
+        self.dlink = tk.Label(sp, text="", font=(self.ui, 9, "underline"), background=SIDEBAR, foreground=P,
+                              cursor="hand2", anchor="w", justify="left", wraplength=px(200))
+        self.dlink_url = ""
+        self.dlink.bind("<Button-1>", lambda e: self.dlink_url and webbrowser.open(self.dlink_url))
+        self.dlink_anchor = tr
         self.step_tiles = []
         for i, name in enumerate(("Cd en naam", "Scannen", "Controleren en opslaan", "Zoeken op Discogs"), start=1):
             row = tk.Frame(sp, background=SIDEBAR, height=px(36), cursor="hand2")
@@ -434,6 +439,13 @@ class App:
         else:
             self.title.set(session.label(self.session))
             self.chip.configure(text="open", background=OK_BG, foreground=OK_FG)
+        url = session.discogs_url(self.session) if self.session is not None else ""
+        self.dlink_url = url
+        self.dlink.configure(text=f"In je collectie: release {url.rstrip('/').rsplit('/', 1)[-1]} ↗" if url else "")
+        if url:
+            self.dlink.pack(after=self.dlink_anchor, fill="x", padx=8, pady=(2, 0))
+        else:
+            self.dlink.pack_forget()
         self.saved.set(self.saved_at)
 
     def card(self, parent, **pack) -> tk.Frame:
@@ -1348,12 +1360,20 @@ class App:
                 def add():
                     try:
                         discogs_api.Client(token).add(f["id"], rid)
-                        self.q.put(("coll", ("added", f["name"])))
+                        self.q.put(("coll", ("added", (f["name"], rid))))
                     except Exception as e:  # noqa: BLE001
                         self.q.put(("coll", ("err", str(e))))
                 threading.Thread(target=add, daemon=True).start()
             elif what == "added":
-                self.coll_msg.set(f"✓ Toegevoegd aan je collectie, map '{val}'.")
+                name, rid = val
+                url = f"https://www.discogs.com/release/{rid}"
+                try:
+                    session.set_discogs(self.session, url)
+                    kept = f" De link is bewaard in de cd-map: {url}"
+                except OSError as e:
+                    kept = f" Let op: de link kon niet in de cd-map worden bewaard ({e})."
+                self.update_head()
+                self.coll_msg.set(f"✓ Toegevoegd aan je collectie, map '{name}'.{kept}")
         except tk.TclError:
             pass
 

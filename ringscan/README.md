@@ -103,6 +103,11 @@ de limiet van Discogs). Het token staat alleen in `settings.json` op deze pc. Bi
 **Toevoegen aan collectie**. Bij geen of meerdere uitgaven krijgt de cd-map ` [geen discogs]` of
 ` [meerdere discogs]` achter de naam (alleen de mapnaam verandert; alle bestanden blijven erin).
 
+Na **Toevoegen aan collectie** wordt de release vast bewaard in de cd-map, ook na afsluiten en heropenen
+(bedoeld om door andere programma's te laten inlezen):
+- `sessie.json`: `"discogs_release": "https://www.discogs.com/release/<id>"` en `"discogs_release_id": <id>`
+- `discogs-release.txt`: één regel met alleen die URL
+
 ## Hoe het werkt
 
 1. **Scan** – `NAPS2.Console.exe -p "CD binnenring" --dpi … --pagesize 95x95mm --bitdepth gray`:

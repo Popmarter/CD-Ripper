@@ -104,3 +104,18 @@ def set_mark(folder: Path, mark: str | None) -> Path:
         return folder
     folder.rename(new)
     return new
+
+
+def set_discogs(folder: Path, url: str) -> None:
+    """Bewaart de Discogs-release (URL met id) in sessie.json en in discogs-release.txt.
+    Blijft staan bij afsluiten en heropenen."""
+    folder = Path(folder)
+    d = read(folder) or {"versie": 1, "naam": folder.name, "heropend": []}
+    d["discogs_release"] = url
+    d["discogs_release_id"] = int(url.rstrip("/").rsplit("/", 1)[-1])
+    _write(folder, d)
+    (folder / "discogs-release.txt").write_text(url + "\n", encoding="utf-8")
+
+
+def discogs_url(folder: Path) -> str:
+    return (read(folder) or {}).get("discogs_release") or ""
