@@ -1,4 +1,4 @@
-"""Het venster, volgens ontwerp A (zie design/DESIGN.md): één cd tegelijk, in drie stappen.
+"""Het venster in de stijl van design/DESIGN-acadlo-stijl.md: kopbalk, zijbalk met de stappen en eerdere cd's.
 
   1. Cd en naam      – een nieuwe sessie (eigen map) voor deze cd
   2. Scannen         – NAPS2 scant de binnenring, de app leest de tekst
@@ -28,17 +28,152 @@ from . import __version__, discogs, match, naps2, pipeline, review, session
 
 DPI_CHOICES = ["1200", "2400", "3200", "4800"]
 
-# Kleuren uit DESIGN.md (Fluent 2, licht)
-BG = "#F3F3F3"
-CARD = "#FFFFFF"
-LINE = "#E5E5E5"
-TEXT = "#1B1B1B"
-TEXT2 = "#616161"
-ACCENT = "#0F6CBD"
-OK_FG, OK_BG = "#0E7A0D", "#F1FAF1"
-CHK_FG, CHK_BG = "#BC4B09", "#FFF9F5"
-ADD_FG, ADD_BG = "#616161", "#FAFAFA"
-SEL_BG = "#EFF6FC"
+# Kleuren uit design/DESIGN-acadlo-stijl.md (oklch omgerekend naar sRGB)
+P, P_HOVER = "#0044D5", "#0035B5"
+BG = "#F9F7FC"          # achtergrond
+CARD = "#FFFFFF"        # kaarten
+MUTED = "#EFEDF2"       # invoervelden, chips
+LINE = "#E7E2EA"        # randen
+TEXT = "#0A050D"
+TEXT2 = "#635E69"
+SIDEBAR, SIDE_ACC = "#E2EBFD", "#1A1D42"
+OK_FG, OK_BG = "#0B7A45", "#E3F4EA"
+OK_SOLID = "#0FA05C"
+CHK_FG, CHK_BG = "#9A6408", "#FCF1DC"
+CHK_SOLID = "#E49E22"
+ERR = "#E22248"
+SEL_BG = "#EEF2FD"
+ACCENT = P
+
+FONTS_DIR = Path(__file__).with_name("fonts")
+
+
+def load_fonts() -> None:
+    """Bricolage Grotesque en JetBrains Mono meeleveren: alleen voor deze app laden (Windows)."""
+    if sys.platform != "win32" or not FONTS_DIR.is_dir():
+        return
+    try:
+        import ctypes
+        for f in FONTS_DIR.glob("*.ttf"):
+            ctypes.windll.gdi32.AddFontResourceExW(str(f), 0x10, 0)  # FR_PRIVATE
+    except Exception:  # noqa: BLE001 - dan maar het standaardlettertype
+        pass
+
+
+class Btn(tk.Label):
+    """Platte knop in de stijl van het ontwerp: primary (blauw), secondary (wit met rand) of ghost."""
+    font = ("TkDefaultFont", 10)
+    bold = ("TkDefaultFont", 10, "bold")
+
+    def __init__(self, parent, text="", command=None, kind="secondary", width=None, state="normal",
+                 big=False, **_):
+        self.kind, self.command, self._state = kind, command, "normal"
+        self._bg_parent = parent.cget("background")
+        super().__init__(parent, text=text, cursor="hand2", padx=18 if big else 12, pady=8 if big else 5,
+                         font=Btn.bold if kind == "primary" else Btn.font, borderwidth=0, highlightthickness=1)
+        if width:
+            super().configure(width=width)
+        self._paint(False)
+        self.bind("<Enter>", lambda e: self._paint(True))
+        self.bind("<Leave>", lambda e: self._paint(False))
+        self.bind("<ButtonRelease-1>", self._click)
+        self.configure(state=state)
+
+    def _colors(self, hover):
+        if self.kind == "primary":
+            bg = P_HOVER if hover else P
+            return bg, "#FFFFFF", bg
+        if self.kind == "ghost":
+            bg = MUTED if hover else self._bg_parent
+            return bg, TEXT2 if not hover else TEXT, bg
+        return (MUTED if hover else CARD), TEXT, LINE
+
+    def _paint(self, hover):
+        if self._state == "disabled":
+            bg = self._bg_parent if self.kind == "ghost" else (MUTED if self.kind != "primary" else "#9DB3E8")
+            super().configure(background=bg, foreground="#A9A3AE" if self.kind != "primary" else "#FFFFFF",
+                              highlightbackground=bg if self.kind != "secondary" else LINE, cursor="arrow")
+            return
+        bg, fg, hl = self._colors(hover)
+        super().configure(background=bg, foreground=fg, highlightbackground=hl, highlightcolor=hl, cursor="hand2")
+
+    def _click(self, e):
+        if self._state != "disabled" and self.command and 0 <= e.x < self.winfo_width() and 0 <= e.y < self.winfo_height():
+            self.command()
+
+    def configure(self, cnf=None, **kw):
+        if "command" in kw:
+            self.command = kw.pop("command")
+        st = kw.pop("state", None)
+        if kw or cnf:
+            super().configure(cnf, **kw)
+        if st is not None:
+            self._state = "disabled" if str(st) == "disabled" else "normal"
+            self._paint(False)
+    config = configure
+
+    def state(self, spec=None):
+        if spec:
+            self.configure(state="disabled" if "disabled" in spec else "normal")
+        return (self._state,)
+
+    def set_parent_bg(self, bg):
+        self._bg_parent = bg
+        self._paint(False)
+
+
+class Ent(tk.Frame):
+    """Invoerveld: grijs vlak met dunne rand, wit met blauwe rand als je erin typt."""
+    def __init__(self, parent, textvariable=None, font=None, width=None, **_):
+        super().__init__(parent, background=MUTED, highlightthickness=1, highlightbackground=LINE,
+                         highlightcolor=LINE)
+        self.e = tk.Entry(self, textvariable=textvariable, font=font, relief="flat", borderwidth=0,
+                          highlightthickness=0, background=MUTED, foreground=TEXT, insertbackground=TEXT,
+                          disabledbackground=MUTED, **({"width": width} if width else {}))
+        self.e.pack(fill="x", padx=10, pady=6)
+        self.e.bind("<FocusIn>", lambda e: self._focus(True), add="+")
+        self.e.bind("<FocusOut>", lambda e: self._focus(False), add="+")
+
+    def _focus(self, on):
+        bg = CARD if on else MUTED
+        self.configure(background=bg, highlightbackground=P if on else LINE)
+        self.e.configure(background=bg)
+
+    def bind(self, seq=None, func=None, add=None):
+        return self.e.bind(seq, func, add)
+
+    def focus_set(self):
+        self.e.focus_set()
+
+    def insert(self, *a):
+        self.e.insert(*a)
+
+    def delete(self, *a):
+        self.e.delete(*a)
+
+    def get(self):
+        return self.e.get()
+
+
+def set_bg(w, bg):
+    """Achtergrond van een rij met alles erin (behalve invoervelden en gevulde knoppen)."""
+    if isinstance(w, Btn):
+        if w.kind == "ghost":
+            w.set_parent_bg(bg)
+        return
+    if isinstance(w, (Ent, tk.Entry)):
+        return
+    if isinstance(w, (tk.Frame, tk.Label)) and not getattr(w, "keep_bg", False):
+        w.configure(background=bg)
+    for c in w.winfo_children():
+        set_bg(c, bg)
+
+
+def chip(parent, text, kind="muted", **kw) -> tk.Label:
+    bg, fg = {"ok": (OK_BG, OK_FG), "warn": (CHK_BG, CHK_FG), "muted": (MUTED, TEXT2)}[kind]
+    lb = tk.Label(parent, text=text, background=bg, foreground=fg, padx=7, pady=1, font=Btn.font[:1] + (9,), **kw)
+    lb.keep_bg = True
+    return lb
 
 
 # Soort per code: korte knop-tekst en één vaste regel uitleg (geen keuzelijst, geen wisselende hoogte).
@@ -117,63 +252,135 @@ class App:
         self.step = 1
         self.wait_msg = None
 
-        self.ui = _pick_font("Segoe UI Variable Text", "Segoe UI", "Inter", "DejaVu Sans", "TkDefaultFont")
-        self.mono = _pick_font("Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Courier New")
+        load_fonts()
+        self.ui = _pick_font("Bricolage Grotesque", "Segoe UI Variable Text", "Segoe UI", "DejaVu Sans", "TkDefaultFont")
+        self.ui_b = _pick_font("Bricolage Grotesque SemiBold", self.ui)
+        self.mono = _pick_font("JetBrains Mono", "Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Courier New")
+        Btn.font = (self.ui, 10)
+        Btn.bold = (self.ui_b, 10, "bold" if self.ui_b == self.ui else "normal")
+        self.hfont = (self.ui_b, 11, "bold" if self.ui_b == self.ui else "normal")
+        self.h2font = (self.ui_b, 15, "bold" if self.ui_b == self.ui else "normal")
         st = ttk.Style()
-        st.configure("Title.TLabel", font=(self.ui, 16, "bold"))
-        st.configure("H.TLabel", font=(self.ui, 12, "bold"))
+        st.configure("TFrame", background=BG)
+        st.configure("TLabel", background=BG, foreground=TEXT, font=(self.ui, 10))
         st.configure("Cap.TLabel", foreground=TEXT2)
-        st.configure("Big.Accent.TButton", font=(self.ui, 11, "bold"), padding=(18, 8))
+        root.configure(background=BG)
 
         root.title(f"CD-Matrix Scanner {__version__}")
-        root.geometry("1180x800")
-        root.minsize(900, 620)
+        root.geometry("1240x820")
+        root.minsize(980, 640)
         root.bind("<Control-s>", lambda e: self.save(close=False))
 
-        # ---- kopbalk: de cd
-        head = ttk.Frame(root, padding=(20, 14, 20, 6))
-        head.pack(fill="x")
-        self.title = tk.StringVar()
-        ttk.Label(head, textvariable=self.title, style="Title.TLabel").pack(side="left")
-        self.chip = tk.Label(head, text="", font=(self.ui, 9), padx=8, pady=1)
-        self.chip.pack(side="left", padx=10)
-        menu = tk.Menu(root, tearoff=False)
-        menu.add_command(label="Eerdere cd openen…", command=self.do_reopen)
-        menu.add_command(label="Map van deze cd openen", command=lambda: self.session and open_path(self.session))
-        menu.add_separator()
-        menu.add_command(label="Instellingen…", command=self.do_settings)
-        self.menu = menu
-        mb = ttk.Button(head, text="⋯", width=3, command=lambda: menu.tk_popup(mb.winfo_rootx(), mb.winfo_rooty() + mb.winfo_height()))
-        mb.pack(side="right")
-        self.btn_new = ttk.Button(head, text="Nieuwe cd", command=self.do_new)
-        self.btn_new.pack(side="right", padx=8)
+        # ---- kopbalk (48 px): woordmerk links, acties rechts
+        nav = tk.Frame(root, background=BG, height=48)
+        nav.pack(fill="x")
+        nav.pack_propagate(False)
+        tk.Frame(root, background=LINE, height=1).pack(fill="x")
+        wm = tk.Frame(nav, background=BG)
+        wm.pack(side="left", padx=16)
+        tk.Label(wm, text="CD-Matrix", font=(self.ui_b, 13), background=BG, foreground=TEXT).pack(side="left")
+        tk.Label(wm, text=" Scanner", font=(self.ui_b, 13), background=BG, foreground=P).pack(side="left")
+        chip(wm, __version__).pack(side="left", padx=10)
+        Btn(nav, text="⚙ Instellingen", kind="ghost", command=self.do_settings).pack(side="right", padx=(4, 12))
+        self.btn_new = Btn(nav, text="Nieuwe cd", command=self.do_new)
+        self.btn_new.pack(side="right", padx=4)
         self.saved = tk.StringVar()
-        ttk.Label(head, textvariable=self.saved, style="Cap.TLabel").pack(side="right", padx=8)
+        tk.Label(nav, textvariable=self.saved, font=(self.ui, 9), background=BG, foreground=TEXT2).pack(side="right", padx=10)
 
-        # ---- de drie stappen
-        steps = ttk.Frame(root, padding=(20, 4, 20, 12))
-        steps.pack(fill="x")
+        shell = tk.Frame(root, background=BG)
+        shell.pack(fill="both", expand=True)
+
+        # ---- zijbalk: deze cd, de stappen, eerdere cd's
+        side = tk.Frame(shell, background=SIDEBAR, width=236)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        sp = tk.Frame(side, background=SIDEBAR, padx=12, pady=4)
+        sp.pack(fill="both", expand=True)
+        self._label(sp, "Deze cd")
+        tr = tk.Frame(sp, background=SIDEBAR)
+        tr.pack(fill="x", padx=8, pady=(0, 6))
+        self.title = tk.StringVar()
+        tk.Label(tr, textvariable=self.title, font=self.hfont, background=SIDEBAR, foreground=TEXT,
+                 anchor="w", wraplength=150, justify="left").pack(side="left")
+        self.chip = chip(tr, "")
+        self.chip.pack(side="left", padx=6)
         self.step_tiles = []
-        for i, name in enumerate(("Cd en naam", "Scannen", "Controleren en opslaan", "Zoeken op Discogs")):
-            t = tk.Frame(steps, background=CARD, highlightthickness=1, highlightbackground=LINE)
-            t.pack(side="left", fill="x", expand=True, padx=(0 if i == 0 else 8, 0))
-            dot = tk.Label(t, text=str(i + 1), width=2, font=(self.ui, 10, "bold"), background=LINE, foreground=TEXT2)
-            dot.pack(side="left", padx=(12, 8), pady=10)
-            lab = tk.Label(t, text=name, font=(self.ui, 11), background=CARD, foreground=TEXT2)
-            lab.pack(side="left")
-            extra = tk.Label(t, text="", font=(self.ui, 9), background=CARD, foreground=TEXT2)
-            extra.pack(side="left", padx=6)
-            self.step_tiles.append((t, dot, lab, extra))
+        for i, name in enumerate(("Cd en naam", "Scannen", "Controleren en opslaan", "Zoeken op Discogs"), start=1):
+            row = tk.Frame(sp, background=SIDEBAR, height=36, cursor="hand2")
+            row.pack(fill="x", pady=1)
+            row.pack_propagate(False)
+            dot = tk.Label(row, text=str(i), width=2, font=(self.ui, 9), background=SIDEBAR, foreground=TEXT)
+            dot.pack(side="left", padx=(10, 10))
+            lab = tk.Label(row, text=name, font=(self.ui, 10), background=SIDEBAR, foreground=TEXT, anchor="w")
+            lab.pack(side="left", fill="x")
+            extra = tk.Label(row, text="", font=(self.ui, 8), background=SIDEBAR, foreground=TEXT2)
+            extra.pack(side="right", padx=8)
+            for w in (row, dot, lab, extra):
+                w.bind("<Button-1>", lambda e, i=i: self.goto(i))
+            self.step_tiles.append((row, dot, lab, extra))
+        self._label(sp, "Eerdere cd's")
+        self.recent = tk.Frame(sp, background=SIDEBAR)
+        self.recent.pack(fill="x")
+        more = tk.Label(sp, text="Alle cd's openen…", font=(self.ui, 10), background=SIDEBAR, foreground=P,
+                        cursor="hand2", anchor="w")
+        more.pack(fill="x", padx=8, pady=(4, 0))
+        more.bind("<Button-1>", lambda e: self.do_reopen())
 
         # ---- inhoud (wisselt per stap) en onderbalk
-        self.body = ttk.Frame(root, padding=(20, 0, 20, 0))
-        self.body.pack(fill="both", expand=True)
-        self.foot = tk.Frame(root, background="#FAFAFA", highlightthickness=1, highlightbackground=LINE)
+        main = tk.Frame(shell, background=BG)
+        main.pack(side="left", fill="both", expand=True)
+        self.foot = tk.Frame(main, background=CARD)
         self.foot.pack(fill="x", side="bottom")
+        tk.Frame(main, background=LINE, height=1).pack(fill="x", side="bottom")
+        self.body = tk.Frame(main, background=BG, padx=20, pady=16)
+        self.body.pack(fill="both", expand=True)
 
         self.show_step1()
         root.protocol("WM_DELETE_WINDOW", self.on_quit)
         root.after(100, self.poll)
+
+    def _label(self, parent, text):
+        tk.Label(parent, text=text.upper(), font=(self.ui, 8), background=parent.cget("background"),
+                 foreground=TEXT2, anchor="w").pack(fill="x", padx=8, pady=(16, 6))
+
+    def goto(self, i):
+        if self.busy:
+            return
+        if i == 3 and self.step == 4 and self.json_path is not None:
+            self.show_step3(self.json_path)
+        elif i == 4 and self.step == 3:
+            self.show_step4()
+
+    def fill_recent(self):
+        for w in self.recent.winfo_children():
+            w.destroy()
+        try:
+            dirs = [d for d in Path(self.s["out_dir"]).iterdir() if (d / "sessie.json").is_file()]
+        except OSError:
+            dirs = []
+        dirs.sort(key=lambda d: (d / "sessie.json").stat().st_mtime, reverse=True)
+        shown = 0
+        for d in dirs:
+            if self.session is not None and d == self.session:
+                continue
+            info = session.read(d) or {}
+            name = info.get("naam") or session.label(d)
+            when = (info.get("einde") or info.get("begin") or "")[:10]
+            state = "afgesloten" if info.get("status") == "afgesloten" else "open"
+            fr = tk.Frame(self.recent, background=SIDEBAR, cursor="hand2", padx=8, pady=3)
+            fr.pack(fill="x")
+            a = tk.Label(fr, text=name, font=(self.ui, 10), background=SIDEBAR, foreground=TEXT, anchor="w")
+            a.pack(fill="x")
+            b = tk.Label(fr, text=f"{when} · {state}", font=(self.ui, 8), background=SIDEBAR, foreground=TEXT2, anchor="w")
+            b.pack(fill="x")
+            for w in (fr, a, b):
+                w.bind("<Button-1>", lambda e, d=d: self.open_session(d))
+            shown += 1
+            if shown >= 6:
+                break
+        if not shown:
+            tk.Label(self.recent, text="Nog geen", font=(self.ui, 9), background=SIDEBAR, foreground=TEXT2,
+                     anchor="w").pack(fill="x", padx=8)
 
     # ================================================================ algemeen
     def clear(self):
@@ -182,35 +389,49 @@ class App:
 
     def set_step(self, n: int, extra: dict | None = None):
         self.step = n
-        for i, (t, dot, lab, ex) in enumerate(self.step_tiles, start=1):
+        for i, (row, dot, lab, ex) in enumerate(self.step_tiles, start=1):
+            on = i == n
+            bg = SIDE_ACC if on else SIDEBAR
+            for w in (row, lab, ex):
+                w.configure(background=bg)
+            lab.configure(foreground="#FFFFFF" if on else (TEXT if i < n else TEXT2))
+            ex.configure(foreground="#C9CCE6" if on else TEXT2, text=(extra or {}).get(i, ""))
             if i < n:
-                t.config(highlightbackground=LINE, highlightthickness=1)
-                dot.config(text="✓", background=OK_FG, foreground="white")
-                lab.config(foreground=TEXT)
-            elif i == n:
-                t.config(highlightbackground=ACCENT, highlightthickness=2)
-                dot.config(text=str(i), background=ACCENT, foreground="white")
-                lab.config(foreground=TEXT)
+                dot.configure(text="✓", background=OK_SOLID, foreground="#FFFFFF")
+            elif on:
+                dot.configure(text=str(i), background="#3A3D66", foreground="#FFFFFF")
             else:
-                t.config(highlightbackground=LINE, highlightthickness=1)
-                dot.config(text=str(i), background=LINE, foreground=TEXT2)
-                lab.config(foreground=TEXT2)
-            ex.config(text=(extra or {}).get(i, ""))
+                dot.configure(text=str(i), background="#D3DCF2", foreground=TEXT2)
         self.update_head()
+        self.fill_recent()
 
     def update_head(self):
         if self.session is None:
             self.title.set("Nieuwe cd")
-            self.chip.config(text="")
+            self.chip.configure(text="", background=SIDEBAR)
         else:
             self.title.set(session.label(self.session))
-            self.chip.config(text="Sessie open", background=OK_BG, foreground=OK_FG)
+            self.chip.configure(text="open", background=OK_BG, foreground=OK_FG)
         self.saved.set(self.saved_at)
 
     def card(self, parent, **pack) -> tk.Frame:
-        c = tk.Frame(parent, background=CARD, highlightthickness=1, highlightbackground=LINE)
+        c = tk.Frame(parent, background=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
         c.pack(**({"fill": "x"} | pack))
         return c
+
+    def card_head(self, c, title, sub=""):
+        hd = tk.Frame(c, background=CARD, padx=14, pady=8)
+        hd.pack(fill="x")
+        tk.Label(hd, text=title, font=self.hfont, background=CARD, foreground=TEXT).pack(side="left")
+        if sub:
+            tk.Label(hd, text=sub, font=(self.ui, 9), background=CARD, foreground=TEXT2).pack(side="left", padx=8)
+        tk.Frame(c, background=LINE, height=1).pack(fill="x")
+        return hd
+
+    def footbar(self):
+        fb = tk.Frame(self.foot, background=CARD, padx=20, pady=12)
+        fb.pack(fill="x")
+        return fb
 
     def remember(self):
         try:
@@ -241,12 +462,12 @@ class App:
         self.session, self.last, self.json_path, self.fields, self.dirty, self.saved_at = None, None, None, [], False, ""
         self.set_step(1)
         c = self.card(self.body, pady=(0, 0))
-        inner = tk.Frame(c, background=CARD, padx=28, pady=24)
+        inner = tk.Frame(c, background=CARD, padx=24, pady=22)
         inner.pack(fill="x")
         if note:
             tk.Label(inner, text=note, background=OK_BG, foreground=OK_FG, font=(self.ui, 10), padx=10, pady=6,
                      anchor="w", justify="left").pack(fill="x", pady=(0, 16))
-        tk.Label(inner, text="Welke cd ga je scannen?", font=(self.ui, 14, "bold"), background=CARD,
+        tk.Label(inner, text="Welke cd ga je scannen?", font=self.h2font, background=CARD,
                  foreground=TEXT).pack(anchor="w")
         tk.Label(inner, text="Geef de cd een naam, bijvoorbeeld artiest – titel. De app maakt er een eigen map voor in "
                              f"{self.s['out_dir']}.", font=(self.ui, 10), background=CARD, foreground=TEXT2,
@@ -254,12 +475,12 @@ class App:
         row = tk.Frame(inner, background=CARD)
         row.pack(fill="x")
         self.name = tk.StringVar()
-        e = ttk.Entry(row, textvariable=self.name, font=(self.ui, 12), width=48)
+        e = Ent(row, textvariable=self.name, font=(self.ui, 12), width=48)
         e.pack(side="left")
         e.bind("<Return>", lambda ev: self.start_session())
-        ttk.Button(row, text="Volgende", style="Big.Accent.TButton", command=self.start_session).pack(side="left", padx=10)
+        Btn(row, text="Volgende", kind="primary", big=True, command=self.start_session).pack(side="left", padx=10)
         e.focus_set()
-        tk.Label(inner, text="Een eerdere cd verbeteren? Kies ⋯ → Eerdere cd openen.", font=(self.ui, 9),
+        tk.Label(inner, text="Een eerdere cd verbeteren? Kies hem links onder Eerdere cd's.", font=(self.ui, 9),
                  background=CARD, foreground=TEXT2).pack(anchor="w", pady=(18, 0))
 
     def start_session(self):
@@ -271,7 +492,7 @@ class App:
         try:
             self.session = session.new(out, name)
         except OSError as e:
-            messagebox.showerror("Nieuwe cd", f"Kan de map niet maken in {out}:\n{e}\n\nKies een andere map bij ⋯ → Instellingen.")
+            messagebox.showerror("Nieuwe cd", f"Kan de map niet maken in {out}:\n{e}\n\nKies een andere map bij ⚙ Instellingen.")
             self.session = None
             return
         self.show_step2()
@@ -287,7 +508,11 @@ class App:
         if self.busy or not self.confirm_discard():
             return
         d = filedialog.askdirectory(title="Welke cd (map) openen?", initialdir=self.s["out_dir"], mustexist=True)
-        if not d:
+        if d:
+            self.open_session(Path(d), asked=True)
+
+    def open_session(self, d: Path, asked: bool = False):
+        if not asked and (self.busy or not self.confirm_discard()):
             return
         if self.session is not None and self.session != Path(d):
             session.close(self.session)
@@ -305,7 +530,7 @@ class App:
         self.clear()
         self.set_step(2)
         c = self.card(self.body)
-        inner = tk.Frame(c, background=CARD, padx=28, pady=24)
+        inner = tk.Frame(c, background=CARD, padx=24, pady=22)
         inner.pack(fill="x")
         if second:
             msg = ("Tweede scan: draai de cd een kwartslag, met dezelfde kant naar beneden, en leg hem weer in de hoek "
@@ -313,22 +538,21 @@ class App:
         else:
             msg = ("Leg de cd met de speelkant naar beneden in de hoek van de glasplaat, tegen beide randen. "
                    "Deksel dicht.")
-        tk.Label(inner, text="Scan de binnenring", font=(self.ui, 14, "bold"), background=CARD, foreground=TEXT).pack(anchor="w")
+        tk.Label(inner, text="Scan de binnenring", font=self.h2font, background=CARD, foreground=TEXT).pack(anchor="w")
         tk.Label(inner, text=msg, font=(self.ui, 11), background=CARD, foreground=TEXT, wraplength=820,
                  justify="left").pack(anchor="w", pady=(6, 4))
         tk.Label(inner, text=f"{self.s['dpi']} dpi · dit duurt een paar minuten (scanner) en ± een halve minuut (lezen).",
                  font=(self.ui, 9), background=CARD, foreground=TEXT2).pack(anchor="w", pady=(0, 16))
-        self.btn_scan = ttk.Button(inner, text="Scan binnenring", style="Big.Accent.TButton",
-                                   command=lambda: self.do_scan(second))
+        self.btn_scan = Btn(inner, text="Scan binnenring", kind="primary", big=True,
+                            command=lambda: self.do_scan(second))
         self.btn_scan.pack(anchor="w")
         self.status = tk.StringVar()
         self.pb = ttk.Progressbar(inner, maximum=1.0)
         tk.Label(inner, textvariable=self.status, font=(self.ui, 10), background=CARD, foreground=TEXT2).pack(anchor="w", pady=(16, 4))
         self.pb.pack(fill="x")
         if second or self.json_path is not None:
-            fb = tk.Frame(self.foot, background="#FAFAFA", padx=20, pady=10)
-            fb.pack(fill="x")
-            ttk.Button(fb, text="Terug naar controleren", command=lambda: self.show_step3(self.json_path)).pack(side="left")
+            fb = self.footbar()
+            Btn(fb, text="← Terug naar controleren", command=lambda: self.show_step3(self.json_path)).pack(side="left")
 
     def _naps2_ready(self):
         exe = naps2.find_console(self.s.get("naps2", ""))
@@ -478,21 +702,27 @@ class App:
 
         # ---- de ring
         rc = self.card(self.body)
-        tb = tk.Frame(rc, background=CARD, padx=12, pady=8)
-        tb.pack(fill="x")
-        tk.Label(tb, text="Binnenring", font=(self.ui, 11, "bold"), background=CARD, foreground=TEXT).pack(side="left")
-        tk.Label(tb, text="hele ring vanaf 12 uur · klik een code om hem te zien · Ctrl+scrollen = zoomen",
-                 font=(self.ui, 9), background=CARD, foreground=TEXT2).pack(side="left", padx=8)
+        tb = self.card_head(rc, "Binnenring", "vanaf 12 uur · klik een code om hem te zien")
         self.flip_var, self.mirror_var = tk.BooleanVar(), tk.BooleanVar()
-        ttk.Checkbutton(tb, text="Op zijn kop", variable=self.flip_var, command=self.set_view).pack(side="right")
-        ttk.Checkbutton(tb, text="Spiegelen", variable=self.mirror_var, command=self.set_view).pack(side="right", padx=6)
-        ttk.Button(tb, text="Contrast", command=self.toggle_invert).pack(side="right", padx=6)
-        ttk.Button(tb, text="Hele ring", command=self.fit).pack(side="right")
-        ttk.Button(tb, text="+", width=3, command=lambda: self.set_zoom(self.zoom * 1.25)).pack(side="right", padx=4)
-        ttk.Button(tb, text="−", width=3, command=lambda: self.set_zoom(self.zoom / 1.25)).pack(side="right")
-        cf = tk.Frame(rc, background=CARD, padx=12)
-        cf.pack(fill="x", pady=(0, 10))
-        self.canvas = tk.Canvas(cf, background="#2b2b2b", highlightthickness=0, height=200)
+
+        def toggle(var, btn, label):
+            var.set(not var.get())
+            self.set_view()
+
+        def show_toggle(var, btn, label):
+            btn.configure(text=("✓ " if var.get() else "") + label)
+        for var, label in ((self.flip_var, "Op zijn kop"), (self.mirror_var, "Spiegelen")):
+            b = Btn(tb, text=label, kind="ghost")
+            b.configure(command=lambda var=var, b=b, label=label: toggle(var, b, label))
+            var.trace_add("write", lambda *_, var=var, b=b, label=label: show_toggle(var, b, label))
+            b.pack(side="right")
+        Btn(tb, text="Contrast", kind="ghost", command=self.toggle_invert).pack(side="right")
+        Btn(tb, text="Hele ring", kind="ghost", command=self.fit).pack(side="right")
+        Btn(tb, text="+", kind="ghost", width=2, command=lambda: self.set_zoom(self.zoom * 1.25)).pack(side="right")
+        Btn(tb, text="−", kind="ghost", width=2, command=lambda: self.set_zoom(self.zoom / 1.25)).pack(side="right")
+        cf = tk.Frame(rc, background=CARD)
+        cf.pack(fill="x")
+        self.canvas = tk.Canvas(cf, background="#111111", highlightthickness=0, height=190)
         xs = ttk.Scrollbar(cf, orient="horizontal", command=self.canvas.xview)
         self.canvas.configure(xscrollcommand=xs.set)
         self.canvas.pack(fill="x")
@@ -508,35 +738,33 @@ class App:
         c.bind("<Configure>", self._first_fit, add="+")
 
         # ---- de codes
-        hd = ttk.Frame(self.body, padding=(0, 14, 0, 6))
-        hd.pack(fill="x")
-        ttk.Label(hd, text="Gevonden codes", style="H.TLabel").pack(side="left")
-        self.count_ok = tk.Label(hd, font=(self.ui, 9), padx=8, background=OK_BG, foreground=OK_FG)
+        cc = self.card(self.body, fill="both", expand=True, pady=(16, 0))
+        hd = self.card_head(cc, "Codes")
+        self.count_ok = chip(hd, "", "ok")
         self.count_ok.pack(side="left", padx=(10, 4))
-        self.count_chk = tk.Label(hd, font=(self.ui, 9), padx=8, background=CHK_BG, foreground=CHK_FG)
+        self.count_chk = chip(hd, "", "warn")
         self.count_chk.pack(side="left")
-        holder = ttk.Frame(self.body)
+        holder = tk.Frame(cc, background=CARD)
         holder.pack(fill="both", expand=True)
-        self.list_canvas = tk.Canvas(holder, highlightthickness=0, background=BG)
+        self.list_canvas = tk.Canvas(holder, highlightthickness=0, background=CARD)
         lsb = ttk.Scrollbar(holder, orient="vertical", command=self.list_canvas.yview)
         self.list_canvas.configure(yscrollcommand=lsb.set)
         self.list_canvas.pack(side="left", fill="both", expand=True)
         lsb.pack(side="right", fill="y")
-        self.list_frame = tk.Frame(self.list_canvas, background=BG)
+        self.list_frame = tk.Frame(self.list_canvas, background=CARD, padx=14, pady=4)
         win = self.list_canvas.create_window((0, 0), window=self.list_frame, anchor="nw")
         self.list_frame.bind("<Configure>", lambda e: self.list_canvas.configure(scrollregion=self.list_canvas.bbox("all")))
         self.list_canvas.bind("<Configure>", lambda e: self.list_canvas.itemconfigure(win, width=e.width))
 
         # ---- onderbalk
-        fb = tk.Frame(self.foot, background="#FAFAFA", padx=20, pady=10)
-        fb.pack(fill="x")
-        self.btn_scan2 = ttk.Button(fb, text="Tweede scan voor meer zekerheid", command=lambda: self.show_step2(second=True),
-                                    state="normal" if self.last is not None and len(self.last.scans) < 2 else "disabled")
+        fb = self.footbar()
+        self.btn_scan2 = Btn(fb, text="Tweede scan", command=lambda: self.show_step2(second=True),
+                             state="normal" if self.last is not None and len(self.last.scans) < 2 else "disabled")
         self.btn_scan2.pack(side="left")
-        ttk.Button(fb, text="Map openen", command=lambda: self.session and open_path(self.session)).pack(side="left", padx=8)
-        ttk.Button(fb, text="Zoeken op Discogs →", command=self.show_step4).pack(side="right", padx=(8, 0))
-        ttk.Button(fb, text="Opslaan en afsluiten", style="Big.Accent.TButton", command=lambda: self.save(close=True)).pack(side="right")
-        ttk.Button(fb, text="Opslaan", command=lambda: self.save(close=False)).pack(side="right", padx=8)
+        Btn(fb, text="Map openen", kind="ghost", command=lambda: self.session and open_path(self.session)).pack(side="left", padx=8)
+        Btn(fb, text="Opslaan en afsluiten", kind="primary", big=True, command=lambda: self.save(close=True)).pack(side="right")
+        Btn(fb, text="Zoeken op Discogs →", command=self.show_step4).pack(side="right", padx=8)
+        Btn(fb, text="Opslaan", kind="ghost", command=lambda: self.save(close=False)).pack(side="right")
 
         self.build_rows()
 
@@ -608,7 +836,7 @@ class App:
             return
         self.selected = i
         for k, row in self.rows.items():
-            row["frame"].config(highlightbackground=ACCENT if k == i else LINE)
+            set_bg(row["frame"], SEL_BG if k == i else CARD)
         f = self.fields[i]
         if f.get("straal_mm") is None:
             self.draw_rects()
@@ -646,7 +874,7 @@ class App:
     def counts(self):
         ok = sum(1 for f in self.fields if self.sure(f))
         chk = sum(1 for f in self.fields if not self.sure(f))
-        self.count_ok.config(text=f"{ok} in orde")
+        self.count_ok.config(text=f"{ok} akkoord")
         self.count_chk.config(text=f"{chk} controleren")
 
     def build_rows(self):
@@ -663,52 +891,56 @@ class App:
             self._card(i, f)
         # Kop per soort, in vaste volgorde, met de kaarten eronder.
         for k in review.KINDS:
-            hd = tk.Frame(self.list_frame, background=BG)
-            hd.pack(fill="x", pady=(10, 2))
-            tk.Label(hd, text=k, font=(self.ui, 11, "bold"), background=BG, foreground=TEXT).pack(side="left")
-            ttk.Button(hd, text="+ Toevoegen", command=lambda k=k: self.add_field(k)).pack(side="right")
             idx = [i for (kk, i, _f) in order if kk == k]
+            hd = tk.Frame(self.list_frame, background=CARD)
+            hd.pack(fill="x", pady=(12, 4))
+            tk.Label(hd, text=k.upper(), font=(self.ui, 8), background=CARD, foreground=TEXT2).pack(side="left")
+            if idx:
+                tk.Label(hd, text=str(len(idx)), font=(self.ui, 8), background=CARD, foreground=TEXT2).pack(side="left", padx=6)
+            Btn(hd, text="+ Toevoegen", kind="ghost", command=lambda k=k: self.add_field(k)).pack(side="right")
             if not idx:
-                tk.Label(self.list_frame, text="Nog niets ingevuld", font=(self.ui, 9), background=BG,
-                         foreground=TEXT2).pack(anchor="w", padx=4)
+                tk.Label(self.list_frame, text="Nog niets · " + KIND_SHORT[k][1], font=(self.ui, 9), background=CARD,
+                         foreground=TEXT2, anchor="w").pack(fill="x", padx=(44, 0), pady=(0, 4))
             for i in idx:
-                self.rows[i]["frame"].pack(fill="x", pady=3)
+                self.rows[i]["frame"].pack(fill="x", pady=1)
         self.counts()
         if hasattr(self, "photo"):
             self.draw_rects()
 
     def _card(self, i, f):
         """Eén code als kaart (nog niet geplaatst: build_rows zet hem onder zijn soort)."""
-        color = OK_FG if self.sure(f) else CHK_FG
-        fr = tk.Frame(self.list_frame, background=CARD, highlightthickness=2, highlightbackground=LINE)
-        bar = tk.Frame(fr, background=color, width=4)
-        bar.pack(side="left", fill="y")
-        g = tk.Frame(fr, background=CARD, padx=12, pady=8)
-        g.pack(side="left", fill="x", expand=True)
-        g.columnconfigure(2, weight=1)
-        tk.Label(g, text=f"{i + 1}", width=2, font=(self.ui, 10, "bold"), background=CARD, foreground=TEXT2).grid(row=0, column=0, padx=(0, 8))
+        fr = tk.Frame(self.list_frame, background=CARD, padx=8, pady=6)
+        g = fr
+        g.columnconfigure(1, weight=1)
+        tk.Label(g, text=f"{i + 1}", width=3, font=(self.ui, 9), background=CARD, foreground=TEXT2).grid(row=0, column=0, padx=(0, 6))
         kind = tk.StringVar(value=f["soort"] if f["soort"] in review.KINDS else "Other")
         text = tk.StringVar(value=f["tekst"])
-        e = ttk.Entry(g, textvariable=text, font=(self.mono, 13))
-        e.grid(row=0, column=1, columnspan=2, sticky="we", padx=(0, 12))
-        okb = ttk.Button(g, text="✓ Klopt", width=8)
-        okb.grid(row=0, column=3, padx=(0, 6))
-        ttk.Button(g, text="✕", width=3, command=lambda i=i: self.remove(i)).grid(row=0, column=4)
-        hint = tk.Label(g, text=KIND_SHORT.get(kind.get(), ("", ""))[1], font=(self.ui, 9), background=CARD,
-                        foreground=TEXT2, anchor="w")
-        hint.grid(row=1, column=1, columnspan=4, sticky="w", pady=(6, 0))
+        e = Ent(g, textvariable=text, font=(self.mono, 12))
+        e.grid(row=0, column=1, sticky="we", padx=(0, 10))
+        st = chip(g, "")
+        st.grid(row=0, column=2, sticky="w", padx=(0, 10))
+        okb = Btn(g, text="✓ Klopt", width=8)
+        okb.grid(row=0, column=3, padx=(0, 4))
+        Btn(g, text="✕", kind="ghost", width=2, command=lambda i=i: self.remove(i)).grid(row=0, column=4)
+        g.columnconfigure(2, minsize=150)
         if f["toegevoegd"]:
             info = "Zelf toegevoegd"
         else:
-            state = "zeker" if self.sure(f) else "controleren"
-            info = f"OCR las: {f['ocr_tekst']} · {state} ({f['ocr_zekerheid'] * 100:.0f}%)"
+            info = f"OCR las: {f['ocr_tekst']}"
         info_lb = tk.Label(g, text=info, font=(self.ui, 9), background=CARD, foreground=TEXT2, anchor="w")
-        info_lb.grid(row=2, column=1, columnspan=4, sticky="w", pady=(2, 0))
+        info_lb.grid(row=1, column=1, columnspan=4, sticky="w", pady=(3, 0))
 
-        def mark(f=f, bar=bar, okb=okb, info_lb=info_lb):
-            bar.config(background=OK_FG if self.sure(f) else CHK_FG)
-            okb.state(["disabled"] if f.get("gecontroleerd") else ["!disabled"])
+        def mark(f=f, st=st, okb=okb, info_lb=info_lb):
+            pct = f"{f['ocr_zekerheid'] * 100:.0f}%"
             if f.get("gecontroleerd"):
+                st.config(text="akkoord", background=OK_BG, foreground=OK_FG)
+            elif self.sure(f):
+                st.config(text=f"zeker {pct}", background=OK_BG, foreground=OK_FG)
+            else:
+                st.config(text=f"controleren {pct}" if not f["toegevoegd"] else "controleren",
+                          background=CHK_BG, foreground=CHK_FG)
+            okb.state(["disabled"] if f.get("gecontroleerd") else ["!disabled"])
+            if f.get("gecontroleerd") and not f["toegevoegd"]:
                 base = info_lb.cget("text").split(" · ")[0]
                 info_lb.config(text=f"{base} · door jou gecontroleerd")
             self.counts()
@@ -722,7 +954,7 @@ class App:
         okb.config(command=confirm)
         mark()
 
-        def sync(*_, f=f, kind=kind, text=text, hint=hint, mark=mark):
+        def sync(*_, f=f, kind=kind, text=text, mark=mark):
             if f["soort"] != kind.get() and not self._rebuild_pending:
                 # Andere soort: de kaart verhuist naar die groep.
                 self._rebuild_pending = True
@@ -731,7 +963,6 @@ class App:
             if not f.get("gecontroleerd"):
                 f["gecontroleerd"] = True
                 mark()
-            hint.config(text=KIND_SHORT.get(f["soort"], ("", ""))[1])
             self.dirty = True
             self.saved.set("Niet opgeslagen")
 
@@ -753,7 +984,7 @@ class App:
         e.bind("<FocusOut>", tidy, add="+")
         e.bind("<Return>", tidy, add="+")
         e.bind("<FocusIn>", lambda ev, i=i: self.jump(i), add="+")
-        for w in (fr, g, hint):
+        for w in (fr, info_lb):
             w.bind("<Button-1>", lambda ev, i=i: self.jump(i), add="+")
         self.rows[i] = {"frame": fr, "entry": e}
 
@@ -826,7 +1057,7 @@ class App:
         c = self.card(self.body)
         top = tk.Frame(c, background=CARD, padx=16, pady=12)
         top.pack(fill="x")
-        tk.Label(top, text="Zoeken op Discogs", font=(self.ui, 12, "bold"), background=CARD, foreground=TEXT).pack(anchor="w")
+        tk.Label(top, text="Zoeken op Discogs", font=self.h2font, background=CARD, foreground=TEXT).pack(anchor="w")
         codes = " · ".join(ln.text for ln in lines) or "geen codes"
         tk.Label(top, text=f"Gezocht met: {codes}", font=(self.mono, 10), background=CARD, foreground=TEXT2,
                  anchor="w", justify="left", wraplength=1050).pack(anchor="w", pady=(4, 0))
@@ -836,7 +1067,7 @@ class App:
         self.pb = ttk.Progressbar(top, maximum=1.0)
         self.pb.pack(fill="x")
 
-        wrap = ttk.Frame(self.body)
+        wrap = tk.Frame(self.body, background=BG)
         wrap.pack(fill="both", expand=True, pady=(12, 8))
         self.res_canvas = tk.Canvas(wrap, background=BG, highlightthickness=0)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.res_canvas.yview)
@@ -850,13 +1081,12 @@ class App:
         self.res_canvas.bind_all("<MouseWheel>", lambda e: self.step == 4 and self.res_canvas.yview_scroll(
             -1 if e.delta > 0 else 1, "units"), add="+")
 
-        fb = tk.Frame(self.foot, background="#FAFAFA", padx=20, pady=10)
-        fb.pack(fill="x")
-        ttk.Button(fb, text="← Terug naar controleren", style="Accent.TButton",
+        fb = self.footbar()
+        Btn(fb, text="← Terug naar controleren", kind="primary",
                    command=lambda: not self.busy and self.show_step3(self.json_path)).pack(side="left")
-        ttk.Button(fb, text="Map openen", command=lambda: self.session and open_path(self.session)).pack(side="left", padx=8)
+        Btn(fb, text="Map openen", kind="ghost", command=lambda: self.session and open_path(self.session)).pack(side="left", padx=8)
         tk.Label(fb, text="Alleen bekijken: er wordt nog niets met de gevonden cd's gedaan.", font=(self.ui, 9),
-                 background="#FAFAFA", foreground=TEXT2).pack(side="right")
+                 background=CARD, foreground=TEXT2).pack(side="right")
 
         if not lines:
             self.status.set("Er zijn geen codes om mee te zoeken. Ga terug en vul ze in.")
@@ -868,7 +1098,7 @@ class App:
 
     def _discogs_job(self, dump: Path, lines):
         if not str(dump) or not (dump / discogs.RELEASES).exists():
-            raise RuntimeError(f"Geen Discogs-dump gevonden in '{dump}'. Kies de juiste map bij ⋯ → Instellingen.")
+            raise RuntimeError(f"Geen Discogs-dump gevonden in '{dump}'. Kies de juiste map bij ⚙ Instellingen.")
         self._progress("Discogs-index openen", 0.02)
         idx = discogs.Index(dump)
         try:
@@ -917,14 +1147,14 @@ class App:
         for i, cand in enumerate(cands[:25], 1):
             rel = cand.rel
             pct = 100 * cand.score / res.total if res.total else 0
-            fr = tk.Frame(self.res_frame, background=CARD, highlightthickness=2,
-                          highlightbackground=OK_FG if id(cand) in winners else LINE)
+            fr = tk.Frame(self.res_frame, background=CARD, highlightthickness=1,
+                          highlightbackground=OK_SOLID if id(cand) in winners else LINE)
             fr.pack(fill="x", pady=4)
             g = tk.Frame(fr, background=CARD, padx=14, pady=10)
             g.pack(fill="x")
             g.columnconfigure(1, weight=1)
             tk.Label(g, text=f"{i}", width=2, font=(self.ui, 11, "bold"), background=CARD, foreground=TEXT2).grid(row=0, column=0, sticky="n")
-            tk.Label(g, text=match.describe(rel), font=(self.ui, 11, "bold"), background=CARD, foreground=TEXT,
+            tk.Label(g, text=match.describe(rel), font=self.hfont, background=CARD, foreground=TEXT,
                      anchor="w", justify="left", wraplength=880).grid(row=0, column=1, sticky="w")
             tk.Label(g, text=f"{pct:.0f}%", font=(self.ui, 11, "bold"), background=CARD,
                      foreground=OK_FG if id(cand) in winners else TEXT2).grid(row=0, column=2, sticky="e", padx=(8, 0))
@@ -954,7 +1184,8 @@ class App:
         w.title("Instellingen")
         w.transient(self.root)
         w.resizable(False, False)
-        f = ttk.Frame(w, padding=16)
+        w.configure(background=CARD)
+        f = tk.Frame(w, background=CARD, padx=20, pady=18)
         f.pack(fill="both", expand=True)
         out = tk.StringVar(value=self.s["out_dir"])
         dpi = tk.StringVar(value=self.s["dpi"])
@@ -968,25 +1199,25 @@ class App:
             if d:
                 var.set(d)
 
-        ttk.Label(f, text="Opslaan in (elke cd krijgt hier een eigen map)").grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Entry(f, textvariable=out, width=60).grid(row=1, column=0, sticky="we")
-        ttk.Button(f, text="Kiezen…", command=lambda: pick(out)).grid(row=1, column=1, padx=(6, 0))
-        ttk.Label(f, text="Resolutie (dpi) – 4800 leest het best").grid(row=2, column=0, sticky="w", pady=(14, 0))
+        tk.Label(f, background=CARD, foreground=TEXT, font=(self.ui, 10), text="Opslaan in (elke cd krijgt hier een eigen map)").grid(row=0, column=0, columnspan=2, sticky="w")
+        Ent(f, font=(self.ui, 10), textvariable=out, width=60).grid(row=1, column=0, sticky="we")
+        Btn(f, text="Kiezen…", command=lambda: pick(out)).grid(row=1, column=1, padx=(6, 0))
+        tk.Label(f, background=CARD, foreground=TEXT, font=(self.ui, 10), text="Resolutie (dpi) – 4800 leest het best").grid(row=2, column=0, sticky="w", pady=(14, 0))
         ttk.Combobox(f, textvariable=dpi, values=DPI_CHOICES, width=8, state="readonly").grid(row=3, column=0, sticky="w")
-        ttk.Label(f, text="NAPS2.Console.exe (leeg = zelf zoeken)").grid(row=4, column=0, sticky="w", pady=(14, 0))
-        ttk.Entry(f, textvariable=exe, width=60).grid(row=5, column=0, sticky="we")
-        ttk.Button(f, text="Kiezen…", command=lambda: pick(exe, False)).grid(row=5, column=1, padx=(6, 0))
-        ttk.Label(f, text="NAPS2-profiel").grid(row=6, column=0, sticky="w", pady=(14, 0))
-        ttk.Entry(f, textvariable=prof, width=30).grid(row=7, column=0, sticky="w")
-        ttk.Button(f, text="Hoe maak ik het profiel?",
-                   command=lambda: messagebox.showinfo("NAPS2-profiel", PROFILE_HELP, parent=w)).grid(row=7, column=1, padx=(6, 0))
+        tk.Label(f, background=CARD, foreground=TEXT, font=(self.ui, 10), text="NAPS2.Console.exe (leeg = zelf zoeken)").grid(row=4, column=0, sticky="w", pady=(14, 0))
+        Ent(f, font=(self.ui, 10), textvariable=exe, width=60).grid(row=5, column=0, sticky="we")
+        Btn(f, text="Kiezen…", command=lambda: pick(exe, False)).grid(row=5, column=1, padx=(6, 0))
+        tk.Label(f, background=CARD, foreground=TEXT, font=(self.ui, 10), text="NAPS2-profiel").grid(row=6, column=0, sticky="w", pady=(14, 0))
+        Ent(f, font=(self.ui, 10), textvariable=prof, width=30).grid(row=7, column=0, sticky="w")
+        Btn(f, text="Hoe maak ik het profiel?", kind="ghost",
+                   command=lambda: messagebox.showinfo("NAPS2-profiel", PROFILE_HELP, parent=w)).grid(row=7, column=0, sticky="e")
         pc = naps2.check_profile(prof.get())
         found = naps2.find_console(exe.get())
-        ttk.Label(f, text=(f"NAPS2: {found}" if found else "NAPS2 niet gevonden") + f"\n{pc.note}",
-                  style="Cap.TLabel", wraplength=520, justify="left").grid(row=8, column=0, columnspan=2, sticky="w", pady=(14, 0))
-        ttk.Label(f, text="Discogs-map (met cd_releases.jsonl en de binnenring-index)").grid(row=9, column=0, sticky="w", pady=(14, 0))
-        ttk.Entry(f, textvariable=dump, width=60).grid(row=10, column=0, sticky="we")
-        ttk.Button(f, text="Kiezen…", command=lambda: pick(dump)).grid(row=10, column=1, padx=(6, 0))
+        tk.Label(f, background=CARD, foreground=TEXT2, font=(self.ui, 9), text=(f"NAPS2: {found}" if found else "NAPS2 niet gevonden") + f"\n{pc.note}",
+                  wraplength=520, justify="left").grid(row=8, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        tk.Label(f, background=CARD, foreground=TEXT, font=(self.ui, 10), text="Discogs-map (met cd_releases.jsonl en de binnenring-index)").grid(row=9, column=0, sticky="w", pady=(14, 0))
+        Ent(f, font=(self.ui, 10), textvariable=dump, width=60).grid(row=10, column=0, sticky="we")
+        Btn(f, text="Kiezen…", command=lambda: pick(dump)).grid(row=10, column=1, padx=(6, 0))
 
         def ok():
             self.s.update(out_dir=out.get().strip() or self.s["out_dir"], dpi=dpi.get(),
@@ -999,10 +1230,10 @@ class App:
             elif self.step == 2:
                 self.show_step2()
 
-        bb = ttk.Frame(f)
+        bb = tk.Frame(f, background=CARD)
         bb.grid(row=11, column=0, columnspan=2, sticky="e", pady=(18, 0))
-        ttk.Button(bb, text="Annuleren", command=w.destroy).pack(side="right")
-        ttk.Button(bb, text="OK", command=ok, style="Accent.TButton").pack(side="right", padx=6)
+        Btn(bb, text="OK", kind="primary", command=ok).pack(side="right")
+        Btn(bb, text="Annuleren", kind="ghost", command=w.destroy).pack(side="right", padx=6)
         return w
 
 
