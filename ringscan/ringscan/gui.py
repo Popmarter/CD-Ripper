@@ -726,8 +726,8 @@ class App:
         Btn(tb, text="+", kind="ghost", width=2, command=lambda: self.set_zoom(self.zoom * 1.25)).pack(side="right")
         Btn(tb, text="−", kind="ghost", width=2, command=lambda: self.set_zoom(self.zoom / 1.25)).pack(side="right")
         cf = tk.Frame(rc, background=CARD)
-        cf.pack(fill="x")
-        self.canvas = tk.Canvas(cf, background="#111111", highlightthickness=0, height=self.px(190))
+        cf.pack(fill="x", pady=3)
+        self.canvas = tk.Canvas(cf, background="#111111", highlightthickness=0, height=self.px(200))
         xs = ttk.Scrollbar(cf, orient="horizontal", command=self.canvas.xview)
         self.canvas.configure(xscrollcommand=xs.set)
         self.canvas.pack(fill="x")
@@ -739,7 +739,7 @@ class App:
         c.bind("<Control-MouseWheel>", lambda e: self.set_zoom(self.zoom * (1.25 if e.delta > 0 else 0.8)))
         c.bind("<ButtonPress-1>", lambda e: c.scan_mark(e.x, e.y))
         c.bind("<B1-Motion>", lambda e: c.scan_dragto(e.x, e.y, gain=1))
-        self._fitted = False
+        self._auto_fit = True
         c.bind("<Configure>", self._first_fit, add="+")
 
         # ---- de codes
@@ -775,9 +775,11 @@ class App:
 
     # ---- ring
     def _first_fit(self, event):
-        if not self._fitted and event.width > 300:
-            self._fitted = True
-            self.root.after_idle(self.fit)
+        # Standaard "Hele ring": opnieuw passend maken zolang je zelf niet hebt ingezoomd,
+        # ook als het venster nog van maat verandert (bijv. door de schermschaal).
+        if self._auto_fit and event.width > 300 and event.width != getattr(self, "_fit_w", 0):
+            self._fit_w = event.width
+            self.root.after_idle(lambda: self.fit(auto=True))
 
     def render(self):
         img = ImageOps.invert(self.base) if self.inverted else self.base
@@ -791,7 +793,7 @@ class App:
         self.photo = ImageTk.PhotoImage(img.resize((w, h), Image.LANCZOS if self.zoom < 1 else Image.BICUBIC))
         self.canvas.delete("all")
         self.canvas.create_image(0, 0, image=self.photo, anchor="nw")
-        self.canvas.configure(scrollregion=(0, 0, w, h), height=min(h, 260))
+        self.canvas.configure(scrollregion=(0, 0, w, h), height=min(h, self.px(520)))  # 2× de oude band
         self.draw_rects()
 
     def rects(self, f):
@@ -825,12 +827,17 @@ class App:
         self.render()
 
     def set_zoom(self, z):
+        self._auto_fit = False
         self.zoom = max(0.05, min(6.0, z))
         self.render()
 
-    def fit(self):
-        self.set_zoom(max(200, self.canvas.winfo_width()) / self.base.width)
+    def fit(self, auto: bool = False):
+        self._auto_fit = True
+        w = max(200, self.canvas.winfo_width())
+        self.zoom = max(0.05, min(6.0, w / self.base.width))
+        self.render()
         self.canvas.xview_moveto(0)
+        self.canvas.yview_moveto(0)
 
     def toggle_invert(self):
         self.inverted = not self.inverted
@@ -860,7 +867,7 @@ class App:
         cw = max(200, self.canvas.winfo_width())
         want = max(0.05, min(4.0, 150 / max(10, y1 - y0), 0.9 * cw / max(40, x1 - x0)))
         if changed or abs(want - self.zoom) > 0.05:
-            self.zoom = want
+            self.zoom, self._auto_fit = want, False
             self.render()
         else:
             self.draw_rects()
