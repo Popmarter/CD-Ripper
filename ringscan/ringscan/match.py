@@ -607,6 +607,26 @@ def _verdict(lines, weights, cands, fuzzy_used, total) -> Search:
     return Search(lines, weights, good, "kandidaten", [], fuzzy_used, total)
 
 
+def judge_releases(rels: list[dict], lines: list[RingLine]) -> Search:
+    """Zelfde vergelijking als search(), maar voor uitgaven die al opgehaald zijn (online).
+    Zonder index weten we niet hoe zeldzaam een code is: elke code telt even zwaar."""
+    weights = []
+    for ln in lines:
+        w = 1.0 if line_keys(ln) else (TEXT_WEIGHT if words_of(ln.text) else 0.0)
+        if norm(ln.text).startswith("IFPI"):
+            w = min(w, SID_MAX)
+        weights.append(w * (1.0 if ln.sure else 0.5))
+    cands = []
+    for rel in rels:
+        fields = release_fields(rel)
+        words = _release_words(rel)
+        res = [judge_line(ln, w, fields, words) for ln, w in zip(lines, weights)]
+        _only_sid(res)
+        cands.append(Candidate(rel, res, 0.0))
+    cands.sort(key=lambda c: (-c.score, c.contradictions, c.rel.get("id", 0)))
+    return _verdict(lines, weights, cands, False, sum(weights))
+
+
 # ------------------------------------------------------------------------------------- verslag
 
 def describe(rel: dict) -> str:

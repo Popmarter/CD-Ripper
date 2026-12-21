@@ -24,7 +24,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageOps, ImageTk
 
-from . import __version__, discogs, match, naps2, pipeline, review, session
+from . import __version__, discogs, discogs_api, match, naps2, pipeline, review, session
 
 DPI_CHOICES = ["1200", "2400", "3200", "4800"]
 
@@ -198,6 +198,7 @@ def load_settings() -> dict:
         s.update(json.loads(_settings_file().read_text(encoding="utf-8")))
     except (OSError, ValueError):
         pass
+    s.pop("folders_err", None)
     if not s.get("dpi_4800"):
         s["dpi"], s["dpi_4800"] = "4800", True
     return s
@@ -340,6 +341,22 @@ class App:
         self.show_step1()
         root.protocol("WM_DELETE_WINDOW", self.on_quit)
         root.after(100, self.poll)
+        self.sync_folders()
+
+    # ---- Discogs-collectie: bij de start één keer de mappen ophalen
+    def sync_folders(self, token: str | None = None):
+        token = (token if token is not None else self.s.get("discogs_token", "")).strip()
+        if not token:
+            return
+
+        def job():
+            try:
+                c = discogs_api.Client(token)
+                user = c.identity()
+                self.q.put(("folders", (user, c.folders())))
+            except Exception as e:  # noqa: BLE001 - alleen melden
+                self.q.put(("folders_err", str(e)))
+        threading.Thread(target=job, daemon=True).start()
 
     def px(self, n: float) -> int:
         return round(n * self.k)
@@ -662,6 +679,17 @@ class App:
                     self.show_step3(res.txt.with_suffix(".json"), scan_note=f"{self.s['dpi']} dpi, {int(secs) // 60}:{int(secs) % 60:02d}")
                 elif kind == "discogs":
                     self.show_discogs(val)
+                elif kind == "folders":
+                    user, folders = val
+                    self.s.update(discogs_user=user, folders=[{"id": f["id"], "name": f["name"]} for f in folders])
+                    self.s.pop("folders_err", None)
+                    self.remember()
+                    self._coll_refresh()
+                elif kind == "folders_err":
+                    self.s["folders_err"] = val
+                    self._coll_refresh()
+                elif kind == "coll":
+                    self._coll_status(*val)
                 elif kind == "error":
                     messagebox.showerror("Mislukt", val)
                     try:
@@ -1097,28 +1125,50 @@ class App:
         Btn(fb, text="← Terug naar controleren", kind="primary",
                    command=lambda: not self.busy and self.show_step3(self.json_path)).pack(side="left")
         Btn(fb, text="Map openen", kind="ghost", command=lambda: self.session and open_path(self.session)).pack(side="left", padx=8)
-        tk.Label(fb, text="Alleen bekijken: er wordt nog niets met de gevonden cd's gedaan.", font=(self.ui, 9),
+        tk.Label(fb, text="Bij precies één uitgave kun je hem aan je Discogs-collectie toevoegen.", font=(self.ui, 9),
                  background=CARD, foreground=TEXT2).pack(side="right")
+        self.coll_box = None
 
         if not lines:
             self.status.set("Er zijn geen codes om mee te zoeken. Ga terug en vul ze in.")
             return
         self.busy = True
         self.btn_new.config(state="disabled")
-        threading.Thread(target=self._wrap, args=(self._discogs_job, Path(self.s.get("dump") or ""), lines),
-                         daemon=True).start()
+        threading.Thread(target=self._wrap, args=(self._discogs_job, self.s.get("dump") or "", lines,
+                                                  self.s.get("discogs_token", "").strip()), daemon=True).start()
 
-    def _discogs_job(self, dump: Path, lines):
-        if not str(dump) or not (dump / discogs.RELEASES).exists():
-            raise RuntimeError(f"Geen Discogs-dump gevonden in '{dump}'. Kies de juiste map bij ⚙ Instellingen.")
-        self._progress("Discogs-index openen", 0.02)
-        idx = discogs.Index(dump)
-        try:
-            res = match.search(idx, lines, self._progress)
-            info = idx.info
-        finally:
-            idx.close()
-        self.q.put(("discogs", (res, info)))
+    @staticmethod
+    def all_match(c) -> bool:
+        """Alleen uitgaven waarop álle codes staan (gelijk of op verwisselbare tekens na gelijk).
+        Een regel zonder code (alleen woorden) moet dan in de woorden van de uitgave voorkomen."""
+        return all(r.outcome in ("gelijk", "bijna") or (r.outcome == "woorden" and not match.line_keys(r.line))
+                   for r in c.results)
+
+    def _discogs_job(self, dump: str, lines, token: str):
+        has_dump = bool(dump) and (Path(dump) / discogs.RELEASES).exists()
+        if not has_dump and not token:
+            raise RuntimeError("Geen Discogs-dump gevonden en geen Discogs-token ingevuld. "
+                               "Vul een van beide in bij ⚙ Instellingen.")
+        res = info = None
+        cands = []
+        source = ""
+        if has_dump:
+            self._progress("Discogs-index openen", 0.02)
+            idx = discogs.Index(Path(dump))
+            try:
+                res = match.search(idx, lines, self._progress)
+                info = idx.info
+            finally:
+                idx.close()
+            cands = [c for c in res.candidates if self.all_match(c)]
+            source = "lokale dump"
+        if token and not cands:
+            self._progress("Online zoeken op Discogs", 0.05)
+            res = discogs_api.online_search(discogs_api.Client(token), lines, self._progress)
+            cands = [c for c in res.candidates if self.all_match(c)]
+            info = None
+            source = "online" if not has_dump else "lokale dump en online"
+        self.q.put(("discogs", (res, info, cands, source)))
 
     VERDICT = {
         "gevonden": "Gevonden: precies één cd past, zonder tegenspraak.",
@@ -1133,24 +1183,21 @@ class App:
                "verschilt": ("✗", "#C50F1F", "tegenspraak"), "ontbreekt": ("·", TEXT2, "niet op Discogs")}
 
     def show_discogs(self, val):
-        res, info = val
+        res, info, cands, source = val
+        n = len(cands)
+        mark_note = self._mark_folder(None if n == 1 else "[geen discogs]" if n == 0 else "[meerdere discogs]")
         if self.step != 4:
             return
-        # Alleen uitgaven waarop álle codes staan (gelijk of op verwisselbare tekens na gelijk).
-        # Een regel zonder code (alleen woorden) moet dan in de woorden van de uitgave voorkomen.
-        def all_match(c):
-            return all(r.outcome in ("gelijk", "bijna") or (r.outcome == "woorden" and not match.line_keys(r.line))
-                       for r in c.results)
-        cands = [c for c in res.candidates if all_match(c)]
-        n = len(cands)
         extra = f" ({info.releases:_} cd's in de dump)".replace("_", ".") if info else ""
         if n == 1:
             msg = "Gevonden: één uitgave heeft alle codes."
         elif n:
             msg = f"Gevonden: {n} uitgaven hebben alle codes. Kijk naar hoes, boekje of barcode."
         else:
-            msg = "Geen uitgave in de dump heeft al deze codes."
-        self.status.set(msg + extra)
+            msg = "Geen uitgave op Discogs heeft al deze codes."
+        self.status.set(f"{msg}{extra} Gezocht in: {source}.{mark_note}")
+        if n == 1:
+            self._coll_panel(cands[0].rel)
         try:
             self.pb["value"] = 1.0
         except tk.TclError:
@@ -1190,6 +1237,126 @@ class App:
             tk.Label(self.res_frame, text=f"En nog {n - 25} cd's met een lagere score.", background=BG,
                      foreground=TEXT2, font=(self.ui, 9)).pack(anchor="w", pady=6)
 
+    # ---- map markeren bij geen of meerdere uitgaven
+    def _mark_folder(self, mark):
+        if self.session is None:
+            return ""
+        try:
+            new = session.set_mark(self.session, mark)
+        except OSError as e:
+            return f" De mapnaam kon niet worden aangepast ({e.strerror or e}). Sluit Verkenner of andere programma's die de map open hebben."
+        if new != self.session:
+            if self.json_path is not None:
+                self.json_path = new / self.json_path.name
+            self.session = new
+            self.last = None
+            self.update_head()
+            self.fill_recent()
+            return f" De map heet nu: {new.name}"
+        return ""
+
+    # ---- toevoegen aan je Discogs-collectie (alleen bij precies één uitgave)
+    def _coll_panel(self, rel):
+        box = tk.Frame(self.res_frame, background=CARD, highlightthickness=1, highlightbackground=LINE)
+        box.pack(fill="x", pady=(0, 8))
+        self.coll_box = box
+        self.coll_rel = rel
+        self._coll_refresh()
+
+    def _coll_refresh(self):
+        box = getattr(self, "coll_box", None)
+        if box is None or self.step != 4:
+            return
+        try:
+            for w in box.winfo_children():
+                w.destroy()
+        except tk.TclError:
+            return
+        g = tk.Frame(box, background=CARD, padx=14, pady=10)
+        g.pack(fill="x")
+        tk.Label(g, text="Toevoegen aan je Discogs-collectie", font=self.hfont, background=CARD,
+                 foreground=TEXT).pack(anchor="w")
+        token = self.s.get("discogs_token", "").strip()
+        folders = self.s.get("folders") or []
+        if not token:
+            tk.Label(g, text="Vul eerst je Discogs-token in bij ⚙ Instellingen.", font=(self.ui, 10),
+                     background=CARD, foreground=TEXT2).pack(anchor="w", pady=(4, 0))
+            return
+        if not folders:
+            err = self.s.get("folders_err")
+            tk.Label(g, text=f"Je collectiemappen konden niet worden opgehaald: {err}" if err else "Collectiemappen ophalen…",
+                     font=(self.ui, 10), background=CARD, foreground=TEXT2, wraplength=self.px(900),
+                     justify="left").pack(anchor="w", pady=(4, 0))
+            if err:
+                Btn(g, text="Opnieuw proberen", kind="ghost", command=self.sync_folders).pack(anchor="w", pady=(6, 0))
+            return
+        row = tk.Frame(g, background=CARD)
+        row.pack(anchor="w", fill="x", pady=(6, 0))
+        tk.Label(row, text="Map", font=(self.ui, 10), background=CARD, foreground=TEXT2).pack(side="left")
+        names = [f["name"] for f in folders]
+        last = next((f["name"] for f in folders if f["id"] == self.s.get("folder_id")), None)
+        default = last or next((f["name"] for f in folders if f["id"] == 1), names[0])
+        self.coll_var = tk.StringVar(value=default)
+        ttk.Combobox(row, textvariable=self.coll_var, values=names, state="readonly",
+                     width=max(18, min(40, max(len(n) for n in names) + 2))).pack(side="left", padx=8)
+        self.coll_btn = Btn(row, text="Toevoegen aan collectie", kind="primary", command=self._coll_add)
+        self.coll_btn.pack(side="left")
+        self.coll_msg = tk.StringVar(value=f"Ingelogd als {self.s.get('discogs_user', '?')}.")
+        tk.Label(g, textvariable=self.coll_msg, font=(self.ui, 9), background=CARD, foreground=TEXT2,
+                 wraplength=self.px(900), justify="left").pack(anchor="w", pady=(6, 0))
+
+    def _coll_add(self):
+        folders = self.s.get("folders") or []
+        f = next((f for f in folders if f["name"] == self.coll_var.get()), None)
+        if f is None or self.coll_rel is None:
+            return
+        self.s["folder_id"] = f["id"]
+        self.remember()
+        rid = int(self.coll_rel.get("id"))
+        token = self.s.get("discogs_token", "").strip()
+        self.coll_btn.config(state="disabled")
+        self.coll_msg.set("Bezig…")
+
+        def check():
+            try:
+                c = discogs_api.Client(token)
+                self.q.put(("coll", ("checked", (rid, f, c.in_collection(rid)))))
+            except Exception as e:  # noqa: BLE001
+                self.q.put(("coll", ("err", str(e))))
+        threading.Thread(target=check, daemon=True).start()
+
+    def _coll_status(self, what, val):
+        if self.step != 4 or getattr(self, "coll_box", None) is None:
+            return
+        try:
+            if what == "err":
+                self.coll_msg.set(f"Niet gelukt: {val}")
+                self.coll_btn.config(state="normal")
+            elif what == "checked":
+                rid, f, already = val
+                if already:
+                    names = {x["id"]: x["name"] for x in self.s.get("folders") or []}
+                    where = ", ".join(names.get(i, str(i)) for i in already)
+                    if not messagebox.askyesno("Staat al in je collectie",
+                                               f"Deze cd staat al in je collectie (map: {where}).\n"
+                                               f"Toch nog een exemplaar toevoegen aan '{f['name']}'?"):
+                        self.coll_msg.set(f"Niet toegevoegd: staat al in je collectie ({where}).")
+                        self.coll_btn.config(state="normal")
+                        return
+                token = self.s.get("discogs_token", "").strip()
+
+                def add():
+                    try:
+                        discogs_api.Client(token).add(f["id"], rid)
+                        self.q.put(("coll", ("added", f["name"])))
+                    except Exception as e:  # noqa: BLE001
+                        self.q.put(("coll", ("err", str(e))))
+                threading.Thread(target=add, daemon=True).start()
+            elif what == "added":
+                self.coll_msg.set(f"✓ Toegevoegd aan je collectie, map '{val}'.")
+        except tk.TclError:
+            pass
+
     # ================================================================ instellingen
     def do_settings(self):
         w = tk.Toplevel(self.root)
@@ -1204,6 +1371,7 @@ class App:
         exe = tk.StringVar(value=self.s.get("naps2", ""))
         prof = tk.StringVar(value=self.s.get("profile", naps2.PROFILE))
         dump = tk.StringVar(value=self.s.get("dump", ""))
+        tok = tk.StringVar(value=self.s.get("discogs_token", ""))
 
         def pick(var, folder=True):
             d = (filedialog.askdirectory(initialdir=var.get() or str(Path.home()), parent=w) if folder else
@@ -1230,11 +1398,30 @@ class App:
         tk.Label(f, background=CARD, foreground=TEXT, font=(self.ui, 10), text="Discogs-map (met cd_releases.jsonl en de binnenring-index)").grid(row=9, column=0, sticky="w", pady=(14, 0))
         Ent(f, font=(self.ui, 10), textvariable=dump, width=60).grid(row=10, column=0, sticky="we")
         Btn(f, text="Kiezen…", command=lambda: pick(dump)).grid(row=10, column=1, padx=(6, 0))
+        tk.Label(f, background=CARD, foreground=TEXT, font=(self.ui, 10),
+                 text="Discogs-token (voor online zoeken en je collectie)").grid(row=11, column=0, sticky="w", pady=(14, 0))
+        te = Ent(f, font=(self.mono, 10), textvariable=tok, width=60)
+        te.e.configure(show="•")
+        te.grid(row=12, column=0, sticky="we")
+        Btn(f, text="Token maken", kind="ghost",
+            command=lambda: webbrowser.open("https://www.discogs.com/settings/developers")).grid(row=12, column=1, padx=(6, 0))
+        user = self.s.get("discogs_user")
+        nf = len(self.s.get("folders") or [])
+        tk.Label(f, background=CARD, foreground=TEXT2, font=(self.ui, 9), justify="left", wraplength=self.px(520),
+                 text=(f"Ingelogd als {user}, {nf} collectiemappen. " if user and self.s.get("discogs_token") else "")
+                 + "Maak het token op Discogs bij Settings → Developers → Generate new token. "
+                   "Het wordt alleen op deze pc bewaard.").grid(row=13, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         def ok():
             self.s.update(out_dir=out.get().strip() or self.s["out_dir"], dpi=dpi.get(),
                           naps2=exe.get().strip(), profile=prof.get().strip() or naps2.PROFILE,
                           dump=dump.get().strip())
+            new_tok = tok.get().strip()
+            if new_tok != self.s.get("discogs_token", ""):
+                self.s["discogs_token"] = new_tok
+                for k in ("discogs_user", "folders", "folders_err", "folder_id"):
+                    self.s.pop(k, None)
+                self.sync_folders(new_tok)
             self.remember()
             w.destroy()
             if self.step == 1:
@@ -1243,7 +1430,7 @@ class App:
                 self.show_step2()
 
         bb = tk.Frame(f, background=CARD)
-        bb.grid(row=11, column=0, columnspan=2, sticky="e", pady=(18, 0))
+        bb.grid(row=14, column=0, columnspan=2, sticky="e", pady=(18, 0))
         Btn(bb, text="OK", kind="primary", command=ok).pack(side="right")
         Btn(bb, text="Annuleren", kind="ghost", command=w.destroy).pack(side="right", padx=6)
         return w

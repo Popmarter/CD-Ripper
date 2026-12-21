@@ -93,8 +93,15 @@ Zonder tweede scan blijft alles bij die ene scan.
 Met **Zoeken op Discogs →** (onderaan stap 3) worden de codes eerst opgeslagen en daarna opgezocht
 in de lokale Discogs-dump (map bij ⋯ → Instellingen, standaard `D:\discogs`, met `cd_releases.jsonl`
 en `binnenring-index.sqlite`). Je ziet een lijst met cd's, per cd een link naar Discogs en per code
-waar hij op Discogs staat (✓ gelijk, ≈ bijna, ✗ tegenspraak, · niet ingevuld). Er wordt nog niets
-met de uitkomst gedaan. **← Terug naar controleren** brengt je terug naar stap 3.
+waar hij op Discogs staat (✓ gelijk, ≈ bijna, ✗ tegenspraak, · niet ingevuld). Alleen uitgaven met
+álle codes tellen. **← Terug naar controleren** brengt je terug naar stap 3.
+
+Met een **Discogs-token** (⚙ Instellingen; maken op discogs.com → Settings → Developers) zoekt de app
+ook online als er geen dump is of de dump niets vindt (maximaal 15 uitgaven per zoekopdracht, vanwege
+de limiet van Discogs). Het token staat alleen in `settings.json` op deze pc. Bij de start haalt de app
+één keer je collectiemappen op. Vindt hij precies één uitgave, dan kies je een map en klik je
+**Toevoegen aan collectie**. Bij geen of meerdere uitgaven krijgt de cd-map ` [geen discogs]` of
+` [meerdere discogs]` achter de naam (alleen de mapnaam verandert; alle bestanden blijven erin).
 
 ## Hoe het werkt
 

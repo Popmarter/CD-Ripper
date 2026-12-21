@@ -85,3 +85,22 @@ def reopen(folder: Path) -> dict:
 def label(folder: Path) -> str:
     d = read(folder)
     return d.get("naam") or Path(folder).name
+
+
+MARKS = ("[geen discogs]", "[meerdere discogs]")
+
+
+def set_mark(folder: Path, mark: str | None) -> Path:
+    """Zet ' [geen discogs]' of ' [meerdere discogs]' achter de mapnaam (of haalt het weg met None).
+    Alleen de map krijgt een andere naam; alle bestanden blijven erin. Bestaat de nieuwe naam al,
+    dan blijft alles zoals het was. Geeft de (nieuwe) map terug."""
+    folder = Path(folder)
+    base = folder.name
+    for m in MARKS:
+        if base.endswith(" " + m):
+            base = base[: -len(m) - 1]
+    new = folder.with_name(f"{base} {mark}" if mark else base)
+    if new == folder or new.exists():
+        return folder
+    folder.rename(new)
+    return new
