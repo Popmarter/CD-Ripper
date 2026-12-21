@@ -688,25 +688,9 @@ class App:
         g.columnconfigure(2, weight=1)
         tk.Label(g, text=f"{i + 1}", width=2, font=(self.ui, 10, "bold"), background=CARD, foreground=TEXT2).grid(row=0, column=0, padx=(0, 8))
         kind = tk.StringVar(value=f["soort"] if f["soort"] in review.KINDS else "Other")
-        seg = tk.Frame(g, background=CARD)
-        seg.grid(row=0, column=1, sticky="w")
-        seg.configure(highlightthickness=1, highlightbackground=LINE)
-        chips = {}
-        for k in review.KINDS:
-            lb = tk.Label(seg, text=KIND_SHORT[k][0], width=10, pady=5, font=(self.ui, 10), cursor="hand2")
-            lb.pack(side="left")
-            lb.bind("<Button-1>", lambda ev, k=k, kind=kind: kind.set(k))
-            chips[k] = lb
-
-        def paint(*_, kind=kind, chips=chips):
-            for k, lb in chips.items():
-                on = k == kind.get()
-                lb.config(background=ACCENT if on else CARD, foreground="#FFFFFF" if on else TEXT)
-        paint()
-        kind.trace_add("write", paint)
         text = tk.StringVar(value=f["tekst"])
         e = ttk.Entry(g, textvariable=text, font=(self.mono, 13))
-        e.grid(row=0, column=2, sticky="we", padx=12)
+        e.grid(row=0, column=1, columnspan=2, sticky="we", padx=(0, 12))
         okb = ttk.Button(g, text="✓ Klopt", width=8)
         okb.grid(row=0, column=3, padx=(0, 6))
         ttk.Button(g, text="✕", width=3, command=lambda i=i: self.remove(i)).grid(row=0, column=4)
@@ -769,10 +753,8 @@ class App:
         e.bind("<FocusOut>", tidy, add="+")
         e.bind("<Return>", tidy, add="+")
         e.bind("<FocusIn>", lambda ev, i=i: self.jump(i), add="+")
-        for w in (fr, g, seg, hint):
+        for w in (fr, g, hint):
             w.bind("<Button-1>", lambda ev, i=i: self.jump(i), add="+")
-        for rb in seg.winfo_children():
-            rb.bind("<Button-1>", lambda ev, i=i: self.jump(i), add="+")
         self.rows[i] = {"frame": fr, "entry": e}
 
     def add_field(self, kind: str = "Matrix / Runout"):
