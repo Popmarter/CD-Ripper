@@ -280,7 +280,7 @@ class Ring:
         self.items = []
         if self.base is None or ch < 20:
             self.cv.create_text(cw // 2, ch // 2, fill="#BDBDBD", font=(self.app.ui, 11),
-                                text="Nog geen scan. Klik Nieuwe cd of Scannen om te beginnen.")
+                                text="Klik op nieuwe cd")
             return
         deg = self.deg()
         im = self.base
