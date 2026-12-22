@@ -176,8 +176,7 @@ PROFILE_HELP = (
     "5. OK. Resolutie, maat en grijswaarden stelt deze app zelf in."
 )
 PLACE_HELP = "Leg de cd met de speelkant naar beneden in de hoek van de glasplaat, tegen beide randen. Deksel dicht."
-SECOND_HELP = ("Draai de cd een kwartslag, met dezelfde kant naar beneden, en leg hem weer in de hoek van de "
-               "glasplaat. Zo valt het licht anders op de gravures.")
+RESCAN_HELP = ("Opnieuw scannen: de vorige scan blijft bewaard in de map, de nieuwe wordt getoond.\n\n" + PLACE_HELP)
 KIND_HINT = {
     "Matrix / Runout": "bijv. 827 709-2 01",
     "Mastering SID Code": "IFPI L…",
@@ -255,12 +254,12 @@ class Ring:
         self.cv.bind("<ButtonPress-1>", self._press)
         self.cv.bind("<B1-Motion>", self._drag)
         self.cv.bind("<ButtonRelease-1>", self._release)
-        self.cv.bind("<MouseWheel>", lambda e: self.turn_px(-e.delta / 120 * self.W / 72))
-        self.cv.bind("<Shift-MouseWheel>", lambda e: self.turn_px(-e.delta / 120 * self.W / 72))
-        self.cv.bind("<Button-4>", lambda e: self.turn_px(-self.W / 72))
-        self.cv.bind("<Button-5>", lambda e: self.turn_px(self.W / 72))
-        self.cv.bind("<Left>", lambda e: self.turn_deg(-5))
-        self.cv.bind("<Right>", lambda e: self.turn_deg(5))
+        self.cv.bind("<MouseWheel>", lambda e: self.turn_px(-e.delta / 120 * self.W / 360))
+        self.cv.bind("<Shift-MouseWheel>", lambda e: self.turn_px(-e.delta / 120 * self.W / 360))
+        self.cv.bind("<Button-4>", lambda e: self.turn_px(-self.W / 360))
+        self.cv.bind("<Button-5>", lambda e: self.turn_px(self.W / 360))
+        self.cv.bind("<Left>", lambda e: self.turn_deg(-1))
+        self.cv.bind("<Right>", lambda e: self.turn_deg(1))
 
     def set_image(self, im: Image.Image | None, keep_angle=False):
         deg = self.deg()
@@ -398,10 +397,8 @@ class App:
         self.btn_open = Btn(bar, text="Cd openen ▾", kind="subtle", command=self.do_open_menu)
         self.btn_open.pack(side="left", padx=2)
         tk.Frame(bar, background=SOFT, width=1, height=px(20)).pack(side="left", padx=8)
-        self.btn_scan = Btn(bar, text="Scannen", kind="subtle", command=lambda: self.do_scan(False))
+        self.btn_scan = Btn(bar, text="Scannen", kind="subtle", command=self.do_scan)
         self.btn_scan.pack(side="left")
-        self.btn_scan2 = Btn(bar, text="Tweede scan", kind="subtle", command=lambda: self.do_scan(True))
-        self.btn_scan2.pack(side="left", padx=2)
         self.btn_folder = Btn(bar, text="Map openen", kind="subtle", command=lambda: self.session and open_path(self.session))
         self.btn_folder.pack(side="left", padx=2)
         Btn(bar, text="Instellingen", kind="subtle", command=self.do_settings).pack(side="right")
@@ -472,8 +469,8 @@ class App:
         self.degv = tk.StringVar(value="0°")
         tk.Label(tools, textvariable=self.degv, font=(self.mono, 10), background=CARD, foreground=TEXT2,
                  width=5, anchor="e").pack(side="left", padx=(0, 8))
-        Btn(tools, text="◀", command=lambda: self.ring.turn_deg(-15)).pack(side="left")
-        Btn(tools, text="▶", command=lambda: self.ring.turn_deg(15)).pack(side="left", padx=(4, 8))
+        Btn(tools, text="◀", command=lambda: self.ring.turn_deg(-2)).pack(side="left")
+        Btn(tools, text="▶", command=lambda: self.ring.turn_deg(2)).pack(side="left", padx=(4, 8))
         Btn(tools, text="Naar 12 uur", command=lambda: self.ring.goto_deg(0)).pack(side="left")
         self.tg = {}
         for key, label in (("contrast", "Contrast"), ("mirror", "Spiegelen"), ("upside", "Op zijn kop")):
@@ -527,7 +524,7 @@ class App:
         has = self.session is not None
         for b in (self.btn_scan, self.btn_folder, self.btn_save, self.btn_close, self.btn_disc):
             b.configure(state="normal" if has and not self.busy else "disabled")
-        self.btn_scan2.configure(state="normal" if has and self.strips and not self.busy else "disabled")
+        self.btn_scan.configure(text="Opnieuw scannen" if self.strips else "Scannen")
         self.btn_new.configure(state="disabled" if self.busy else "normal")
         self.btn_open.configure(state="disabled" if self.busy else "normal")
 
@@ -697,7 +694,7 @@ class App:
             self.close_current()
             self.load_session(d)
             if scan:
-                self.do_scan(False, asked=True)
+                self.do_scan(asked=True)
 
         Btn(bb, text="Maken en scannen", kind="primary", command=lambda: go(True)).pack(side="right")
         Btn(bb, text="Alleen maken", command=lambda: go(False)).pack(side="right", padx=8)
@@ -787,12 +784,12 @@ class App:
             return None
         return exe, prof
 
-    def do_scan(self, second=False, asked=False):
+    def do_scan(self, asked=False):
         if self.busy or self.session is None:
             return
         if not asked:
-            msg = SECOND_HELP if second else PLACE_HELP
-            if not messagebox.askokcancel("Tweede scan" if second else "Scannen", msg):
+            msg = RESCAN_HELP if self.strips else PLACE_HELP
+            if not messagebox.askokcancel("Scannen", msg):
                 return
         ready = self._naps2_ready()
         if not ready:
@@ -1039,8 +1036,7 @@ class App:
         else:
             msg = "Geen uitgave op Discogs heeft al deze codes."
         self._dstatus(f"{msg}{extra} Gezocht in: {source}.{mark_note}", 1.0)
-        if n == 1:
-            self._coll_panel(cands[0].rel)
+        self._coll_panel(cands[0].rel if n == 1 else None)
         winners = {id(c) for c in cands}
         for i, cand in enumerate(cands[:25], 1):
             rel = cand.rel
@@ -1128,29 +1124,66 @@ class App:
             return
         row = tk.Frame(g, background=CARD)
         row.pack(anchor="w", fill="x", pady=(6, 0))
-        tk.Label(row, text="Map", font=(self.ui, 10), background=CARD, foreground=TEXT2).pack(side="left")
+        tk.Label(row, text="Map", font=(self.ui, 10), background=CARD, foreground=TEXT2, width=12,
+                 anchor="w").pack(side="left")
         names = [f["name"] for f in folders]
         last = next((f["name"] for f in folders if f["id"] == self.s.get("folder_id")), None)
         default = last or next((f["name"] for f in folders if f["id"] == 1), names[0])
         self.coll_var = tk.StringVar(value=default)
         ttk.Combobox(row, textvariable=self.coll_var, values=names, state="readonly",
                      width=max(18, min(40, max(len(n) for n in names) + 2))).pack(side="left", padx=8)
-        self.coll_btn = Btn(row, text="Toevoegen aan collectie", kind="primary", command=self._coll_add)
-        self.coll_btn.pack(side="left")
+        self.coll_btn = None
+        if self.coll_rel is not None:
+            self.coll_btn = Btn(row, text="Gevonden uitgave toevoegen", kind="primary", command=self._coll_add)
+            self.coll_btn.pack(side="left")
+        row2 = tk.Frame(g, background=CARD)
+        row2.pack(anchor="w", fill="x", pady=(8, 0))
+        tk.Label(row2, text="Andere versie", font=(self.ui, 10), background=CARD, foreground=TEXT2, width=12,
+                 anchor="w").pack(side="left")
+        self.coll_url = tk.StringVar()
+        ue = Ent(row2, textvariable=self.coll_url, font=(self.mono, 10), width=46)
+        ue.pack(side="left", padx=8)
+        ue.bind("<Return>", lambda e: self._coll_add(from_url=True))
+        self.coll_btn2 = Btn(row2, text="Deze versie toevoegen", kind="secondary" if self.coll_rel else "primary",
+                             command=lambda: self._coll_add(from_url=True))
+        self.coll_btn2.pack(side="left")
+        tk.Label(g, text="Plak de link van een release op Discogs, bijv. https://www.discogs.com/release/37654011",
+                 font=(self.ui, 9), background=CARD, foreground=TEXT2).pack(anchor="w", pady=(4, 0))
         self.coll_msg = tk.StringVar(value=f"Ingelogd als {self.s.get('discogs_user', '?')}.")
         tk.Label(g, textvariable=self.coll_msg, font=(self.ui, 9), background=CARD, foreground=TEXT2,
                  wraplength=self.px(900), justify="left").pack(anchor="w", pady=(6, 0))
 
-    def _coll_add(self):
+    @staticmethod
+    def release_id(text: str) -> int | None:
+        """Release-id uit een geplakte Discogs-link (…/release/37654011-Naam) of een kaal nummer."""
+        t = (text or "").strip()
+        m = re.search(r"/release/(\d+)", t) or re.fullmatch(r"\[?r?(\d+)\]?", t)
+        return int(m.group(1)) if m else None
+
+    def _coll_buttons(self, state):
+        for b in (self.coll_btn, self.coll_btn2):
+            if b is not None:
+                b.config(state=state)
+
+    def _coll_add(self, from_url: bool = False):
         folders = self.s.get("folders") or []
         f = next((f for f in folders if f["name"] == self.coll_var.get()), None)
-        if f is None or self.coll_rel is None:
+        if f is None:
+            return
+        if from_url:
+            rid = self.release_id(self.coll_url.get())
+            if rid is None:
+                self.coll_msg.set("Dat is geen Discogs-link van een release. Plak een link als "
+                                  "https://www.discogs.com/release/37654011.")
+                return
+        elif self.coll_rel is not None:
+            rid = int(self.coll_rel.get("id"))
+        else:
             return
         self.s["folder_id"] = f["id"]
         self.remember()
-        rid = int(self.coll_rel.get("id"))
         token = self.s.get("discogs_token", "").strip()
-        self.coll_btn.config(state="disabled")
+        self._coll_buttons("disabled")
         self.coll_msg.set("Bezig…")
 
         def check():
@@ -1167,7 +1200,7 @@ class App:
         try:
             if what == "err":
                 self.coll_msg.set(f"Niet gelukt: {val}")
-                self.coll_btn.config(state="normal")
+                self._coll_buttons("normal")
             elif what == "checked":
                 rid, f, already = val
                 if already:
@@ -1177,7 +1210,7 @@ class App:
                                                f"Deze cd staat al in je collectie (map: {where}).\n"
                                                f"Toch nog een exemplaar toevoegen aan '{f['name']}'?"):
                         self.coll_msg.set(f"Niet toegevoegd: staat al in je collectie ({where}).")
-                        self.coll_btn.config(state="normal")
+                        self._coll_buttons("normal")
                         return
                 token = self.s.get("discogs_token", "").strip()
 
@@ -1191,13 +1224,17 @@ class App:
             elif what == "added":
                 name, rid = val
                 url = f"https://www.discogs.com/release/{rid}"
+                # De cd staat nu in je collectie: een [geen/meerdere discogs] achter de map klopt niet meer.
+                renamed = self._mark_folder(None)
                 try:
                     session.set_discogs(self.session, url)
-                    kept = f" De link is bewaard in de cd-map: {url}"
+                    kept = f" De link is bewaard in de cd-map: {url}."
                 except OSError as e:
                     kept = f" Let op: de link kon niet in de cd-map worden bewaard ({e})."
                 self.update_head()
-                self.coll_msg.set(f"✓ Toegevoegd aan je collectie, map '{name}'.{kept}")
+                self.coll_msg.set(f"✓ Toegevoegd aan je collectie, map '{name}'.{kept}{renamed}")
+                if self.coll_btn2 is not None:
+                    self.coll_btn2.config(state="normal")
         except tk.TclError:
             pass
 

@@ -30,8 +30,8 @@ Alles staat in één venster (Fluent 2):
 4. **Opslaan** schrijft `binnenring-N-gecontroleerd.txt` en `.json` (zelfde indeling als eerder).
    **Opslaan en afsluiten** sluit de cd af. **Cd openen ▾** opent een eerdere cd.
 
-**Tweede scan** voegt een scan van dezelfde cd toe (cd een kwartslag gedraaid); met de knoppen
-Scan 1 / Scan 2 boven de band wissel je. Er wordt niets meer automatisch gelezen (geen OCR).
+**Opnieuw scannen** maakt een nieuwe scan; de vorige blijft bewaard. Oude cd-mappen met meerdere scans
+tonen knoppen Scan 1 / Scan 2 boven de band. Er wordt niets meer automatisch gelezen (geen OCR).
 
 ### Zoeken op Discogs
 
