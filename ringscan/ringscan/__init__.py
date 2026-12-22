@@ -1,3 +1,3 @@
 """ringscan: de binnenring van een cd scannen (NAPS2), ontrollen en lezen naar een .txt."""
 
-__version__ = "0.9.1"
+__version__ = "1.0.0"

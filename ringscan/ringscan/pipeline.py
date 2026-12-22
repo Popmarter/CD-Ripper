@@ -95,8 +95,8 @@ def next_number(folder: Path) -> int:
 
 def analyse(image: Path, folder: Path, n: int = 1, *, dpi: float | None = None, source: str = "",
             copy_scan: bool = True, move_scan: bool = False, progress=None,
-            reader: Reader | None = None) -> Analysis:
-    """Leest één scan en bewaart scan-<nr>, ring-ontrold-<nr>.png, ring-strook-<nr>.png en ring-gelezen-<nr>.png, met
+            reader: Reader | None = None, ocr: bool = True) -> Analysis:
+    """Leest één scan (met ocr=False alleen ontrollen, niet lezen) en bewaart scan-<nr>, ring-ontrold-<nr>.png, ring-strook-<nr>.png en ring-gelezen-<nr>.png, met
     het eerstvolgende vrije nummer in de map."""
     progress = progress or (lambda msg, frac: None)
     num = next_number(folder)
@@ -146,10 +146,14 @@ def analyse(image: Path, folder: Path, n: int = 1, *, dpi: float | None = None, 
     strip, _ = strip_from_overview(Image.fromarray(ov), wrap_deg=0)
     strip.save(folder / f"ring-strook-{num}.png")
 
+    thumb = ring.thumbnail(scan, cx, cy)
+    if not ocr:
+        progress(f"Scan {n}: klaar", 1.0)
+        return Analysis(n, shown, source, scan.dpi, (ox + cx, oy + cy), thumb, [], warnings, num,
+                        time.monotonic() - t0)
     reader = reader or Reader()
     reader.progress = lambda msg, frac: progress(f"Scan {n}: {msg[0].lower()}{msg[1:]}", 0.08 + 0.9 * frac)
     readings = reader.read_ring(scan, cx, cy, min_score=0.5)
-    thumb = ring.thumbnail(scan, cx, cy)
     cv2.imwrite(str(folder / f"ring-gelezen-{num}.png"), ring.annotate(*thumb, readings))
     return Analysis(n, shown, source, scan.dpi, (ox + cx, oy + cy), thumb, readings, warnings, num,
                     time.monotonic() - t0)
@@ -400,3 +404,11 @@ def safe(name: str) -> str:
     bad = '<>:"/\\|?*'
     s = "".join("_" if c in bad or ord(c) < 32 else c for c in name).strip(" .")
     return s or "scan"
+
+
+def unroll(image: Path, folder: Path, *, dpi: float | None = None, source: str = "",
+           move_scan: bool = False, progress=None) -> Analysis:
+    """Alleen bewaren en ontrollen (zonder OCR): scan-N, ring-ontrold-N.png en ring-strook-N.png."""
+    folder = Path(folder)
+    n = next_number(folder)
+    return analyse(image, folder, n, dpi=dpi, source=source, move_scan=move_scan, progress=progress, ocr=False)

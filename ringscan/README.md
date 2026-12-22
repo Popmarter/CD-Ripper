@@ -16,79 +16,24 @@ Los van de grote CD-Ripper-app in deze repo: geen rippen, geen Discogs, geen ana
      schrijft. Dan verdwijnen de fijne gravures. De app controleert dit vinkje.
    - Resolutie, maat en grijswaarden stelt de app zelf in.
 
-## Gebruik
+## Gebruik (vanaf 1.0)
 
-Elke cd is een **sessie**: een eigen map in de uitvoermap, met een duidelijk begin en einde.
+Alles staat in één venster (Fluent 2):
 
-1. Kies eenmalig in **Instellingen…** waar de cd's komen (bijv. `C:\Downloads\cd ripper rips\matrix`),
-   de resolutie en eventueel NAPS2. Klik **Nieuwe cd…** en geef de cd een naam (bijv. artiest –
-   titel); de app maakt de map `2026-12-20 1015 Artiest - Titel`. (Klik je meteen op Scan, dan
-   vraagt de app eerst de naam.)
-2. Leg de cd met de **speelkant naar beneden** in de **hoek van de glasplaat waar het scangebied
-   begint** (bij de meeste scanners het merkteken), tegen beide randen. Deksel dicht.
-3. Kies de resolutie (standaard 4800 dpi: langzamer, maar de fijnste gravures komen het best uit)
-   en klik **Scan binnenring**. Na de scan (een paar minuten op hoge resolutie) en het lezen
-   (± een halve minuut) staat in de sessiemap (een nieuwe scan overschrijft niets maar wordt
-   scan-2, binnenring-2.txt, …):
-   - `binnenring-1.txt` – de gelezen tekst, van buiten naar binnen, met per regel straal, hoek,
-     zekerheid en hoe de tekst stond (rechtop, op zijn kop, gespiegeld);
-   - `ring-gelezen-1.png` – het midden van de cd met een genummerde boog langs elke gelezen regel;
-   - `ring-ontrold-1.png` – de hele ring ontrold, om zelf na te lezen;
-   - `ring-strook-1.png` – dezelfde ring als één strook: de vier kwarten naast elkaar, van 0° tot 360° vanaf 12 uur;
-   - `scan-1.png` – de originele scan (verliesvrij);
-   - `sessie.json` – naam, begin en einde van de sessie.
-4. Kijk de tekst na (zie hieronder) en klik **Sessie afsluiten**. De volgende cd begint met een
-   nieuwe sessie.
+1. **Nieuwe cd**: geef een naam; de cd krijgt een eigen map. **Maken en scannen** scant meteen.
+2. De uitgerolde binnenring verschijnt als band. **Sleep** naar links of rechts om hem rond te
+   draaien (met naloop, als een spinner), of **scroll**, gebruik ◀ ▶, de schuif of **Naar 12 uur**.
+   **Contrast**, **Spiegelen** en **Op zijn kop** helpen bij moeilijk leesbare tekst.
+3. Typ onder de band zelf over wat je ziet, in vijf velden zoals op Discogs: Matrix / Runout,
+   Mastering SID Code, Mould SID Code, Pressing Plant ID en Other. **+ Toevoegen** geeft een extra
+   veld voor dezelfde soort (tot vier).
+4. **Opslaan** schrijft `binnenring-N-gecontroleerd.txt` en `.json` (zelfde indeling als eerder).
+   **Opslaan en afsluiten** sluit de cd af. **Cd openen ▾** opent een eerdere cd.
 
-**Sessie openen…** opent een eerdere sessie (of een map van voor de sessies) weer: de laatste
-uitslag komt in het nakijkscherm, zodat je fouten kunt verbeteren en opnieuw opslaan. Scans
-worden nooit verplaatst, overschreven of verwijderd.
+**Tweede scan** voegt een scan van dezelfde cd toe (cd een kwartslag gedraaid); met de knoppen
+Scan 1 / Scan 2 boven de band wissel je. Er wordt niets meer automatisch gelezen (geen OCR).
 
-Een bestaande scan lezen kan via de opdrachtregel (zie onderaan).
-
-### Nakijken
-
-Na het lezen gaat het venster **Nakijken** vanzelf open (later ook via **Nakijken…**):
-
-- bovenin de hele ring als één doorlopende strook, van 12 uur met de klok mee; de eerste 20°
-  staan aan het eind nog eens, zodat tekst over 12 uur heel blijft. Scrollen of slepen gaat
-  opzij, Ctrl+scrollen zoomt; verder **Hele ring**, **Contrast omdraaien**, **Spiegelen** en
-  **Op zijn kop**. Ook waar de app niets vond is alles te zien;
-- eronder per gevonden regel een veld met wat de OCR las, groen (zeker) of oranje (twijfel), en
-  een **soort** met een voorbeeld: `Matrix / Runout` (827 709-2 01), `Mastering SID Code`
-  (IFPI L134), `Mould SID Code` (IFPI 0164) of `Other`. Bij een SID-code hoef je IFPI niet te
-  tikken: `0164` wordt `IFPI 0164`, `L134` wordt `IFPI L134` (ook `ipfi` wordt rechtgezet);
-- klik op een veld: het beeld springt naar die plek, zoomt in en zet gespiegelde of omgekeerde
-  tekst meteen leesbaar neer;
-- verbeter de tekst, haal een veld weg (✕) of voeg er een toe voor tekst die de OCR miste;
-- **Opslaan** schrijft `binnenring-N-gecontroleerd.txt` (per regel `Soort: tekst`) en
-  `binnenring-N-gecontroleerd.json`. Daarin staat per veld zowel de tekst na controle als wat de
-  OCR las (`ocr_tekst`, `ocr_zekerheid`, `gewijzigd`, `toegevoegd`) en de plek op de ring. Het
-  formaat staat beschreven bovenin `ringscan/review.py`. Opnieuw openen gaat verder met de
-  gecontroleerde versie.
-
-Naast `binnenring-N.txt` schrijft de app ook `binnenring-N.json`: de OCR-uitslag met per regel
-tekst, zekerheid, status, straal, hoek en stand.
-
-### Tweede scan voor meer zekerheid
-
-Na de eerste scan kun je **Tweede scan (zelfde cd)** kiezen (of **Tweede bestaande scan…**).
-Draai de cd een kwartslag, met dezelfde kant naar beneden, en leg hem weer in de hoek: het licht
-valt dan anders op de gravures. De app
-
-- bepaalt hoeveel graden de cd verdraaid ligt (door de ontrolde ringen tegen elkaar te schuiven);
-- legt per regel de lezingen van beide scans naast elkaar, ook als de ene scan een regel in stukken
-  las en de andere in één keer;
-- schrijft per regel in `binnenring.txt` of hij **bevestigd** is (beide scans gelijk, zekerheid
-  omhoog), **verbeterd door scan N** (op de ene scan duidelijk, op de andere niet),
-  **verschilt** (beide zeker maar ongelijk: altijd bij "Onzeker", met beide lezingen) of
-  **alleen op scan N** staat.
-
-Scan 2 komt in dezelfde map met het volgende nummer; het samengevoegde resultaat staat in
-`binnenring-1+2.txt` en `ring-gelezen-1+2.png`.
-Zonder tweede scan blijft alles bij die ene scan.
-
-### Stap 4: Zoeken op Discogs
+### Zoeken op Discogs
 
 Met **Zoeken op Discogs →** (onderaan stap 3) worden de codes eerst opgeslagen en daarna opgezocht
 in de lokale Discogs-dump (map bij ⋯ → Instellingen, standaard `D:\discogs`, met `cd_releases.jsonl`
