@@ -16,9 +16,9 @@ Los van de grote CD-Ripper-app in deze repo: geen rippen, geen Discogs, geen ana
      schrijft. Dan verdwijnen de fijne gravures. De app controleert dit vinkje.
    - Resolutie, maat en grijswaarden stelt de app zelf in.
 
-## Gebruik (vanaf 1.0)
+## Gebruik (vanaf 2.0)
 
-Alles staat in één venster (Fluent 2):
+Alles staat in één venster, gebouwd met Qt Quick (PySide6) in de Windows 11-stijl (FluentWinUI3), getekend via de grafische kaart. Licht of donker volgt Windows:
 
 1. **Nieuwe cd**: geef een naam; de cd krijgt een eigen map. **Maken en scannen** scant meteen.
 2. De uitgerolde binnenring verschijnt als band. **Sleep** naar links of rechts om hem rond te

@@ -79,9 +79,9 @@ def main() -> None:
         sys.stderr = open(os.devnull, "w")
     if len(sys.argv) > 1:
         sys.exit(cli(sys.argv[1:]))
-    from .gui import main as gui_main
+    from .qtapp import main as gui_main
 
-    gui_main()
+    sys.exit(gui_main())
 
 
 if __name__ == "__main__":
