@@ -260,7 +260,8 @@ pub fn find_matrix_folder(root: &Path, release_id: u64) -> Option<PathBuf> {
 }
 
 /// Leesbare mapnaam voor een rip: `[releasenummer]-[albumartiest]-[albumtitel]-rip`,
-/// alles kleine letters en zonder tekens die Windows niet toestaat.
+/// alles kleine letters, spaties worden koppeltekens, zonder tekens die
+/// Windows niet toestaat.
 pub fn rip_folder_name(release_id: u64, artist: &str, title: &str) -> String {
     let clean = |s: &str| -> String {
         let s: String = s
@@ -268,8 +269,8 @@ pub fn rip_folder_name(release_id: u64, artist: &str, title: &str) -> String {
             .chars()
             .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c })
             .collect();
-        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-        s.chars().take(80).collect::<String>().trim_end_matches(['.', ' ']).to_string()
+        let s = s.split_whitespace().collect::<Vec<_>>().join("-");
+        s.chars().take(80).collect::<String>().trim_end_matches(['.', '-']).to_string()
     };
     format!("{release_id}-{}-{}-rip", clean(artist), clean(title))
 }
@@ -292,8 +293,8 @@ pub fn rename_rip_dir(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
 mod tests {
     #[test]
     fn readable_rip_folder() {
-        assert_eq!(rip_folder_name(864054, "The Cardigans", "Sick & Tired"), "864054-the cardigans-sick & tired-rip");
-        assert_eq!(rip_folder_name(1, "AC/DC", "Who Made Who?  "), "1-ac dc-who made who-rip");
+        assert_eq!(rip_folder_name(864054, "The Cardigans", "Sick & Tired"), "864054-the-cardigans-sick-&-tired-rip");
+        assert_eq!(rip_folder_name(1, "AC/DC", "Who Made Who?  "), "1-ac-dc-who-made-who-rip");
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("2026-12-23 18.40 - 0A0B0C0D");
         std::fs::create_dir(&a).unwrap();
