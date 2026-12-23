@@ -292,6 +292,8 @@ struct CandidateView {
     timed: usize,
     max_diff: f64,
     strong: bool,
+    /// Speelduren wijken meer af dan normaal: laten controleren.
+    deviates: bool,
     barcode: bool,
     /// Bijbehorende matrix-map (leeg als er geen is).
     matrix: String,
@@ -323,6 +325,7 @@ fn view_of(c: &identify::Candidate, matrix: &[(u64, PathBuf)]) -> CandidateView 
         timed: c.timed,
         max_diff: c.max_diff,
         strong: c.strong,
+        deviates: c.deviates,
         barcode: c.barcode,
         matrix: matrix.map(|p| p.display().to_string()).unwrap_or_default(),
     }

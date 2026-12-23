@@ -314,8 +314,9 @@ async function identifyDisc() {
     const facts = [c.year || "", [c.label, c.catno].filter(Boolean).join(" "), c.country].filter(Boolean).join(" · ");
     const discNo = c.discs > 1 ? ` (cd ${c.disc} van ${c.discs})` : "";
     const parts = [facts + discNo];
+    if (c.deviates) parts.unshift(`Speelduren wijken af (tot ${Math.round(c.max_diff)} s), controleer of dit de juiste cd is`);
     parts.push(c.matrix ? `Matrix-map: ${c.matrix.split(/[\\/]/).pop()}` : "Geen matrix-map met discogs-release.txt voor deze cd");
-    if (!c.strong) parts.push("let op: alleen het aantal nummers klopt, Discogs heeft geen speelduren");
+    if (!c.strong && !c.deviates) parts.push("let op: alleen het aantal nummers klopt, Discogs heeft geen speelduren");
     if (r.also.length) parts.push(`let op: ${r.also.length} andere cd in je collectie past precies even goed (${r.also.map((a) => a.release_id).join(", ")})`);
     const warn = !c.strong || r.also.length || !c.matrix;
     renderIdent(c, `${c.artist} – ${c.title}`, parts.join(" · "), warn ? "warn" : "ok");

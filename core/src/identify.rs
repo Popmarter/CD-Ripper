@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 /// pauzes soms anders).
 pub const TOLERANCE_SECONDS: f64 = 4.0;
 
+/// Ruimere grens per track, alleen gebruikt als geen enkele uitgave binnen
+/// `TOLERANCE_SECONDS` past: Discogs neemt de tijden van het hoesje over en
+/// die kunnen afwijken van de cd zelf.
+pub const LOOSE_TOLERANCE_SECONDS: f64 = 10.0;
+
 /// Bestandsnaam in elke matrix-map met de link naar de Discogs-uitgave.
 pub const RELEASE_FILE: &str = "discogs-release.txt";
 
@@ -121,6 +126,8 @@ pub struct Candidate {
     pub matrix: bool,
     /// Alle speelduren kloppen (en er is er minstens één).
     pub strong: bool,
+    /// Past alleen binnen de ruimere grens; de gebruiker moet controleren.
+    pub deviates: bool,
 }
 
 /// Uitkomst van het vergelijken.
@@ -148,6 +155,9 @@ fn same_barcode(mcn: &str, b: &str) -> bool {
 /// Vergelijkt de speelduren van de cd (seconden per audiotrack) met de
 /// collectie en kiest altijd de beste: speelduren kloppen, barcode van de
 /// cd, er is een matrix-map, meer tracks met speelduur, kleinste afwijking.
+/// Kloppen de speelduren bij geen enkele uitgave, dan tellen ook uitgaven
+/// binnen de ruimere grens mee (`deviates`); die gaan voor uitgaven zonder
+/// speelduren, tenzij de barcode anders zegt.
 pub fn identify(
     track_seconds: &[f64],
     mcn: Option<&str>,
@@ -168,9 +178,10 @@ pub fn identify(
                 .filter_map(|(t, s)| parse_duration(&t.duration).map(|d| (d - s).abs()))
                 .collect();
             let max_diff = diffs.iter().copied().fold(0.0, f64::max);
-            if max_diff > TOLERANCE_SECONDS {
+            if max_diff > LOOSE_TOLERANCE_SECONDS {
                 continue;
             }
+            let deviates = max_diff > TOLERANCE_SECONDS;
             candidates.push(Candidate {
                 release: r.clone(),
                 disc: *disc,
@@ -180,11 +191,15 @@ pub fn identify(
                 total_diff: diffs.iter().sum(),
                 barcode: mcn.is_some_and(|m| r.barcodes.iter().any(|b| same_barcode(m, b))),
                 matrix: has_matrix(r.id),
-                strong: !diffs.is_empty(),
+                strong: !diffs.is_empty() && !deviates,
+                deviates,
             });
         }
     }
-    let key = |c: &Candidate| (c.strong, c.barcode, c.matrix, c.timed);
+    if candidates.iter().any(|c| c.strong) {
+        candidates.retain(|c| !c.deviates);
+    }
+    let key = |c: &Candidate| (c.strong, c.barcode, c.deviates, c.matrix, c.timed);
     candidates.sort_by(|a, b| key(b).cmp(&key(a)).then(a.total_diff.total_cmp(&b.total_diff)));
     let chosen = candidates.first().cloned();
     // Even goed: zelfde kenmerken en (vrijwel) dezelfde afwijking.
@@ -314,6 +329,30 @@ mod tests {
         let id = identify(&cardigans(), None, &[a, a3], &|_| false);
         assert_eq!(id.chosen.as_ref().map(|c| c.release.id), Some(10));
         assert_eq!(id.also.iter().map(|c| c.release.id).collect::<Vec<_>>(), vec![12]);
+    }
+
+    /// The Stone Roses – I Wanna Be Adored (r37654011): de tijden van het
+    /// hoesje wijken tot 6 s af van de cd.
+    #[test]
+    fn falls_back_to_the_loose_tolerance() {
+        let cd = [214.0, 256.0, 286.0, 238.0];
+        let roses = rel(37654011, &[("1", "3:28"), ("2", "4:15"), ("3", "4:52"), ("4", "3:52")]);
+        let untimed = rel(3, &[("1", ""), ("2", ""), ("3", ""), ("4", "")]);
+        let id = identify(&cd, None, &[untimed.clone(), roses.clone()], &|_| false);
+        let c = id.chosen.unwrap();
+        assert_eq!((c.release.id, c.strong, c.deviates, c.max_diff), (37654011, false, true, 6.0));
+        // De barcode van de cd gaat voor een afwijkende speelduur.
+        let mut known = untimed;
+        known.barcodes = vec!["5013705902826".into()];
+        let id = identify(&cd, Some("5013705902826"), &[roses.clone(), known], &|_| false);
+        assert_eq!(id.chosen.map(|c| c.release.id), Some(3));
+        // Klopt er een uitgave wel, dan doet de ruimere grens niet mee.
+        let exact = rel(4, &[("1", "3:34"), ("2", "4:16"), ("3", "4:46"), ("4", "3:58")]);
+        let id = identify(&cd, None, &[roses, exact], &|id| id == 37654011);
+        assert_eq!(id.candidates.iter().map(|c| c.release.id).collect::<Vec<_>>(), vec![4]);
+        // Meer dan 10 s verschil blijft een andere cd.
+        let other = rel(5, &[("1", "3:34"), ("2", "4:16"), ("3", "4:46"), ("4", "4:09")]);
+        assert!(identify(&cd, None, &[other], &|_| false).chosen.is_none());
     }
 
     #[test]
