@@ -14,10 +14,11 @@ Dialog {
     function openWith(m) {
         s = m
         outDir.text = m.out_dir; dpi.currentIndex = Math.max(0, m.dpis.indexOf(m.dpi))
+        disc.currentIndex = Math.max(0, m.disc_dpis.indexOf(m.disc_dpi))
         naps.text = m.naps2; prof.text = m.profile; dump.text = m.dump; token.text = m.token
         open()
     }
-    onAccepted: app.setSettings({ out_dir: outDir.text, dpi: dpi.currentText, naps2: naps.text,
+    onAccepted: app.setSettings({ out_dir: outDir.text, dpi: dpi.currentText, disc_dpi: disc.currentText, naps2: naps.text,
                                   profile: prof.text, dump: dump.text, token: token.text })
 
     FolderDialog { id: pickOut; onAccepted: outDir.text = app.localPath(selectedFolder.toString()) }
@@ -34,6 +35,8 @@ Dialog {
         Button { text: "Kiezen…"; onClicked: pickOut.open() }
         Label { text: "Resolutie (dpi), 4800 leest het best"; Layout.columnSpan: 2; topPadding: 8 }
         ComboBox { id: dpi; model: dlg.s.dpis || []; Layout.columnSpan: 2 }
+        Label { text: "Archiefbeeld van de hele cd na elke scan (kleur, dpi)"; Layout.columnSpan: 2; topPadding: 8 }
+        ComboBox { id: disc; model: dlg.s.disc_dpis || []; Layout.columnSpan: 2 }
         Label { text: "NAPS2.Console.exe (leeg = zelf zoeken)"; Layout.columnSpan: 2; topPadding: 8 }
         TextField { id: naps; Layout.fillWidth: true }
         Button { text: "Kiezen…"; onClicked: pickExe.open() }

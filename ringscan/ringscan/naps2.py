@@ -21,6 +21,10 @@ PROFILE = "CD binnenring"
 # ~60 mm van elke rand; de ring loopt tot 25 mm daaromheen, dus 90 mm is genoeg met speling.
 SCAN_MM = 95
 
+# Archiefbeeld van de hele cd (120 mm) vanuit dezelfde hoek, met wat speling.
+DISC_MM = 125
+DISC_DPI_CHOICES = ["uit", "300", "600", "1200"]
+
 
 def find_console(configured: str = "") -> Path | None:
     if configured and Path(configured).is_file():

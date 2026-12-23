@@ -51,7 +51,7 @@ def _settings_file() -> Path:
 
 def load_settings() -> dict:
     s = {"dpi": "4800", "out_dir": str(Path.home() / "Documents" / "CD-binnenring"),
-         "naps2": "", "profile": naps2.PROFILE, "dump": r"D:\discogs"}
+         "naps2": "", "profile": naps2.PROFILE, "dump": r"D:\discogs", "disc_dpi": "600"}
     try:
         s.update(json.loads(_settings_file().read_text(encoding="utf-8")))
     except (OSError, ValueError):
@@ -421,7 +421,9 @@ class Backend(QObject):
         self._set_busy(True)
         dpi = int(self.s["dpi"])
         folder = self._session
-        threading.Thread(target=self._scan_job, args=(exe, prof, dpi, folder), daemon=True).start()
+        disc = self.s.get("disc_dpi", "600")
+        disc_dpi = int(disc) if disc.isdigit() else 0
+        threading.Thread(target=self._scan_job, args=(exe, prof, dpi, folder, disc_dpi), daemon=True).start()
         self._tick_start(f"De scanner werkt op {dpi} dpi")
 
     def _tick_start(self, msg):
@@ -436,7 +438,21 @@ class Backend(QObject):
             from PySide6.QtCore import QTimer
             QTimer.singleShot(1000, self._tick)
 
-    def _scan_job(self, exe, prof, dpi, folder: Path):
+    def _disc_job(self, exe, prof, disc_dpi, folder: Path) -> tuple[Path | None, str]:
+        """Archiefbeeld van de hele cd, in kleur, terwijl de cd nog op dezelfde plek ligt.
+        Mislukt dit, dan blijft de ringscan gewoon staan (alleen een waarschuwing)."""
+        tmp = folder / "_cd.png"
+        self.later(lambda: self._tick_start(f"Archiefbeeld van de hele cd op {disc_dpi} dpi"))
+        try:
+            naps2.scan(exe, tmp, disc_dpi, size_mm=naps2.DISC_MM, profile=prof, gray=False)
+            return tmp, ""
+        except Exception as e:  # noqa: BLE001
+            tmp.unlink(missing_ok=True)
+            return None, f"Het archiefbeeld van de hele cd is niet gelukt: {e}"
+        finally:
+            self._wait_msg = ""
+
+    def _scan_job(self, exe, prof, dpi, folder: Path, disc_dpi: int = 0):
         try:
             tmp = folder / "_scan.png"
             t0 = time.monotonic()
@@ -445,11 +461,21 @@ class Backend(QObject):
             finally:
                 self._wait_msg = ""
             secs = time.monotonic() - t0
+            disc, disc_warn = self._disc_job(exe, prof, disc_dpi, folder) if disc_dpi else (None, "")
             real = pipeline.dpi_from_size(tmp, naps2.SCAN_MM)
             src = f"NAPS2, profiel '{prof}', gevraagd {dpi} dpi, scannen {secs:.0f} s"
             a = pipeline.unroll(tmp, folder, dpi=real, source=src, move_scan=True,
                                 progress=lambda m, f: self.later(lambda: self._set_status(m, f)))
             tmp.unlink(missing_ok=True)
+            warnings = list(a.warnings) + ([disc_warn] if disc_warn else [])
+            disc_name = ""
+            if disc is not None:
+                # Nooit iets overschrijven: cd-<nr>.png hoort bij scan-<nr>.
+                dest, k = folder / f"cd-{a.num}.png", 2
+                while dest.exists():
+                    dest, k = folder / f"cd-{a.num}-{k}.png", k + 1
+                disc.rename(dest)
+                disc_name = f", archiefbeeld {dest.name}"
 
             def done():
                 self._set_busy(False)
@@ -457,10 +483,10 @@ class Backend(QObject):
                     self._reload_strips()
                     self.sessionChanged.emit()
                     self.scanned.emit(a.num)
-                self._set_status(f"Scan {a.num} klaar ({a.dpi:.0f} dpi, {int(secs) // 60}:{int(secs) % 60:02d}). "
+                self._set_status(f"Scan {a.num} klaar ({a.dpi:.0f} dpi, {int(secs) // 60}:{int(secs) % 60:02d}{disc_name}). "
                                  "Draai de ring en typ de codes over.", 0.0)
-                if a.warnings:
-                    self.message.emit("Let op", "\n\n".join(a.warnings))
+                if warnings:
+                    self.message.emit("Let op", "\n\n".join(warnings))
             self.later(done)
         except Exception as e:  # noqa: BLE001 - alles naar het scherm
             msg = str(e)
@@ -479,6 +505,7 @@ class Backend(QObject):
         pc = naps2.check_profile(self.s.get("profile", naps2.PROFILE))
         user = self.s.get("discogs_user")
         return {"out_dir": self.s["out_dir"], "dpi": self.s["dpi"], "dpis": DPI_CHOICES,
+                "disc_dpi": self.s.get("disc_dpi", "600"), "disc_dpis": naps2.DISC_DPI_CHOICES,
                 "naps2": self.s.get("naps2", ""), "profile": self.s.get("profile", naps2.PROFILE),
                 "dump": self.s.get("dump", ""), "token": self.s.get("discogs_token", ""),
                 "naps2_note": (f"NAPS2: {found}" if found else "NAPS2 niet gevonden") + f"\n{pc.note}",
@@ -490,7 +517,7 @@ class Backend(QObject):
     def setSettings(self, m):
         self.s.update(out_dir=str(m.get("out_dir") or self.s["out_dir"]).strip(), dpi=str(m.get("dpi") or "4800"),
                       naps2=str(m.get("naps2", "")).strip(), profile=str(m.get("profile") or naps2.PROFILE).strip(),
-                      dump=str(m.get("dump", "")).strip())
+                      dump=str(m.get("dump", "")).strip(), disc_dpi=str(m.get("disc_dpi") or "600"))
         tok = str(m.get("token", "")).strip()
         if tok != self.s.get("discogs_token", ""):
             self.s["discogs_token"] = tok

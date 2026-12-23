@@ -30,6 +30,8 @@ Alles staat in één venster, gebouwd met Qt Quick (PySide6) in de Windows 11-st
 4. **Opslaan** schrijft `binnenring-N-gecontroleerd.txt` en `.json` (zelfde indeling als eerder).
    **Opslaan en afsluiten** sluit de cd af. **Cd openen ▾** opent een eerdere cd.
 
+Na elke ringscan maakt de app, terwijl de cd nog in dezelfde hoek ligt, een archiefbeeld van de hele cd in kleur (`cd-<nr>.png`, 125 × 125 mm, standaard 600 dpi). Bij **Instellingen** zet je dit uit of kies je 300 of 1200 dpi.
+
 **Opnieuw scannen** maakt een nieuwe scan; de vorige blijft bewaard. Oude cd-mappen met meerdere scans
 tonen knoppen Scan 1 / Scan 2 boven de band. Er wordt niets meer automatisch gelezen (geen OCR).
 
