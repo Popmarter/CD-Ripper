@@ -259,8 +259,49 @@ pub fn find_matrix_folder(root: &Path, release_id: u64) -> Option<PathBuf> {
     matrix_index(root).into_iter().find(|(id, _)| *id == release_id).map(|(_, d)| d)
 }
 
+/// Leesbare mapnaam voor een rip: `[releasenummer]-[albumartiest]-[albumtitel]-rip`,
+/// alles kleine letters en zonder tekens die Windows niet toestaat.
+pub fn rip_folder_name(release_id: u64, artist: &str, title: &str) -> String {
+    let clean = |s: &str| -> String {
+        let s: String = s
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c })
+            .collect();
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        s.chars().take(80).collect::<String>().trim_end_matches(['.', ' ']).to_string()
+    };
+    format!("{release_id}-{}-{}-rip", clean(artist), clean(title))
+}
+
+/// Hernoemt een rip-map naar `name` in dezelfde bovenmap. Bestaat die naam
+/// al, dan wordt het `name-2`, `name-3`, … (nooit overschrijven).
+pub fn rename_rip_dir(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let parent = dir.parent().unwrap_or(Path::new("."));
+    let mut target = parent.join(name);
+    let mut n = 2;
+    while target.exists() {
+        target = parent.join(format!("{name}-{n}"));
+        n += 1;
+    }
+    std::fs::rename(dir, &target)?;
+    Ok(target)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn readable_rip_folder() {
+        assert_eq!(rip_folder_name(864054, "The Cardigans", "Sick & Tired"), "864054-the cardigans-sick & tired-rip");
+        assert_eq!(rip_folder_name(1, "AC/DC", "Who Made Who?  "), "1-ac dc-who made who-rip");
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("2026-12-23 18.40 - 0A0B0C0D");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(dir.path().join("1-x-y-rip")).unwrap();
+        let t = rename_rip_dir(&a, "1-x-y-rip").unwrap();
+        assert_eq!(t, dir.path().join("1-x-y-rip-2"));
+        assert!(t.exists() && !a.exists());
+    }
     use super::*;
     use crate::discogs::Track;
 

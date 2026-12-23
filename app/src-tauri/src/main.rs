@@ -138,6 +138,31 @@ fn new_rip_dirs(settings: &Settings, info: &DiscInfo, stamp: &str) -> (PathBuf, 
     (img.join(&name), trk.join(&name))
 }
 
+/// De herkende Discogs-uitgave van deze cd (dezelfde keuze als op het scherm).
+fn recognised(app: &AppHandle, info: &DiscInfo) -> Option<identify::Candidate> {
+    let c = Collection::load(&collection_path(app).ok()?);
+    let matrix_dir = load_settings(app).matrix_dir;
+    let index = if matrix_dir.is_empty() { Vec::new() } else { identify::matrix_index(std::path::Path::new(&matrix_dir)) };
+    let seconds: Vec<f64> = info.tracks.iter().map(|t| t.sectors as f64 / 75.0).collect();
+    let has_matrix = |id: u64| index.iter().any(|(r, _)| *r == id);
+    identify::identify(&seconds, info.mcn.as_deref(), &c.releases, &has_matrix).chosen
+}
+
+/// Na de rip: de mappen hernoemen naar `[release]-[artiest]-[titel]-rip`.
+/// Niet herkend of hernoemen lukt niet: de naam blijft zoals hij was.
+fn rename_to_release(info: &DiscInfo, app: &AppHandle, r: &mut RipResult) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(c) = recognised(app, info) else { return problems };
+    let name = identify::rip_folder_name(c.release.id, &c.release.artist, &c.release.title);
+    for dir in [&mut r.image_dir, &mut r.tracks_dir] {
+        match identify::rename_rip_dir(dir, &name) {
+            Ok(p) => *dir = p,
+            Err(e) => problems.push(format!("Map {} niet hernoemd: {e}", dir.display())),
+        }
+    }
+    problems
+}
+
 /// Start de rip op de achtergrond; voortgang via events.
 #[tauri::command]
 fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -> Res<()> {
@@ -168,8 +193,12 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
         let state = app.state::<AppState>();
         state.busy.store(false, Ordering::SeqCst);
         match result {
-            Ok(r) => {
+            Ok(mut r) => {
+                let problems = rename_to_release(&info, &app, &mut r);
                 let _ = app.emit("rip-done", r);
+                for p in problems {
+                    let _ = app.emit("rename-failed", p);
+                }
             }
             Err(e) => {
                 let cancelled = e.downcast_ref::<Cancelled>().is_some();

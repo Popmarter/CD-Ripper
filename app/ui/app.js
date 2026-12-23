@@ -397,6 +397,7 @@ $("btn-log").onclick = () => lastResult && invoke("open_log", { dir: lastResult.
 listen("rip-progress", (e) => setProgress(e.payload));
 listen("rip-done", (e) => ripDone(e.payload));
 listen("rip-failed", (e) => ripFailed(e.payload));
+listen("rename-failed", (e) => status(String(e.payload), "err"));
 
 loadSettings().then(() => {
   updateButtons();
