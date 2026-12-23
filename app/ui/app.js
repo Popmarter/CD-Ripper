@@ -391,7 +391,11 @@ const openImage = () => lastResult && invoke("open_folder", { path: lastResult.i
 $("btn-open").onclick = openImage;
 $("btn-result-open").onclick = openImage;
 $("btn-result-tracks").onclick = () => lastResult && invoke("open_folder", { path: lastResult.tracks_dir });
-$("btn-result-close").onclick = () => $("result").classList.add("hidden");
+// Sluiten: lade open en het scherm leeg, klaar voor de volgende cd.
+$("btn-result-close").onclick = () => {
+  $("result").classList.add("hidden");
+  eject();
+};
 $("btn-log").onclick = () => lastResult && invoke("open_log", { dir: lastResult.image_dir });
 
 listen("rip-progress", (e) => setProgress(e.payload));
