@@ -174,6 +174,14 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
     let cancel = state.cancel.clone();
     let settings = load_settings(&app);
     std::thread::spawn(move || {
+        // Wat de collectie over deze cd weet, alleen voor de verslagen.
+        let about = recognised(&app, &info)
+            .map(|c| cdrip::report::AboutDisc {
+                album: format!("{} - {}", c.release.artist, c.release.title),
+                release_id: Some(c.release.id),
+                label: format!("{} {}", c.release.label, c.release.catno).trim().to_string(),
+            })
+            .unwrap_or_default();
         let now = chrono::Local::now();
         let stamp = now.format("%Y-%m-%d %H.%M").to_string();
         let (image_dir, tracks_dir) = new_rip_dirs(&settings, &info, &stamp);
@@ -188,7 +196,7 @@ fn start_rip(app: AppHandle, state: State<'_, AppState>, drive_letter: String) -
                     let _ = app.emit("rip-progress", Progress { stage: stage.into(), done, total });
                 }
             };
-            pipeline::rip(d.as_mut(), &info, &image_dir, &tracks_dir, &opts, &mut progress)
+            pipeline::rip(d.as_mut(), &info, &image_dir, &tracks_dir, &opts, &about, &mut progress)
         })();
         let state = app.state::<AppState>();
         state.busy.store(false, Ordering::SeqCst);

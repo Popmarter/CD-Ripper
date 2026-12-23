@@ -11,5 +11,6 @@ pub mod identify;
 pub mod measure;
 pub mod offsets;
 pub mod pipeline;
+pub mod report;
 pub mod rip;
 pub mod toc;

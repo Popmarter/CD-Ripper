@@ -70,6 +70,8 @@ pub struct Meter {
     dr_n: usize,
     dr_blocks: Vec<([f64; 2], [f64; 2])>,
     peak: f64,
+    sum_sq: f64,
+    frames: u64,
     // Loudness
     filters: [[Biquad; 2]; 2],
     sub_sum: f64,
@@ -90,6 +92,8 @@ impl Default for Meter {
             dr_n: 0,
             dr_blocks: Vec::new(),
             peak: 0.0,
+            sum_sq: 0.0,
+            frames: 0,
             filters: [k, k],
             sub_sum: 0.0,
             sub_n: 0,
@@ -111,6 +115,10 @@ pub struct TrackLevels {
     pub lufs: f64,
     /// Hoogste samplewaarde in dBFS.
     pub peak_db: f64,
+    /// RMS van de hele track (×√2, zoals de DR Meter), gemiddeld over de kanalen, in dB.
+    pub rms_db: f64,
+    /// Loudness Range van de track in LU.
+    pub lra: f64,
 }
 
 impl Meter {
@@ -128,10 +136,12 @@ impl Meter {
             self.dr_sq[c] += x * x;
             self.dr_peak[c] = self.dr_peak[c].max(x.abs());
             self.peak = self.peak.max(x.abs());
+            self.sum_sq += x * x;
             let [a, b] = &mut self.filters[c];
             let y = b.run(a.run(x));
             self.sub_sum += y * y;
         }
+        self.frames += 1;
         self.dr_n += 1;
         if self.dr_n == DR_BLOCK {
             self.end_dr_block();
@@ -192,6 +202,12 @@ impl Meter {
             dr: dr_exact.round().max(0.0) as u32,
             lufs: integrated(&self.blocks),
             peak_db: if self.peak > 0.0 { 20.0 * self.peak.log10() } else { f64::NEG_INFINITY },
+            rms_db: if self.sum_sq > 0.0 {
+                10.0 * (2.0 * self.sum_sq / (2.0 * self.frames as f64)).log10()
+            } else {
+                f64::NEG_INFINITY
+            },
+            lra: loudness_range(&self.short),
         }
     }
 }

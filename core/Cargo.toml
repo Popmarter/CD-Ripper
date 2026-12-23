@@ -1,6 +1,6 @@
 [package]
 name = "cdrip"
-version = "0.7.2"
+version = "0.8.0"
 edition = "2021"
 description = "Kern van CD-Ripper: secure rip, offset, AccurateRip, CTDB, FLAC, DR en LUFS"
 publish = false
