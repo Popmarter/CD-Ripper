@@ -24,6 +24,13 @@ jobs:
         run: python -m pytest -q tests
       - name: Exe bouwen
         run: pyinstaller --noconfirm --windowed --name CD-Matrix-Scanner --add-data "ringscan/fonts;ringscan/fonts" --add-data "ringscan/qml;ringscan/qml" --collect-all rapidocr --collect-binaries onnxruntime --exclude-module matplotlib --exclude-module torch --exclude-module tensorrt --exclude-module paddle --exclude-module openvino --exclude-module tkinter run.py
+      - name: Controleren of de Qt-stijl en QML erin zitten
+        shell: pwsh
+        run: |
+          $d = "dist/CD-Matrix-Scanner/_internal"
+          foreach ($p in @("ringscan/qml/Main.qml", "PySide6/qml/QtQuick/Controls/FluentWinUI3/qmldir", "PySide6/qml/QtQuick/Effects/qmldir", "PySide6/qml/QtQuick/Dialogs/qmldir", "PySide6/plugins/platforms/qwindows.dll")) {
+            if (-not (Test-Path "$d/$p")) { Write-Error "Ontbreekt: $p"; exit 1 } else { Write-Host "OK $p" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: CD-Matrix-Scanner-windows
